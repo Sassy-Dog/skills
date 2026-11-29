@@ -658,6 +658,14 @@ it as a re-review. The script is stateless, so one line is a re-run (exit `11` a
 when a human is needed, and what to check, is `pr-shepherd`'s `DIRECT MERGE FAILED` paragraph, the
 one home of that rule.
 
+**An exit `26` whose stdout carries `BLOCKED BY GITHUB — <cause>` is not a wait, on EITHER site,
+bound or unbound (#678).** GitHub holds the PR `BLOCKED` with every check green and either refused
+the enqueue (unresolved review threads, a required check not registered yet) or still requires a
+review; the unbound `merge-shepherd.sh` exits `26` too, so this sits above the coordinator-only
+subsection like its sibling. The one rule, `pr-shepherd`'s `BLOCKED` paragraph: a refusal can also come from a required check that has not registered yet, so re-run once; if the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human.
+Report the cause by name and hold the PR; do not demote, spend no recovery, and do not count it as a
+re-review.
+
 ### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
 
 **A Blocking review finding has no retry cap, on either `review_site`.** The coordinator keeps going
@@ -998,11 +1006,6 @@ it. The script is stateless, so one line is not yet a stall: a refusal can be tr
 bound hand-off once (exit `11` already means re-run). When a human is needed, and what to check,
 is `pr-shepherd`'s `--expected-head` paragraph, the one home of that rule. Then report it by name
 and hold the PR; do not demote and do not count it as a re-review.
-
-An exit `26` (`BLOCKED BY GITHUB — <cause>` on stdout, #678) is not a wait: GitHub holds the PR `BLOCKED`
-with every check green and refused the enqueue (unresolved review threads, a missing approval).
-Do not re-run it in a loop. Report the cause by name and hold the PR without a demotion or a
-recovery; what clears it is `pr-shepherd`'s `BLOCKED` paragraph.
 
 **Cap on head-moved re-reviews (the one definition; `dispatch-ready` points here).** At most **two**
 re-reviews per attempt are spent on exit `25`: a busy default branch can otherwise keep a `--direct`

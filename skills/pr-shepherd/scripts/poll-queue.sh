@@ -23,9 +23,12 @@
 #   {"prs":[{"pr":N,"result":"merged|ejected|not-enqueued|closed","queueEntryState":"..."}]}
 # "not-enqueued" is judged only from what THIS run saw: no removal event on the PR's timeline and
 # no queue entry on any tick. It cannot say WHY the enqueue did not happen (merge-shepherd.sh's
-# `BLOCKED BY GITHUB` line, exit 26, names GitHub's reason), and it cannot tell a PR that was
-# ejected long ago, whose removal event is no longer the timeline's last one, from one never
-# enqueued: the GraphQL timeline read is the only history it has.
+# `BLOCKED BY GITHUB` line, exit 26, names GitHub's reason). The case it can misread: a
+# poller whose FIRST tick comes after the entry has already left the queue while the removal
+# event still lags (#234). Nothing was seen in the queue by this run and the timeline is still
+# empty, so a real eject or merge reads `not-enqueued`. (A long-ago eject is not this case: the
+# query takes `last:1` removal events, so it still reads `ejected`.) Start the poller while the
+# PR is queued, or treat `not-enqueued` as "not seen in the queue by this run", never as proof.
 # A failed `gh api graphql` call logs and retries next tick — it never kills the watch.
 #
 # Usage: poll-queue.sh <PR1> [PR2 ...]
@@ -86,7 +89,7 @@ query_pr() {
 }
 
 # Parallel arrays aligned with PRS (no associative arrays — macOS bash 3.2).
-RESULTS=()  # "" until terminal, then merged|ejected|closed
+RESULTS=()  # "" until terminal, then merged|ejected|not-enqueued|closed
 QSTATES=()  # last seen mergeQueueEntry.state, "" if never seen in queue
 for i in "${!PRS[@]}"; do
     RESULTS[i]=""
@@ -162,8 +165,8 @@ while true; do
                     # already took the seen-in-queue shape): the PR was never enqueued (#678).
                     RESULTS[$i]="not-enqueued"
                     {
-                        printf 'PR #%-5s  NOT ENQUEUED ⚠️  OPEN, isInMergeQueue:false, no removal event, never seen in queue\n' "$pr"
-                        echo "           This is not an eject. The enqueue never took: a PR GitHub holds BLOCKED"
+                        printf 'PR #%-5s  NOT ENQUEUED ⚠️  OPEN, isInMergeQueue:false, no removal event, not seen in the queue by this run\n' "$pr"
+                        echo "           This run saw no eject. Usually the enqueue never took: a PR GitHub holds BLOCKED"
                         echo "           (unresolved review threads, a missing approval) refuses it, and so does the"
                         echo "           --auto method-flag trap. merge-shepherd.sh prints GitHub's reason"
                         echo "           (BLOCKED BY GITHUB, exit 26). Do NOT treat it as 'Eject recovery'."

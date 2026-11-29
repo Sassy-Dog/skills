@@ -187,26 +187,34 @@
 # required checks green and MERGEABLE, GitHub answered the enqueue with
 # `All comments must be resolved` (unresolved review threads, which the branch
 # ruleset's `required_review_thread_resolution: false` does not reveal). Queue mode
-# now makes the same enqueue attempt the CLEAN path makes (one strategy, not a
-# thread query beside it) and, when GitHub REFUSES it (a gh exit other than
-# gh-retry's 124), prints the stable line `BLOCKED BY GITHUB — <cause>` and exits
-# 26: terminal for the run, because waiting does not clear it. The cause is the
-# BOUND ENQUEUE FAILED cause (gh_cause), and the two lines are deliberately kept
-# apart: BOUND ENQUEUE FAILED is the CLEAN path whose enqueue failed, exit 11, and a
-# re-run retries it; BLOCKED BY GITHUB is a PR GitHub itself reports BLOCKED, exit
-# 26, and a re-run only repeats it. The probe is bound by --expected-head exactly
-# like the CLEAN enqueue (a moved head is 25), and takes NO `gh pr merge --auto`
-# fallback even unbound, so a blocked PR never gets auto-merge armed. If the
-# attempt succeeds (the block was not a refusal after all) it is confirmed like any
-# enqueue: 10, or 11 "not confirmed". Shapes this still cannot classify, which keep
-# the `WAITING` line: --direct mode (no enqueue to ask; the merge is not attempted on
-# a BLOCKED PR); a BLOCKED PR whose enqueue attempt ends transiently (gh-retry 124)
-# or whose node id did not resolve (printed as inconclusive, exit 11); a PR with a
-# pending or failing check; and any status other than BLOCKED (BEHIND, UNSTABLE,
-# DRAFT, HAS_HOOKS). Exit 26 also covers any refusal text (missing approval, a
-# required thread, a ruleset): the cause carries GitHub's words and this script
-# does not parse them. A refusal that is itself transient (e.g. "Base branch was
-# modified") also exits 26 and costs one human re-run.
+# now reads `reviewDecision` first and, when it is REVIEW_REQUIRED or
+# CHANGES_REQUESTED, prints `BLOCKED BY GITHUB — review required
+# (reviewDecision=<value>)` and exits 26 with no write: that reason needs none. An
+# unreadable `reviewDecision` is exit 11 and no write. Otherwise it makes the same
+# enqueue attempt the CLEAN path makes (one strategy, not a thread query beside it)
+# and, when GitHub REFUSES it, prints the stable line `BLOCKED BY GITHUB — <cause>`
+# and exits 26, terminal for the run. "Refuses" means GitHub's own GraphQL error
+# body came back on a non-transient failure (graphql_refused): a DNS, TLS, auth or
+# rate-limit failure carries no such body and is inconclusive, exit 11 with the old
+# re-run semantics, and so is gh-retry's 124. THE RE-RUN RULE for 26, one rule
+# everywhere (pr-shepherd's SKILL.md, take-it §6, dispatch-ready §2): a refusal can
+# also come from a required check that has not registered yet, so re-run ONCE; if
+# the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human. The cause
+# is the BOUND ENQUEUE FAILED cause (gh_cause), and the two lines stay apart:
+# BOUND ENQUEUE FAILED is the CLEAN path whose enqueue failed (exit 11, a re-run
+# retries it); BLOCKED BY GITHUB is a PR GitHub itself reports BLOCKED (exit 26,
+# terminal). The probe is bound by --expected-head exactly like the CLEAN enqueue (a
+# moved head is 25), and takes NO `gh pr merge --auto` fallback even unbound, so a
+# blocked PR never gets auto-merge armed. If the attempt succeeds (the block was
+# not a refusal after all) it is confirmed like any enqueue: 10, or 11 "not
+# confirmed". Shapes this still cannot classify, which keep the `WAITING` line or
+# exit 11: --direct mode (no enqueue to ask; the merge is not attempted on a BLOCKED
+# PR); a BLOCKED PR whose enqueue attempt ends without a GraphQL refusal (transient,
+# transport, auth, rate limit, or a node id that did not resolve: printed as
+# inconclusive); a PR with a pending or failing check; unreadable checks; and any
+# status other than BLOCKED (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any
+# refusal text (a required thread, a ruleset, a check not yet registered): the cause
+# carries GitHub's words and this script does not parse them.
 #
 # STACKED PRs: a middle layer of a stack reads green + MERGEABLE + CLEAN
 # exactly like an ordinary PR, so without a gate this writer would merge layer
@@ -335,15 +343,22 @@ gh_cause() { # <gh-retry exit status> <captured stderr>
 # node id, then GraphQL enqueuePullRequest — wrapped in gh-retry.sh exactly
 # like the old CLI enqueue. Falls back to `gh pr merge --auto` (NO method
 # flag) only when the node id cannot be resolved or the mutation errors, and
-# never under --expected-head (#587): a bound run returns 1 instead.
+# never under --expected-head (#587) nor on the BLOCKED probe (PROBE=1, #678):
+# those return 1 instead.
 # Success here is advisory either way — the caller confirms via the
 # isInMergeQueue read, never via this function's exit code.
-# Why the last bound enqueue did not happen, for the stable BOUND ENQUEUE FAILED
-# line the caller prints (#590). Set by enqueue(), read by advance().
+# Why the last enqueue did not happen, for the stable BOUND ENQUEUE FAILED line
+# (#590) and the BLOCKED BY GITHUB line (#678) the caller prints. Set by enqueue(),
+# read by advance().
 ENQ_CAUSE=""
-# 1 when the last enqueue mutation was REFUSED by GitHub (a gh exit that is not
-# gh-retry's 124 transient give-up), so the cause is GitHub's own reason (#678).
+# 1 when the last enqueue mutation was REFUSED BY GITHUB: gh-retry ended on a
+# non-transient failure (not its 124) AND the output is GitHub's own GraphQL error
+# body (an `"errors"` array). A DNS, TLS, auth or rate-limit failure carries no such
+# body, so it is inconclusive, never a reason (#678).
 ENQ_REFUSED=0
+graphql_refused() { # <gh-retry exit status> <captured output>
+  [ "$1" -ne 124 ] && case "$2" in *'"errors"'*) true ;; *) false ;; esac
+}
 # 1 on the BLOCKED probe (#678): like a bound run, no `gh pr merge --auto`
 # fallback, so a PR GitHub holds as BLOCKED never gets auto-merge armed.
 PROBE=0
@@ -369,7 +384,7 @@ enqueue() {
       # gh-retry's own log is for the operator, so it still reaches stderr (#592).
       [ -n "$enq_err" ] && printf '%s\n' "$enq_err" >&2
       enq_why="$(gh_cause "$enq_rc" "$enq_err")"
-      [ "$enq_rc" -eq 124 ] || ENQ_REFUSED=1
+      graphql_refused "$enq_rc" "$enq_err" && ENQ_REFUSED=1
       # A refusal because the head moved is exit 25, and no fallback is tried.
       # Read the head ONCE: "unchanged" is claimed only on a successful read that matched.
       refused_head="$(pr_head)"
@@ -390,7 +405,7 @@ enqueue() {
       # gh-retry's own log still reaches stderr, as it did when this call kept stderr unredirected (#678).
       [ -z "$enq_err" ] || printf '%s\n' "$enq_err" >&2
       enq_why="$(gh_cause "$enq_rc" "$enq_err")"
-      [ "$enq_rc" -eq 124 ] || ENQ_REFUSED=1
+      graphql_refused "$enq_rc" "$enq_err" && ENQ_REFUSED=1
       ENQ_CAUSE="the enqueue mutation failed: $enq_why"
     fi
     [ "$EXPECTED_HEAD_SET" = 1 ] || [ "$PROBE" = 1 ] || echo "  enqueue mutation failed — falling back to gh pr merge --auto" >&2
@@ -440,6 +455,12 @@ checks() { # -> "FAILS PENDING TOTAL"
   # poll-prs.sh's PENDING_FILTER.
   gh pr view "$PR" --repo "$REPO" --json statusCheckRollup --jq \
     '"\([.statusCheckRollup[]?|select((.conclusion=="FAILURE"or .conclusion=="CANCELLED"or .conclusion=="TIMED_OUT") or (.state=="FAILURE"or .state=="ERROR"))]|length) \([.statusCheckRollup[]?|select((.status!=null and .status!="COMPLETED") or .state=="PENDING" or .state=="EXPECTED")]|length) \([.statusCheckRollup[]?]|length)"' 2>/dev/null
+}
+
+# The PR's reviewDecision for the BLOCKED probe (#678). Prints it (empty when no
+# review is required); a failed read prints nothing and fails.
+review_decision() {
+  gh pr view "$PR" --repo "$REPO" --json reviewDecision --jq '.reviewDecision // ""' 2>/dev/null
 }
 
 # Does this repo run CI on pull requests AT ALL? One cheap call; total_count>0
@@ -681,8 +702,11 @@ stack_gate() {
   return 0
 }
 
+# The one re-run rule printed with every BLOCKED BY GITHUB line (#678).
+BLOCKED_RULE="(re-run once, since a refusal can come from a required check that has not registered yet; if the next pass prints this again, hold the PR for a human)"
+
 advance() { # one idempotent step against live state
-  local st ms inq fails pend total grc bb live_head erc method mrc
+  local st ms inq fails pend total grc bb live_head erc method mrc rdec
   read -r st ms inq <<<"$(pr_state)"
   [ -z "$st" ] && { echo "state unavailable (transient) — retry later"; return 11; }
   case "$st" in
@@ -834,6 +858,15 @@ advance() { # one idempotent step against live state
   # cause, so GitHub's own refusal names it. Queue mode only; see BLOCKED WITH
   # GREEN CHECKS in the header for why --direct and other shapes stay WAITING.
   if [ "$ms" = BLOCKED ] && [ "$DIRECT" != 1 ] && [ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then
+    # A review that is still required needs no write to be named (#678): read it first.
+    if ! rdec="$(review_decision)"; then
+      echo "BLOCKED — reviewDecision unreadable (transient) — no enqueue attempt this pass; re-run"; return 11
+    fi
+    case "$rdec" in
+      REVIEW_REQUIRED|CHANGES_REQUESTED)
+        echo "BLOCKED BY GITHUB — review required (reviewDecision=$rdec) $BLOCKED_RULE"
+        return 26 ;;
+    esac
     echo "BLOCKED — all checks green, GitHub holds the PR; asking GitHub why (enqueue attempt)"
     PROBE=1; enqueue; erc=$?; PROBE=0
     if [ "$erc" -eq 25 ]; then
@@ -847,7 +880,7 @@ advance() { # one idempotent step against live state
       echo "  enqueue not confirmed — re-run"; return 11
     fi
     if [ "$ENQ_REFUSED" = 1 ]; then
-      echo "BLOCKED BY GITHUB — $ENQ_CAUSE (not a pending or failing check: a human or the coordinator must act, then re-run)"
+      echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
       return 26
     fi
     echo "  blocked-PR enqueue attempt inconclusive (${ENQ_CAUSE:-no cause}) — re-run"
