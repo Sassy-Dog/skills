@@ -999,6 +999,11 @@ bound hand-off once (exit `11` already means re-run). When a human is needed, an
 is `pr-shepherd`'s `--expected-head` paragraph, the one home of that rule. Then report it by name
 and hold the PR; do not demote and do not count it as a re-review.
 
+An exit `26` (`BLOCKED BY GITHUB — <cause>` on stdout, #678) is not a wait: GitHub holds the PR `BLOCKED`
+with every check green and refused the enqueue (unresolved review threads, a missing approval).
+Do not re-run it in a loop. Report the cause by name and hold the PR without a demotion or a
+recovery; what clears it is `pr-shepherd`'s `BLOCKED` paragraph.
+
 **Cap on head-moved re-reviews (the one definition; `dispatch-ready` points here).** At most **two**
 re-reviews per attempt are spent on exit `25`: a busy default branch can otherwise keep a `--direct`
 PR behind forever (each pass updates the branch, the update is a merge commit so the Delta base rule

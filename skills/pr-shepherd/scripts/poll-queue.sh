@@ -12,13 +12,20 @@
 #                                      non-empty QSTATES disproves "never enqueued", so re-read
 #                                      next tick rather than guess a verdict)
 #     any other reason              -> result "ejected"  (queue ejected it)
-#     no event AND never in queue   -> result "ejected"  (it never enqueued — the --auto
-#                                      method-flag trap)
+#     no event AND never in queue   -> result "not-enqueued"  (it was never enqueued: the --auto
+#                                      method-flag trap, or a PR GitHub holds BLOCKED, e.g. on
+#                                      unresolved review threads, so the enqueue was refused —
+#                                      #678; this is NOT an eject and must not be recovered as one)
 #   CLOSED (not merged)           -> result "closed"   (closed without merge)
 #
 # Does NOT merge, re-enqueue, or recover — coordinator inspects exit state and decides.
 # Prints a one-line status per PR per tick to stderr; emits final JSON to stdout:
-#   {"prs":[{"pr":N,"result":"merged|ejected|closed","queueEntryState":"..."}]}
+#   {"prs":[{"pr":N,"result":"merged|ejected|not-enqueued|closed","queueEntryState":"..."}]}
+# "not-enqueued" is judged only from what THIS run saw: no removal event on the PR's timeline and
+# no queue entry on any tick. It cannot say WHY the enqueue did not happen (merge-shepherd.sh's
+# `BLOCKED BY GITHUB` line, exit 26, names GitHub's reason), and it cannot tell a PR that was
+# ejected long ago, whose removal event is no longer the timeline's last one, from one never
+# enqueued: the GraphQL timeline read is the only history it has.
 # A failed `gh api graphql` call logs and retries next tick — it never kills the watch.
 #
 # Usage: poll-queue.sh <PR1> [PR2 ...]
@@ -150,17 +157,26 @@ while true; do
                     all_done=0
                     printf 'PR #%-5s  queue entry gone, removal event not yet visible (last queue-entry state: %s) — re-reading\n' \
                         "$pr" "${QSTATES[$i]}" >&2
+                elif [[ -z "$removal_reason" ]]; then
+                    # No removal event AND never seen in the queue (the lag case above
+                    # already took the seen-in-queue shape): the PR was never enqueued (#678).
+                    RESULTS[$i]="not-enqueued"
+                    {
+                        printf 'PR #%-5s  NOT ENQUEUED ⚠️  OPEN, isInMergeQueue:false, no removal event, never seen in queue\n' "$pr"
+                        echo "           This is not an eject. The enqueue never took: a PR GitHub holds BLOCKED"
+                        echo "           (unresolved review threads, a missing approval) refuses it, and so does the"
+                        echo "           --auto method-flag trap. merge-shepherd.sh prints GitHub's reason"
+                        echo "           (BLOCKED BY GITHUB, exit 26). Do NOT treat it as 'Eject recovery'."
+                    } >&2
                 else
                     RESULTS[$i]="ejected"
                     {
                         printf 'PR #%-5s  EJECTED 🚨  OPEN with isInMergeQueue:false (removal reason: %s; last queue-entry state: %s)\n' \
                             "$pr" "${removal_reason:-none}" "${QSTATES[$i]:-never seen in queue}"
                         echo "           A removal reason that is not \"merged\" means the queue ejected it"
-                        echo "           (merge_group failed on the rebased ref); no removal event AND never"
-                        echo "           seen in the queue means it never enqueued (the --auto method-flag"
-                        echo "           trap). A missing event on a PR that WAS seen in the queue is neither"
-                        echo "           — that case stays non-terminal and re-reads (#234). Do NOT blindly"
-                        echo "           re-enqueue — see 'Eject recovery' in references/merge-queue.md."
+                        echo "           (merge_group failed on the rebased ref). A missing event on a PR that WAS seen in the queue is neither:"
+                        echo "           that case stays non-terminal and re-reads (#234). One never seen in the queue is not-enqueued (#678)."
+                        echo "           Do NOT blindly re-enqueue — see 'Eject recovery' in references/merge-queue.md."
                     } >&2
                 fi
                 ;;
