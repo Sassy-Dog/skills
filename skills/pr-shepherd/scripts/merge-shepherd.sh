@@ -713,8 +713,8 @@ stack_gate() {
 # in pr-shepherd's SKILL.md `BLOCKED` paragraph. The review-required line prints
 # REVIEW_RULE instead.
 BLOCKED_RULE="(re-run once, since a refusal can come from a required check that has not registered yet; if the next pass prints this again, hold the PR for a human)"
-# The review-required line's own suffix (#681): that cause has no check that has not
-# registered yet, and a re-run cannot clear it, so it never carries $BLOCKED_RULE.
+# The review-required line's own suffix (#681); why it differs from BLOCKED_RULE is
+# pr-shepherd's SKILL.md `BLOCKED` paragraph.
 REVIEW_RULE="(only an approving review, or resolving the requested changes, clears this; a re-run will not; hold the PR for a human)"
 
 advance() { # one idempotent step against live state

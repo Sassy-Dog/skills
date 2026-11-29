@@ -381,12 +381,16 @@
 # merge-shepherd.sh only in `graphql_refused`'s comment and `case` line, and that
 # comment names both; the paragraph points at the home; take-it §6 keeps no copy of
 # the home's "not registered yet" reason and points at the home; the home names both
-# rate-limit signals and says the two printed suffixes differ. Every check carries a
+# rate-limit signals, says the two printed suffixes differ, and still carries the rule
+# itself (the re-run-once clause with its not-registered-yet reason, the review-required
+# straight-to-a-human clause), since it is now the rule's only copy; dispatch-ready §6's
+# holds entry points at it. Every check carries a
 # committed in-memory mutant run through the SAME predicate (a presence mutant for a
 # must-not-exist check, a deletion mutant for a must-exist one). What it does NOT do:
-# it reads comments and prose by anchor, so a restatement phrased with none of the
-# pinned words, or placed in a file the section does not read (dispatch-ready §2/§6,
-# poll-queue.sh), is not caught; those two are pointers by inspection. The printed
+# it reads comments and prose by anchor, and each must-not-exist anchor is a few words
+# (the caller skill names, `registered yet`, `re-run once`, `human`, `required check`,
+# `review thread`), so a restatement phrased with none of them, or placed in a file the
+# section does not read (dispatch-ready §2, poll-queue.sh), is not caught; those two are pointers by inspection. The printed
 # lines and exits are pinned by test-poll-queue-eject.sh part 10, not here.
 #
 # Three tracked files (plus take-it's and pr-shepherd's SKILL.md for section exit26).
@@ -422,7 +426,7 @@ bad() { asserts=$((asserts + 1)); echo "  FAIL  $1" >&2; fails=$((fails + 1)); }
 # twice: a whole section deleted, and 14 assertions deleted from the largest).
 SECTIONS=(windows:46 canon7:27 conjunct:7 enumeration:13 conflicting:17
           discriminator:17 nonempty:3 carveouts:2 complete:5 record:3
-          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13 exit26:27)
+          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13 exit26:43)
 # The registry block's own minimum is deliberately NOT a member of SECTIONS.
 # Measured: while it was one, deleting the block AND its entry shrank the floor
 # by exactly what the deletion removed, so two edits retired layer 3 and every
@@ -2053,6 +2057,14 @@ absent_pin "$sh_para_flat" 'dispatch-ready' 'dispatch-ready §2 re-runs every ti
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph names no dispatch-ready"
 absent_pin "$sh_para_flat" 'registered yet' 'a refusal can also come from a required check that has not registered yet' \
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph keeps no copy of the home's not-registered-yet reason"
+absent_pin "$sh_para_flat" 're-run once' 'then re-run once and hold' \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph does not state the re-run-once rule"
+absent_pin "$sh_para_flat" 'human' 'then hold the PR for a human' \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph does not say who acts on a hold"
+# The REVIEW_RULE comment is a pointer too (#684): its window is the comment lines above the assignment.
+rr_comment="$(flat "$(strip_hash "$(grep -B3 '^REVIEW_RULE=' "$SHEPHERD" | grep '^#')")")"
+absent_pin "$rr_comment" 'registered yet' 'that cause has no check that has not registered yet' \
+    "merge-shepherd's REVIEW_RULE comment keeps no copy of the home's reason"
 cap_clause shpara "$sh_para_flat" "pr-shepherd's SKILL.md \`BLOCKED\` paragraph" \
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph points at pr-shepherd's BLOCKED paragraph for the policy"
 # The two rate-limit signals live in graphql_refused's comment and its case line, and nowhere else.
@@ -2073,6 +2085,10 @@ cap_clause grcomment "$(flat "$gr_comment")" 'rate limit exceeded' \
 tk_flat="$(flat "$(raw_region "$TAKEIT" '**An exit `26` whose stdout carries' '### Review rounds and arbitration')")"
 absent_pin "$tk_flat" 'registered yet' 'a refusal can also come from a required check that has not registered yet' \
     "take-it §6's exit-26 paragraph does not restate the home's not-registered-yet reason"
+absent_pin "$tk_flat" 'required check' 'a required check that has not registered' \
+    "take-it §6's exit-26 paragraph names no required check (the home's cause)"
+absent_pin "$tk_flat" 'review thread' 'unresolved review threads' \
+    "take-it §6's exit-26 paragraph names no review thread (the home's cause)"
 cap_clause tk "$tk_flat" "\`pr-shepherd\`'s \`BLOCKED\` paragraph" \
     "take-it §6's exit-26 paragraph points at pr-shepherd's BLOCKED paragraph"
 cap_clause tk "$tk_flat" 'a `review required` line goes straight to a human, with no re-run' \
@@ -2081,6 +2097,13 @@ cap_clause tk "$tk_flat" 'a `review required` line goes straight to a human, wit
 home_flat="$(flat "$(raw_region "$SHEPSKILL" '**`BLOCKED` with every check green is exit `26`' '**`CLEAN` is not evidence')")"
 cap_clause home "$home_flat" 'the `RATE_LIMITED` error type or the phrase `rate limit exceeded`' \
     "pr-shepherd's BLOCKED paragraph names both rate-limit signals"
+cap_clause home "$home_flat" 'A refusal can also come from a required check that has not registered yet, so re-run once; if the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human' \
+    "pr-shepherd's BLOCKED paragraph carries the re-run-once rule, its reason and the hold"
+cap_clause home "$home_flat" 'A review-required line goes straight to a human, with no re-run' \
+    "pr-shepherd's BLOCKED paragraph sends a review-required line straight to a human"
+# dispatch-ready §6 points at the home for what clears each cause (#684).
+cap_clause sec6 "$sec6_flat" "what clears each cause is \`pr-shepherd\`'s \`BLOCKED\` paragraph" \
+    "dispatch-ready §6's exit-26 holds entry points at pr-shepherd's BLOCKED paragraph"
 cap_clause home "$home_flat" 'The two lines end differently, each with its own printed suffix' \
     "pr-shepherd's BLOCKED paragraph says the refusal line and the review-required line carry different suffixes"
 
