@@ -1418,6 +1418,12 @@ bl_c_transport() { # n1: a non-transient failure with no GraphQL error body (aut
     ms_rc "bound, blocked + transport failure: exit 11, not 26" 11
     ms_expect "bound, blocked + transport failure: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
 }
+bl_c_ratelimit() { # #681: a GraphQL RATE_LIMITED errors body is no refusal of this PR: inconclusive, 11
+    local rl='{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for user ID 1."}]}'
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$rl" MS_ENQUEUE_ERR="API rate limit exceeded for user ID 1." ms_run "$1" "$H1"
+    ms_rc "blocked + GraphQL RATE_LIMITED errors body: exit 11, not 26" 11
+    ms_expect "blocked + RATE_LIMITED: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+}
 bl_c_noid() {
     MS_INIT_STATE="OPEN BLOCKED false" MS_NOID=1 ms_run "$1" "$H1"
     ms_rc "blocked + node id unresolved: exit 11" 11
@@ -1458,7 +1464,9 @@ bl_c_unreadable() { # n4: an unreadable rollup is unknown, never green: no probe
     MS_CHECKS_RC=1 MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
     ms_rc "BLOCKED + unreadable checks: exit 11" 11
     ms_expect "BLOCKED + unreadable checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
-    # a half-read rollup (failures known, pending not) is unknown too
+    # SYNTHETIC input (#681): a half-read rollup (failures known, pending not) cannot occur today,
+    # because checks() prints all three counts or none. It guards the defensive `:-1` default on
+    # `pend` against a future change to checks(); it is not a path reachable today.
     MS_CHECKS="0" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
     ms_rc "BLOCKED + half-read checks: exit 11" 11
     ms_expect "BLOCKED + half-read checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
@@ -1470,6 +1478,8 @@ bl_c_review() { # n10: a required review is named with no write
         ms_rc "BLOCKED, reviewDecision=$v: exit 26" 26
         ms_expect "reviewDecision=$v: the line names it" \
             "$(grep -q "BLOCKED BY GITHUB — review required (reviewDecision=$v) " <<<"$MS_OUT"; echo $?)"
+        ms_expect "reviewDecision=$v: its own suffix (only an approving review clears it, a re-run will not), not the refusal's re-run rule" \
+            "$(grep -q 'only an approving review.*a re-run will not.*hold the PR for a human' <<<"$MS_OUT" && ! grep -q 're-run once' <<<"$MS_OUT"; echo $?)"
         ms_expect "reviewDecision=$v: no write at all" "$(! ms_wrote; echo $?)"
     done
     MS_REVIEW="APPROVED" bl_refuse "$1" "$H1"
@@ -1481,7 +1491,7 @@ bl_c_reviewunread() { # n10: an unreadable reviewDecision is unknown: no write, 
     ms_rc "BLOCKED, reviewDecision unreadable: exit 11" 11
     ms_expect "reviewDecision unreadable: no write" "$(! ms_wrote; echo $?)"
 }
-BL_CASES="refused bound moved watch transient transport noid accepted direct unstable pending fails failspend unreadable review reviewunread"
+BL_CASES="refused bound moved watch transient transport ratelimit noid accepted direct unstable pending fails failspend unreadable review reviewunread"
 bl_suite() { # <script> [case …] — default: every case
     local sc="$1" c cases; shift
     cases="${*:-$BL_CASES}"
@@ -1517,8 +1527,11 @@ bl_mutant blocked-probe-in-direct direct 'if [ "$ms" = BLOCKED ] && [ "$DIRECT" 
 bl_mutant refusal-exits-11 refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
       return 26' 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
       return 11'
-bl_mutant transport-counts-as-refusal transport '[ "$1" -ne 124 ] && case "$2" in *'"'"'"errors"'"'"'*) true ;; *) false ;; esac' 'true'
-bl_mutant transient-counts-as-refusal transient '[ "$1" -ne 124 ] && case' 'case'
+bl_mutant transport-counts-as-refusal transport '    *'"'"'"errors"'"'"'*) return 0 ;;' '    *) return 0 ;;'
+bl_mutant ratelimit-counts-as-refusal ratelimit '    *RATE_LIMITED* | *'"'"'rate limit exceeded'"'"'*) return 1 ;;
+' ''
+bl_mutant review-suffix-swapped-back review 'review required (reviewDecision=$rdec) $REVIEW_RULE"' 'review required (reviewDecision=$rdec) $BLOCKED_RULE"'
+bl_mutant transient-counts-as-refusal transient '  [ "$1" -ne 124 ] || return 1' '  true'
 bl_mutant unbound-probe-falls-back-to-auto refused '[ "$PROBE" = 1 ] && [ "$EXPECTED_HEAD_SET" != 1 ]' '[ "$PROBE" = 2 ]'
 bl_mutant exit-26-not-terminal watch '0|1|20|22|24|25|26) exit' '0|1|20|22|24|25) exit'
 bl_mutant cause-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"' 'echo "BLOCKED BY GITHUB — blocked $BLOCKED_RULE"'
@@ -1526,6 +1539,8 @@ bl_mutant rerun-rule-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BL
 bl_mutant pending-clause-dropped pending '&& [ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '&& [ "${fails:-1}" -eq 0 ]; then'
 # The `fails` clause has no mutant: a failing check with nothing pending on a BLOCKED PR already
 # returned RED (20) above the probe (case `fails`), so the clause is defence in depth, not reachable alone.
+# SYNTHETIC mutant (#681): killed only by the half-read case above, an input checks() cannot produce
+# today. It guards the defensive `:-1` default against a future change to checks().
 bl_mutant pending-default-zero unreadable '[ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '[ "${pend:-0}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then'
 # A fails-only default mutant is unkillable: the rollup read yields both counts or neither, so an empty fails
 # with a known zero pending cannot be produced; the both-defaults mutant is the reachable one.
