@@ -658,6 +658,14 @@ it as a re-review. The script is stateless, so one line is a re-run (exit `11` a
 when a human is needed, and what to check, is `pr-shepherd`'s `DIRECT MERGE FAILED` paragraph, the
 one home of that rule.
 
+**An exit `26` whose stdout carries `BLOCKED BY GITHUB — <cause>` is not a wait, on EITHER site,
+bound or unbound (#678).** GitHub holds the PR `BLOCKED` with every check green and either refused
+the enqueue (unresolved review threads, a required check not registered yet) or still requires a
+review; the unbound `merge-shepherd.sh` exits `26` too, so this sits above the coordinator-only
+subsection like its sibling. The one rule, `pr-shepherd`'s `BLOCKED` paragraph: a refusal can also come from a required check that has not registered yet, so re-run once; if the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human.
+Report the cause by name and hold the PR; do not demote, spend no recovery, and do not count it as a
+re-review.
+
 ### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
 
 **A Blocking review finding has no retry cap, on either `review_site`.** The coordinator keeps going

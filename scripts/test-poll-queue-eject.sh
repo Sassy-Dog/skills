@@ -23,6 +23,8 @@
 # --expected-head cases, #585, against a second stubbed `gh` beside this one; part 8
 # adds merge-shepherd.sh's primary-checkout teardown cases, #615, #618 and #621, run against real scratch
 # git repos; part 9 adds merge-shepherd.sh's --direct merge method, against part 7's stub):
+# Part 10 adds the BLOCKED-with-green-checks cases (#678): poll-queue.sh's `not-enqueued` result
+# (case 4 below, plus its source guards) and merge-shepherd.sh's `BLOCKED BY GITHUB` line, exit 26.
 # Parts 7 and 8's mutant helpers report a mutated copy that does not parse (`bash -n`, plus
 # `ast.parse` of each `<<'PY'` heredoc) as not applied, and the `unapplied` fixtures prove that
 # deleting either guard fails the gate (#630).
@@ -40,8 +42,10 @@
 #   3. A genuine eject stays terminal and immediate: a removal event whose
 #      reason is not "merged" still resolves `ejected` on the tick it appears.
 #   4. A PR that truly never enqueued stays terminal and immediate: empty
-#      QSTATES plus an empty timeline is still `ejected` — the --auto
-#      method-flag trap must not be swallowed by the new branch.
+#      QSTATES plus an empty timeline is `not-enqueued` (#678), no longer
+#      `ejected`: it was never in the queue, so "eject recovery" is the wrong
+#      advice. The --auto method-flag trap and a PR GitHub holds BLOCKED both
+#      land here, and the new branch must not swallow the lag case.
 #   5. #60's own case is untouched: reason "merged" resolves `merged`.
 #   6. Source-level: exactly ONE assignment of `ejected` exists (a second one
 #      is what a per-PR bounding counter would look like), and the two prose
@@ -212,14 +216,17 @@ refute_err "the eject is not softened into a re-read" "removal event not yet vis
 # The --auto method-flag trap: the enqueue never took, so the PR is OPEN,
 # isInMergeQueue:false, timeline empty AND QSTATES empty. The new branch must
 # not swallow this one — it is the case the loud verdict exists for.
-echo "4. a PR that never enqueued is still called immediately" >&2
+echo "4. a PR that never enqueued is called immediately, as not-enqueued (#678)" >&2
 D="$(scenario never-enqueued "$GONE_NO_EVENT")"
 run_poll "$D" 8
 expect_status "run completes normally" 0
-expect_err "EJECTED is reported" "EJECTED"
-expect_err "  and says the PR was never seen in the queue" "never seen in queue"
+expect_err "NOT ENQUEUED is reported" "NOT ENQUEUED"
+expect_err "  and says the PR was not seen in the queue by this run" "not seen in the queue by this run"
+expect_err "  and points at merge-shepherd's reason line, not at eject recovery" "BLOCKED BY GITHUB"
 expect_err "  terminal on the very first tick" "--- all PRs terminal at tick 1 ---"
-expect_out "final JSON reports ejected" '"result":"ejected"'
+expect_out "final JSON reports not-enqueued" '"result":"not-enqueued"'
+refute_out "  and never ejected" '"result":"ejected"'
+refute_err "  and prints no EJECTED verdict" "EJECTED"
 expect_out "  with a null queue-entry state" '"queueEntryState":null'
 refute_err "not softened into a re-read" "removal event not yet visible"
 
@@ -234,6 +241,9 @@ refute_err "no eject" "EJECTED"
 
 # --- 6. source-level guards ---------------------------------------------------
 echo "6. source-level shape and prose guards" >&2
+ne_sites="$(grep -c 'RESULTS\[\$i\]="not-enqueued"' "$POLL")"
+if [ "$ne_sites" = "1" ]; then ok "'not-enqueued' is assigned at exactly one site"
+else bad "'not-enqueued' is assigned at $ne_sites sites in $POLL, expected 1"; fi
 ejected_sites="$(grep -c 'RESULTS\[\$i\]="ejected"' "$POLL")"
 if [ "$ejected_sites" = "1" ]; then
     ok "'ejected' is assigned at exactly one site"
@@ -264,6 +274,10 @@ refute_flat "operator guidance no longer enumerates only two cases" \
     'Either the queue ejected it (merge_group failed on the rebased ref)'
 expect_flat "operator guidance names the re-read case it no longer covers" \
     'stays non-terminal and re-reads (#234)'
+refute_flat "header contract no longer calls a never-enqueued PR ejected" \
+    'no event AND never in queue -> result "ejected"'
+expect_flat "header contract names not-enqueued" \
+    'result "not-enqueued"'
 expect_flat "the eject guidance still warns against blind re-enqueue" \
     'Do NOT blindly'
 
@@ -316,7 +330,12 @@ case "$1" in
         esac ;;
     pr)
         case "$2" in
-            view)  echo "0 0 1" ;;
+            # MS_CHECKS: "FAILS PENDING TOTAL" the rollup read answers (default one green check); MS_CHECKS_RC=1 fails that read.
+            # MS_REVIEW: the PR's reviewDecision (default empty: none required); MS_REVIEW_RC=1 fails that read (#678).
+            view)  case "$all" in
+                       *reviewDecision*) [ "${MS_REVIEW_RC:-0}" = 0 ] || exit 1; echo "${MS_REVIEW:-}" ;;
+                       *) [ "${MS_CHECKS_RC:-0}" = 0 ] || exit 1; echo "${MS_CHECKS:-0 0 1}" ;;
+                   esac ;;
             update-branch) exit 0 ;;
             # MS_MERGE_TOOK_ANYWAY: the PR merges on GitHub but the call still exits non-zero (a failed local branch delete)
             # MS_MERGE_ERR_FIRST: the first merge call hits a transient error, later ones succeed, so gh-retry logs its
@@ -371,9 +390,9 @@ chmod +x "$MSBIN/gh" "$MSBIN/sleep"
 
 MS_CALLS="$WORK/ms-calls"; MS_STATE="$WORK/ms-state"; MS_HEADCNT="$WORK/ms-headcnt"
 MS_OUT=""; MS_RC=0
-ms_run() { # <script> <head the PR reports> <args…>   (env MS_* passes through)
+ms_run() { # <script> <head the PR reports> <args…>   (env MS_* passes through; MS_INIT_STATE seeds "STATE MERGESTATE INQUEUE")
     local script="$1" head="$2"; shift 2
-    : >"$MS_CALLS"; echo "OPEN CLEAN false" >"$MS_STATE"; echo 0 >"$MS_HEADCNT"
+    : >"$MS_CALLS"; echo "${MS_INIT_STATE:-OPEN CLEAN false}" >"$MS_STATE"; echo 0 >"$MS_HEADCNT"
     # GIT_DIR points nowhere, so the script finds no local checkout and skips
     # its teardown instead of touching this repo's.
     # MS_SPLIT=1 keeps stderr apart: MS_OUT is then stdout alone and MS_ERR is stderr alone,
@@ -678,7 +697,7 @@ ms_mutant bound-run-arms-auto-fallback 'under --expected-head; re-run" >&2
 ms_mutant no-match-on-direct '          --match-head-commit "$EXPECTED_HEAD" 2>&1 >/dev/null)"; mg_rc=$?' '          2>&1 >/dev/null)"; mg_rc=$?'
 ms_mutant no-charset-check '*[!0-9a-f]*) echo' 'NEVER) echo'
 ms_mutant no-length-check '40|64) : ;;' '*) : ;;'
-ms_mutant 25-not-terminal '0|1|20|22|24|25) exit' '0|1|20|22|24) exit'
+ms_mutant 25-not-terminal '0|1|20|22|24|25|26) exit' '0|1|20|22|24|26) exit'
 ms_mutant empty-value-runs-unbound 'EXPECTED_HEAD="$2"; EXPECTED_HEAD_SET=1; shift 2' '[ -n "$2" ] && EXPECTED_HEAD_SET=1; EXPECTED_HEAD="$2"; shift 2'
 ms_mutant no-moved-check-after-bound-enqueue '      elif [ "$refused_head" != "$EXPECTED_HEAD" ]; then
         return 25' '      elif false; then
@@ -1338,6 +1357,188 @@ mm_mutant probe-json-field-misspelt '--json squashMergeAllowed,mergeCommitAllowe
 mm_mutant probe-json-field-dropped '--json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed' '--json squashMergeAllowed,rebaseMergeAllowed'
 mm_mutant probe-jq-field-misspelt '\(.mergeCommitAllowed)' '\(.mergeCommitAllowd)'
 mm_mutant probe-repo-dropped 'gh repo view "$REPO" --json' 'gh repo view --json'
+
+# --- 10. merge-shepherd.sh: BLOCKED with every check green (issue #678) -------
+# Seen on #676: checks green, MERGEABLE, mergeStateStatus BLOCKED; the cause showed only when the
+# enqueue was attempted by hand ("All comments must be resolved"). The script printed
+# `WAITING (checks pending: 0, fails: 0)` forever. Now queue mode asks GitHub with the same enqueue
+# attempt and, on GitHub's own GraphQL refusal, prints `BLOCKED BY GITHUB — <cause>` and exits 26;
+# a required review is named WITHOUT a write; a transport/auth-shaped failure is inconclusive (11).
+# Reuses part 7's stub; MS_INIT_STATE seeds the BLOCKED state, MS_CHECKS and MS_REVIEW the reads.
+# Each case is a function and each mutant runs ONLY the case that kills it (gate runtime, #678).
+echo "10. a BLOCKED PR with green checks names GitHub's reason, exit 26 (#678)" >&2
+BL_REASON='Pull request All comments must be resolved.'
+BL_JSON='{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"Pull request All comments must be resolved."}]}'
+bl_blocked() { MS_INIT_STATE="OPEN BLOCKED false" "$@"; }
+bl_refuse() { # <script> <head> <args…> — BLOCKED, enqueue refused with GitHub's GraphQL error
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$@"
+}
+bl_no_pr_merge() { ! grep -q 'pr merge' "$MS_CALLS"; }
+bl_c_refused() {
+    bl_refuse "$1" "$H1"
+    ms_rc "blocked + refused enqueue: exit 26" 26
+    ms_expect "blocked + refused: the stable line carries GitHub's own message" \
+        "$(grep -q "BLOCKED BY GITHUB — .*refused (gh exit 1): $BL_REASON" <<<"$MS_OUT"; echo $?)"
+    ms_expect "blocked + refused: the line states the one re-run rule" \
+        "$(grep -q 're-run once.*if the next pass prints this again, hold the PR for a human' <<<"$MS_OUT"; echo $?)"
+    ms_expect "blocked + refused: no WAITING line" "$(! grep -q 'WAITING (checks pending' <<<"$MS_OUT"; echo $?)"
+    ms_expect "blocked + refused: not reported as BOUND ENQUEUE FAILED" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
+    ms_expect "blocked + refused: the unbound probe never arms gh pr merge --auto" "$(bl_no_pr_merge; echo $?)"
+    ms_expect "blocked + refused: the attempt is the plain enqueue mutation" "$(grep -q 'enqueuePullRequest' "$MS_CALLS"; echo $?)"
+}
+bl_c_bound() {
+    bl_refuse "$1" "$H1" --expected-head "$H1"
+    ms_rc "bound, blocked + refused: exit 26" 26
+    ms_expect "bound, blocked + refused: the probe is head-bound" "$(grep -q "eho=$H1" "$MS_CALLS"; echo $?)"
+    ms_expect "bound, blocked + refused: no --auto fallback" "$(bl_no_pr_merge; echo $?)"
+}
+bl_c_moved() { # the erc 25 branch
+    MS_MOVE_AT=2 MS_HEAD_LATER="$H2" bl_refuse "$1" "$H1" --expected-head "$H1"
+    ms_rc "bound, blocked, head moved under the probe: exit 25" 25
+}
+bl_c_watch() { # 26 is terminal, so the loop stops instead of polling to the deadline (a 1s bound, not a long watch)
+    bl_refuse "$1" "$H1" --watch 1 --poll 1
+    ms_rc "--watch: 26 stops the loop" 26
+    ms_expect "--watch: no bounded-exit line" "$(! grep -q 'bounded-exit' <<<"$MS_OUT"; echo $?)"
+}
+bl_c_transient() { # gh-retry's 124 is not a reason
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="502 Bad Gateway" ms_run "$1" "$H1"
+    ms_expect "blocked + transient failure: WAITING, never a false reason" \
+        "$([ "$MS_RC" = 11 ] && grep -q 'WAITING (checks pending' <<<"$MS_OUT" && ! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="502 Bad Gateway" ms_run "$1" "$H1" --expected-head "$H1"
+    ms_expect "bound, blocked + transient failure: WAITING, never a false reason" \
+        "$([ "$MS_RC" = 11 ] && grep -q 'WAITING (checks pending' <<<"$MS_OUT" && ! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+}
+bl_c_transport() { # n1: a non-transient failure with no GraphQL error body (auth, DNS, TLS, rate limit) is inconclusive
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_ERR="HTTP 401: Bad credentials (https://api.github.com/graphql)" ms_run "$1" "$H1"
+    ms_rc "blocked + auth-shaped failure: exit 11, not 26" 11
+    ms_expect "blocked + auth-shaped failure: no BLOCKED BY GITHUB line, says inconclusive" \
+        "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT" && grep -q 'inconclusive' <<<"$MS_OUT"; echo $?)"
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_ERR="error connecting to api.github.com" ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "bound, blocked + transport failure: exit 11, not 26" 11
+    ms_expect "bound, blocked + transport failure: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+}
+bl_c_noid() {
+    MS_INIT_STATE="OPEN BLOCKED false" MS_NOID=1 ms_run "$1" "$H1"
+    ms_rc "blocked + node id unresolved: exit 11" 11
+    ms_expect "blocked + node id unresolved: no --auto" "$(bl_no_pr_merge; echo $?)"
+}
+bl_c_accepted() { # the erc 0 branch
+    MS_INIT_STATE="OPEN BLOCKED false" ms_run "$1" "$H1"
+    ms_rc "blocked, enqueue accepted: exit 10" 10
+}
+bl_c_direct() {
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --direct
+    ms_rc "--direct, blocked: still exit 11" 11
+    ms_expect "--direct, blocked: still the WAITING line, no write" "$(grep -q 'WAITING (checks pending' <<<"$MS_OUT" && ! ms_wrote; echo $?)"
+}
+bl_c_unstable() {
+    MS_INIT_STATE="OPEN UNSTABLE false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1"
+    ms_rc "UNSTABLE: still exit 11" 11
+    ms_expect "UNSTABLE: no enqueue attempt" "$(! ms_wrote; echo $?)"
+}
+bl_c_pending() { # n4: BLOCKED with a pending check is waiting on the check, and asks GitHub nothing
+    MS_CHECKS="0 1 2" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1"
+    ms_rc "BLOCKED + pending check: exit 11" 11
+    ms_expect "BLOCKED + pending check: WAITING names the pending check, no enqueue attempt" \
+        "$(grep -q 'WAITING (checks pending: 1, fails: 0)' <<<"$MS_OUT" && ! ms_wrote; echo $?)"
+}
+bl_c_fails() { # n4: BLOCKED with a failing check and nothing pending is the RED outcome of today, never a probe
+    MS_CHECKS="1 0 2" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1"
+    ms_rc "BLOCKED + failing check: exit 20 (RED)" 20
+    ms_expect "BLOCKED + failing check: no enqueue attempt" "$(! ms_wrote; echo $?)"
+}
+bl_c_failspend() { # n4: a failing AND a pending check: today's WAITING, never a probe
+    MS_CHECKS="1 1 3" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1"
+    ms_rc "BLOCKED + failing and pending checks: exit 11" 11
+    ms_expect "BLOCKED + failing and pending checks: WAITING, no enqueue attempt" \
+        "$(grep -q 'WAITING (checks pending: 1, fails: 1)' <<<"$MS_OUT" && ! ms_wrote; echo $?)"
+}
+bl_c_unreadable() { # n4: an unreadable rollup is unknown, never green: no probe
+    MS_CHECKS_RC=1 MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
+    ms_rc "BLOCKED + unreadable checks: exit 11" 11
+    ms_expect "BLOCKED + unreadable checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
+    # a half-read rollup (failures known, pending not) is unknown too
+    MS_CHECKS="0" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
+    ms_rc "BLOCKED + half-read checks: exit 11" 11
+    ms_expect "BLOCKED + half-read checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
+}
+bl_c_review() { # n10: a required review is named with no write
+    local v
+    for v in REVIEW_REQUIRED CHANGES_REQUESTED; do
+        MS_REVIEW="$v" bl_refuse "$1" "$H1"
+        ms_rc "BLOCKED, reviewDecision=$v: exit 26" 26
+        ms_expect "reviewDecision=$v: the line names it" \
+            "$(grep -q "BLOCKED BY GITHUB — review required (reviewDecision=$v) " <<<"$MS_OUT"; echo $?)"
+        ms_expect "reviewDecision=$v: no write at all" "$(! ms_wrote; echo $?)"
+    done
+    MS_REVIEW="APPROVED" bl_refuse "$1" "$H1"
+    ms_rc "BLOCKED, reviewDecision=APPROVED: asks GitHub (exit 26 from the refusal)" 26
+    ms_expect "reviewDecision=APPROVED: the enqueue attempt was made" "$(ms_wrote; echo $?)"
+}
+bl_c_reviewunread() { # n10: an unreadable reviewDecision is unknown: no write, exit 11
+    MS_REVIEW_RC=1 bl_refuse "$1" "$H1"
+    ms_rc "BLOCKED, reviewDecision unreadable: exit 11" 11
+    ms_expect "reviewDecision unreadable: no write" "$(! ms_wrote; echo $?)"
+}
+BL_CASES="refused bound moved watch transient transport noid accepted direct unstable pending fails failspend unreadable review reviewunread"
+bl_suite() { # <script> [case …] — default: every case
+    local sc="$1" c cases; shift
+    cases="${*:-$BL_CASES}"
+    MS_FAILED=""
+    for c in $cases; do "bl_c_$c" "$sc"; done
+}
+bl_suite "$MS_SRC/merge-shepherd.sh"
+if [ -z "$MS_FAILED" ]; then ok "blocked-with-green-checks cases all hold"; else bad "blocked-with-green-checks cases failed:${MS_FAILED//|/
+    - }"; fi
+
+bl_mutant() { # <label> <case> <old text> <new text> — the mutated copy must fail the case that targets it
+    local label="$1" kill="$2" d="$MUT/bl-$1"
+    rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
+    if ! python3 -I -c '
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+' "$d/merge-shepherd.sh" "$3" "$4"; then
+        bad "blocked mutant '$label' did not apply (its anchor moved)"; return
+    fi
+    if ! bash -n "$d/merge-shepherd.sh" 2>/dev/null; then
+        bad "blocked mutant '$label' did not apply (the mutated copy does not parse)"; return
+    fi
+    bl_suite "$d/merge-shepherd.sh" $kill
+    if [ -n "$MS_FAILED" ]; then ok "blocked mutant '$label' fails case(s) $kill"
+    else bad "blocked mutant '$label' passes case(s) $kill — its case is vacuous"; fi
+}
+bl_mutant blocked-branch-removed refused 'if [ "$ms" = BLOCKED ] && [ "$DIRECT" != 1 ]' 'if false && [ "$DIRECT" != 1 ]'
+bl_mutant blocked-probe-in-direct direct 'if [ "$ms" = BLOCKED ] && [ "$DIRECT" != 1 ]' 'if [ "$ms" = BLOCKED ]'
+bl_mutant refusal-exits-11 refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
+      return 26' 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
+      return 11'
+bl_mutant transport-counts-as-refusal transport '[ "$1" -ne 124 ] && case "$2" in *'"'"'"errors"'"'"'*) true ;; *) false ;; esac' 'true'
+bl_mutant transient-counts-as-refusal transient '[ "$1" -ne 124 ] && case' 'case'
+bl_mutant unbound-probe-falls-back-to-auto refused '[ "$PROBE" = 1 ] && [ "$EXPECTED_HEAD_SET" != 1 ]' '[ "$PROBE" = 2 ]'
+bl_mutant exit-26-not-terminal watch '0|1|20|22|24|25|26) exit' '0|1|20|22|24|25) exit'
+bl_mutant cause-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"' 'echo "BLOCKED BY GITHUB — blocked $BLOCKED_RULE"'
+bl_mutant rerun-rule-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"' 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE"'
+bl_mutant pending-clause-dropped pending '&& [ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '&& [ "${fails:-1}" -eq 0 ]; then'
+# The `fails` clause has no mutant: a failing check with nothing pending on a BLOCKED PR already
+# returned RED (20) above the probe (case `fails`), so the clause is defence in depth, not reachable alone.
+bl_mutant pending-default-zero unreadable '[ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '[ "${pend:-0}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then'
+# A fails-only default mutant is unkillable: the rollup read yields both counts or neither, so an empty fails
+# with a known zero pending cannot be produced; the both-defaults mutant is the reachable one.
+bl_mutant both-defaults-zero unreadable '[ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '[ "${pend:-0}" -eq 0 ] && [ "${fails:-0}" -eq 0 ]; then'
+bl_mutant head-moved-branch-dropped moved 'PROBE=1; enqueue; erc=$?; PROBE=0
+    if [ "$erc" -eq 25 ]; then' 'PROBE=1; enqueue; erc=$?; PROBE=0
+    if false; then'
+bl_mutant accepted-branch-dropped accepted 'if [ "$erc" -eq 0 ]; then
+      sleep 8' 'if false; then
+      sleep 8'
+bl_mutant review-gate-dropped review 'REVIEW_REQUIRED|CHANGES_REQUESTED)' 'NEVER_MATCHES)'
+bl_mutant review-only-one-value review 'REVIEW_REQUIRED|CHANGES_REQUESTED)' 'REVIEW_REQUIRED)'
+bl_mutant review-unreadable-probes reviewunread 'echo "BLOCKED — reviewDecision unreadable (transient) — no enqueue attempt this pass; re-run"; return 11' 'rdec=""'
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then
