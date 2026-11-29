@@ -662,7 +662,7 @@ one home of that rule.
 bound or unbound (#678).** GitHub holds the PR `BLOCKED` with every check green and either refused
 the enqueue (unresolved review threads, a required check not registered yet) or still requires a
 review; the unbound `merge-shepherd.sh` exits `26` too, so this sits above the coordinator-only
-subsection like its sibling. The one rule, `pr-shepherd`'s `BLOCKED` paragraph: a refusal can also come from a required check that has not registered yet, so re-run once; if the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human.
+subsection like its sibling. The one rule, `pr-shepherd`'s `BLOCKED` paragraph, applies to a refusal: it can also come from a required check that has not registered yet, so re-run once; if the next run prints `BLOCKED BY GITHUB` again, hold the PR for a human. A `review required` line goes straight to a human, with no re-run.
 Report the cause by name and hold the PR; do not demote, spend no recovery, and do not count it as a
 re-review.
 

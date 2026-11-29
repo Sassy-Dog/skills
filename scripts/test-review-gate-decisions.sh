@@ -1296,7 +1296,7 @@ mutant_pin "$rollin_take" 'the hold ends with the batch' \
 mutant_pin "$rollin_take" 'a head the operator moved restores the budget' \
     's/a head the operator moved restores the budget//' \
     "take-it: a head the operator moved restores the re-review budget"
-mutant_pin "$dispatch_flat" 'keeps that count as .head_moved_reviews=<n>. in the same record as .reviewed_head.' \
+mutant_pin "$dispatch_flat" 'keeps the head-moved re-review count as .head_moved_reviews=<n>. in the same record as .reviewed_head.' \
     's/in the same record as//' \
     "dispatch-ready keeps head_moved_reviews beside reviewed_head in the verified record"
 mutant_pin "$dispatch_flat" 'an unreadable or unverifiable one is a hold' \
