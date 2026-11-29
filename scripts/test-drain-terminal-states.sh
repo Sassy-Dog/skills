@@ -390,7 +390,8 @@
 # it reads comments and prose by anchor, and each must-not-exist anchor is a few words
 # (the caller skill names, `registered yet`, `re-run once`, `human`, `required check`,
 # `review thread`), so a restatement phrased with none of them, or placed in a file the
-# section does not read (dispatch-ready §2, poll-queue.sh), is not caught; those two are pointers by inspection. The printed
+# section does not read for restatement (dispatch-ready §2/§6, poll-queue.sh; §6 is
+# checked only for its pointer), is not caught; those are pointers by inspection. The printed
 # lines and exits are pinned by test-poll-queue-eject.sh part 10, not here.
 #
 # Three tracked files (plus take-it's and pr-shepherd's SKILL.md for section exit26).
