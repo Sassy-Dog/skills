@@ -98,8 +98,9 @@
 #             re-review, then re-run with the new head)
 #             · 26 GitHub holds the PR BLOCKED with every check green: it refused
 #             the enqueue (a GraphQL refusal) or still requires a review (queue
-#             mode; prints `BLOCKED BY GITHUB — <cause>`; the re-run rule for
-#             each cause is in the BLOCKED WITH GREEN CHECKS paragraph below)
+#             mode; prints `BLOCKED BY GITHUB — <cause>`; the re-run rule is
+#             pr-shepherd's SKILL.md `BLOCKED` paragraph's, and this script's
+#             mechanism is the BLOCKED WITH GREEN CHECKS paragraph below)
 #             · 1 usage/error/closed, or (--direct) a repo that allows no
 #             merge method at all
 #   The post-merge local teardown first runs checkout-guard.sh `check` (#486): a
@@ -186,42 +187,31 @@
 # pending and nothing failing used to fall through to `WAITING (checks pending: 0,
 # fails: 0)` (exit 11) forever, though the cause is not a check: seen on #676, all
 # required checks green and MERGEABLE, GitHub answered the enqueue with
-# `All comments must be resolved` (unresolved review threads, which the branch
-# ruleset's `required_review_thread_resolution: false` does not reveal). Queue mode
-# now reads `reviewDecision` first and, when it is REVIEW_REQUIRED or
-# CHANGES_REQUESTED, prints `BLOCKED BY GITHUB — review required
-# (reviewDecision=<value>)` and exits 26 with no write: that reason needs none. An
-# unreadable `reviewDecision` is exit 11 and no write. Otherwise it makes the same
-# enqueue attempt the CLEAN path makes (one strategy, not a thread query beside it)
-# and, when GitHub REFUSES it, prints the stable line `BLOCKED BY GITHUB — <cause>`
-# and exits 26, terminal for the run. "Refuses" means GitHub's own GraphQL error
-# body came back on a non-transient failure (graphql_refused): a DNS, TLS or auth
-# failure carries no such body, and a GraphQL RATE_LIMITED error body is excluded
-# by graphql_refused, so both are inconclusive, exit 11 with the old re-run
-# semantics, and so is gh-retry's 124. THE RE-RUN RULE for 26 has one home,
-# pr-shepherd's SKILL.md `BLOCKED` paragraph, counted by pr-shepherd and take-it §6
-# (dispatch-ready §2 re-runs every tick without counting and only lists the PR). It
-# applies to a REFUSAL only: a refusal can also come from a required check that has
-# not registered yet, so re-run ONCE; if the next run prints `BLOCKED BY GITHUB`
-# again, hold the PR for a human. A review-required hold goes straight to a human:
-# no re-run clears it, and its line carries REVIEW_RULE rather than BLOCKED_RULE
-# (#681). The cause
-# is the BOUND ENQUEUE FAILED cause (gh_cause), and the two lines stay apart:
-# BOUND ENQUEUE FAILED is the CLEAN path whose enqueue failed (exit 11, a re-run
-# retries it); BLOCKED BY GITHUB is a PR GitHub itself reports BLOCKED (exit 26,
-# terminal). The probe is bound by --expected-head exactly like the CLEAN enqueue (a
-# moved head is 25), and takes NO `gh pr merge --auto` fallback even unbound, so a
-# blocked PR never gets auto-merge armed. If the attempt succeeds (the block was
-# not a refusal after all) it is confirmed like any enqueue: 10, or 11 "not
-# confirmed". Shapes this still cannot classify, which keep the `WAITING` line or
-# exit 11: --direct mode (no enqueue to ask; the merge is not attempted on a BLOCKED
-# PR); a BLOCKED PR whose enqueue attempt ends without a GraphQL refusal (transient,
-# transport, auth, rate limit, or a node id that did not resolve: printed as
-# inconclusive); a PR with a pending or failing check; unreadable checks; and any
-# status other than BLOCKED (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any
-# refusal text (a required thread, a ruleset, a check not yet registered): the cause
-# carries GitHub's words and this script does not parse them, beyond graphql_refused
-# telling a rate-limit error body (inconclusive) from a refusal.
+# `All comments must be resolved`. The POLICY (the causes, what clears each, the
+# re-run rule, what counts as inconclusive) is stated once, in pr-shepherd's
+# SKILL.md `BLOCKED` paragraph; this paragraph is only what the script does.
+#
+# Queue mode reads `reviewDecision` first. REVIEW_REQUIRED or CHANGES_REQUESTED
+# prints `BLOCKED BY GITHUB — review required (reviewDecision=<value>)` plus
+# REVIEW_RULE and exits 26 with no write; an unreadable `reviewDecision` is exit 11
+# and no write. Otherwise it makes the same enqueue attempt the CLEAN path makes
+# (one strategy, not a thread query beside it, bound by --expected-head exactly like
+# the CLEAN enqueue, a moved head being 25, and with NO `gh pr merge --auto`
+# fallback even unbound, so a blocked PR never gets auto-merge armed). When
+# graphql_refused says GitHub REFUSED that attempt, it prints the stable line
+# `BLOCKED BY GITHUB — <cause>` plus BLOCKED_RULE and exits 26, terminal for the
+# run; every other failed attempt is exit 11 as before, and graphql_refused's own
+# comment says what it counts as a refusal. The cause is the BOUND ENQUEUE FAILED
+# cause (gh_cause), and the two lines stay apart: BOUND ENQUEUE FAILED is the CLEAN
+# path whose enqueue failed (exit 11, a re-run retries it); BLOCKED BY GITHUB is a PR
+# GitHub itself reports BLOCKED (exit 26, terminal). If the attempt succeeds (the
+# block was not a refusal after all) it is confirmed like any enqueue: 10, or 11
+# "not confirmed". Shapes this still cannot classify, which keep the `WAITING` line
+# or exit 11: --direct mode (no enqueue to ask; the merge is not attempted on a
+# BLOCKED PR); a BLOCKED PR whose enqueue attempt ends without a refusal; a PR with
+# a pending or failing check; unreadable checks; and any status other than BLOCKED
+# (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any refusal text: the cause
+# carries GitHub's words and this script does not parse them.
 #
 # STACKED PRs: a middle layer of a stack reads green + MERGEABLE + CLEAN
 # exactly like an ordinary PR, so without a gate this writer would merge layer
@@ -358,14 +348,16 @@ gh_cause() { # <gh-retry exit status> <captured stderr>
 # (#590) and the BLOCKED BY GITHUB line (#678) the caller prints. Set by enqueue(),
 # read by advance().
 ENQ_CAUSE=""
-# 1 when the last enqueue mutation was REFUSED BY GITHUB: gh-retry ended on a
-# non-transient failure (not its 124) AND the output is GitHub's own GraphQL error
-# body (an `"errors"` array). A DNS, TLS or auth failure carries no such
-# body, so it is inconclusive, never a reason (#678). A rate-limit failure with no
-# body is inconclusive too, and a GraphQL RATE_LIMITED error, which does arrive in an
-# `errors` array but is no refusal of this PR, is excluded by graphql_refused (#681):
-# inconclusive like any other rate limit, exit 11.
+# 1 when the last enqueue mutation was REFUSED BY GITHUB, as graphql_refused (just
+# below) decides. Set by enqueue(), read by advance().
 ENQ_REFUSED=0
+# graphql_refused: gh-retry ended on a non-transient failure (not its 124) AND the
+# output is GitHub's own GraphQL error body (an `"errors"` array). A DNS, TLS or
+# auth failure carries no such body, so it is inconclusive, never a reason (#678).
+# A rate limit is no refusal of this PR and is inconclusive too, on EITHER signal:
+# the GraphQL `RATE_LIMITED` error type (which does arrive in an `errors` array) or
+# the phrase `rate limit exceeded` (#681); both are excluded by the first `case`
+# arm, so the PR exits 11 like any other inconclusive failure.
 graphql_refused() { # <gh-retry exit status> <captured output>
   [ "$1" -ne 124 ] || return 1
   case "$2" in
@@ -717,7 +709,9 @@ stack_gate() {
   return 0
 }
 
-# The one re-run rule printed with every BLOCKED BY GITHUB line (#678).
+# The suffix of the refusal's BLOCKED BY GITHUB line (#678): the re-run rule, stated
+# in pr-shepherd's SKILL.md `BLOCKED` paragraph. The review-required line prints
+# REVIEW_RULE instead.
 BLOCKED_RULE="(re-run once, since a refusal can come from a required check that has not registered yet; if the next pass prints this again, hold the PR for a human)"
 # The review-required line's own suffix (#681): that cause has no check that has not
 # registered yet, and a re-run cannot clear it, so it never carries $BLOCKED_RULE.

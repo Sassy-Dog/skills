@@ -370,7 +370,27 @@
 # AGENTS.md sanctions. Each mutation battery lives in the PR that added the
 # section it proves (issues #282, #290 and #342).
 #
-# Three tracked files. No gh, no network, no repo mutation.
+# THE EXIT-26 SECTION (#684). Exit 26's policy (`BLOCKED BY GITHUB`: the causes, what
+# clears each, the re-run rule, what is inconclusive) drifted out of agreement with
+# itself after every change made to it (#679, #682), because about nine places stated
+# it and a phrase-based sweep misses a copy worded differently. It now has ONE home,
+# pr-shepherd's SKILL.md `BLOCKED` paragraph; every other statement is a pointer, a
+# caller's own action, or the script's mechanism. Section `exit26` pins that split:
+# the script's BLOCKED WITH GREEN CHECKS paragraph names no caller skill and keeps no
+# copy of the home's reason; `RATE_LIMITED` and `rate limit exceeded` appear in
+# merge-shepherd.sh only in `graphql_refused`'s comment and `case` line, and that
+# comment names both; the paragraph points at the home; take-it §6 keeps no copy of
+# the home's "not registered yet" reason and points at the home; the home names both
+# rate-limit signals and says the two printed suffixes differ. Every check carries a
+# committed in-memory mutant run through the SAME predicate (a presence mutant for a
+# must-not-exist check, a deletion mutant for a must-exist one). What it does NOT do:
+# it reads comments and prose by anchor, so a restatement phrased with none of the
+# pinned words, or placed in a file the section does not read (dispatch-ready §2/§6,
+# poll-queue.sh), is not caught; those two are pointers by inspection. The printed
+# lines and exits are pinned by test-poll-queue-eject.sh part 10, not here.
+#
+# Three tracked files (plus take-it's and pr-shepherd's SKILL.md for section exit26).
+# No gh, no network, no repo mutation.
 #
 # Wired into scripts/preflight.sh; run directly:
 #   bash scripts/test-drain-terminal-states.sh
@@ -402,7 +422,7 @@ bad() { asserts=$((asserts + 1)); echo "  FAIL  $1" >&2; fails=$((fails + 1)); }
 # twice: a whole section deleted, and 14 assertions deleted from the largest).
 SECTIONS=(windows:46 canon7:27 conjunct:7 enumeration:13 conflicting:17
           discriminator:17 nonempty:3 carveouts:2 complete:5 record:3
-          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13)
+          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13 exit26:27)
 # The registry block's own minimum is deliberately NOT a member of SECTIONS.
 # Measured: while it was one, deleting the block AND its entry shrank the floor
 # by exactly what the deletion removed, so two edits retired layer 3 and every
@@ -1915,7 +1935,7 @@ cap_clause handoff "$cap_handoff" 'and so is one that exits `11` with `DIRECT ME
     "the hand-off bullet routes DIRECT MERGE FAILED to the holds line too (#635)"
 # #678/#681: exit 26 (BLOCKED BY GITHUB) is held the same way, visibility-only: a tick keeps no pass count.
 cap_clause handoff "$cap_handoff" 'A hand-off that exits `26` with `BLOCKED BY GITHUB — <cause>` on stdout (#678) is held the same way, with no demotion and no recovery spent: each tick re-runs the hand-off and, while it prints that line, names it in `holds:` and keeps no pass count, and a human resolves the block' \
-    "the hand-off bullet routes BLOCKED BY GITHUB (exit 26) to a hold, re-run once, no demotion (#678)"
+    "the hand-off bullet routes BLOCKED BY GITHUB (exit 26) to a hold: re-run every tick, no pass count, no demotion (#678)"
 swap_pin sec6 "$sec6_flat" '`PR #<pr> (DIRECT MERGE FAILED — <cause>; a human acts if it repeats)`' '`PR #<pr> (DIRECT MERGE FAILED — <cause>, needs a human)`' \
     "the holds entry for DIRECT MERGE FAILED says a human acts if it repeats (#635)"
 swap_pin sec6 "$sec6_flat" 'gh-retry exhausting on an outage prints it too, so no demotion and no recovery spent' 'gh-retry exhausting on an outage demotes the issue to blocked' \
@@ -2009,6 +2029,60 @@ if [ -n "$sh_conf" ] && [ -n "$sh_queue" ] && [ "$sh_conf" -lt "$sh_queue" ]; th
 else
     bad "merge-shepherd's CONFLICTING arm no longer precedes the other OPEN gates"
 fi
+
+
+# --- 9. exit 26 has one home (#684) ------------------------------------------
+section exit26 "exit 26's rule is stated once; every other statement is a pointer, an own action or mechanism"
+TAKEIT="skills/take-it/SKILL.md"
+SHEPSKILL="skills/pr-shepherd/SKILL.md"
+# strip_hash <text> — script comment markers removed so a comment flattens like prose.
+strip_hash() { sed -E 's/^[[:space:]]*#[[:space:]]?//' <<<"$1"; }
+# absent_pin <window> <forbidden fixed text> <mutant text> <desc>: the window must not carry the
+# text; a COPY with the mutant text appended must, under the same predicate, or the check is vacuous.
+absent_pin() {
+    local hay="$1" txt="$2" mut="$3" desc="$4"
+    if [ -z "$hay" ]; then bad "$desc — its window is empty, so the check measured nothing"; return; fi
+    if cap_present "$hay" "$txt"; then bad "$desc"; else ok "$desc"; fi
+    if cap_present "$hay $mut" "$txt"; then ok "absence mutant for '$desc' is caught"; else bad "absence mutant for '$desc' did not apply"; fi
+}
+sh_para="$(raw_region "$SHEPHERD" '# BLOCKED WITH GREEN CHECKS (#678)' '# STACKED PRs:')"
+sh_para_flat="$(flat "$(strip_hash "$sh_para")")"
+absent_pin "$sh_para_flat" 'take-it' 'counted by pr-shepherd and take-it §6' \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph names no take-it (which skills count re-runs is the callers' own action)"
+absent_pin "$sh_para_flat" 'dispatch-ready' 'dispatch-ready §2 re-runs every tick without counting' \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph names no dispatch-ready"
+absent_pin "$sh_para_flat" 'registered yet' 'a refusal can also come from a required check that has not registered yet' \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph keeps no copy of the home's not-registered-yet reason"
+cap_clause shpara "$sh_para_flat" "pr-shepherd's SKILL.md \`BLOCKED\` paragraph" \
+    "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph points at pr-shepherd's BLOCKED paragraph for the policy"
+# The two rate-limit signals live in graphql_refused's comment and its case line, and nowhere else.
+gr_region="$(raw_region "$SHEPHERD" '# graphql_refused: gh-retry ended' '}')"
+gr_comment="$(strip_hash "$(grep '^#' <<<"$gr_region")")"
+sh_rest="$(awk -v s='# graphql_refused: gh-retry ended' 'index($0, s) == 1 { skip = 1 } !skip { print } skip && $0 == "}" { skip = 0 }' "$SHEPHERD")"
+if [ -n "$gr_region" ] && [ "$sh_rest" != "$(cat "$SHEPHERD")" ]; then ok "graphql_refused's comment-and-case window resolves and is cut out of the rest of the script"
+else bad "graphql_refused's comment-and-case window did not resolve, so the rate-limit checks below measure nothing"; fi
+absent_pin "$sh_rest" 'RATE_LIMITED' '# a GraphQL RATE_LIMITED error is inconclusive' \
+    "merge-shepherd names the RATE_LIMITED signal only in graphql_refused's comment and case line"
+absent_pin "$sh_rest" 'rate limit exceeded' '# the phrase rate limit exceeded is inconclusive' \
+    "merge-shepherd names the 'rate limit exceeded' signal only in graphql_refused's comment and case line"
+cap_clause grcomment "$(flat "$gr_comment")" 'RATE_LIMITED' \
+    "graphql_refused's comment names the RATE_LIMITED signal"
+cap_clause grcomment "$(flat "$gr_comment")" 'rate limit exceeded' \
+    "graphql_refused's comment names the 'rate limit exceeded' signal"
+# take-it §6 keeps its own action and the pointer, never the home's reason.
+tk_flat="$(flat "$(raw_region "$TAKEIT" '**An exit `26` whose stdout carries' '### Review rounds and arbitration')")"
+absent_pin "$tk_flat" 'registered yet' 'a refusal can also come from a required check that has not registered yet' \
+    "take-it §6's exit-26 paragraph does not restate the home's not-registered-yet reason"
+cap_clause tk "$tk_flat" "\`pr-shepherd\`'s \`BLOCKED\` paragraph" \
+    "take-it §6's exit-26 paragraph points at pr-shepherd's BLOCKED paragraph"
+cap_clause tk "$tk_flat" 'a `review required` line goes straight to a human, with no re-run' \
+    "take-it §6's exit-26 paragraph keeps its own action for a review-required line"
+# The home states what the others point at.
+home_flat="$(flat "$(raw_region "$SHEPSKILL" '**`BLOCKED` with every check green is exit `26`' '**`CLEAN` is not evidence')")"
+cap_clause home "$home_flat" 'the `RATE_LIMITED` error type or the phrase `rate limit exceeded`' \
+    "pr-shepherd's BLOCKED paragraph names both rate-limit signals"
+cap_clause home "$home_flat" 'The two lines end differently, each with its own printed suffix' \
+    "pr-shepherd's BLOCKED paragraph says the refusal line and the review-required line carry different suffixes"
 
 # --- the registry, the consumption check, and the floor ----------------------
 # `registry` is itself a declared member, so this block's own assertions sit
