@@ -195,14 +195,17 @@
 # enqueue attempt the CLEAN path makes (one strategy, not a thread query beside it)
 # and, when GitHub REFUSES it, prints the stable line `BLOCKED BY GITHUB — <cause>`
 # and exits 26, terminal for the run. "Refuses" means GitHub's own GraphQL error
-# body came back on a non-transient failure (graphql_refused): a DNS, TLS, auth or
-# rate-limit failure carries no such body and is inconclusive, exit 11 with the old
-# re-run semantics, and so is gh-retry's 124. THE RE-RUN RULE for 26, one rule
-# everywhere (pr-shepherd's SKILL.md, take-it §6, dispatch-ready §2) and it applies to
-# a REFUSAL only: a refusal can also come from a required check that has not
-# registered yet, so re-run ONCE; if the next run prints `BLOCKED BY GITHUB` again,
-# hold the PR for a human. A review-required hold goes straight to a human: no
-# re-run clears it, and its line carries REVIEW_RULE rather than BLOCKED_RULE (#681). The cause
+# body came back on a non-transient failure (graphql_refused): a DNS, TLS or auth
+# failure carries no such body, and a GraphQL RATE_LIMITED error body is excluded
+# by graphql_refused, so both are inconclusive, exit 11 with the old re-run
+# semantics, and so is gh-retry's 124. THE RE-RUN RULE for 26 has one home,
+# pr-shepherd's SKILL.md `BLOCKED` paragraph, counted by pr-shepherd and take-it §6
+# (dispatch-ready §2 re-runs every tick without counting and only lists the PR). It
+# applies to a REFUSAL only: a refusal can also come from a required check that has
+# not registered yet, so re-run ONCE; if the next run prints `BLOCKED BY GITHUB`
+# again, hold the PR for a human. A review-required hold goes straight to a human:
+# no re-run clears it, and its line carries REVIEW_RULE rather than BLOCKED_RULE
+# (#681). The cause
 # is the BOUND ENQUEUE FAILED cause (gh_cause), and the two lines stay apart:
 # BOUND ENQUEUE FAILED is the CLEAN path whose enqueue failed (exit 11, a re-run
 # retries it); BLOCKED BY GITHUB is a PR GitHub itself reports BLOCKED (exit 26,
@@ -217,7 +220,8 @@
 # inconclusive); a PR with a pending or failing check; unreadable checks; and any
 # status other than BLOCKED (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any
 # refusal text (a required thread, a ruleset, a check not yet registered): the cause
-# carries GitHub's words and this script does not parse them.
+# carries GitHub's words and this script does not parse them, beyond graphql_refused
+# telling a rate-limit error body (inconclusive) from a refusal.
 #
 # STACKED PRs: a middle layer of a stack reads green + MERGEABLE + CLEAN
 # exactly like an ordinary PR, so without a gate this writer would merge layer
@@ -356,10 +360,11 @@ gh_cause() { # <gh-retry exit status> <captured stderr>
 ENQ_CAUSE=""
 # 1 when the last enqueue mutation was REFUSED BY GITHUB: gh-retry ended on a
 # non-transient failure (not its 124) AND the output is GitHub's own GraphQL error
-# body (an `"errors"` array). A DNS, TLS, auth or rate-limit failure carries no such
-# body, so it is inconclusive, never a reason (#678). A GraphQL RATE_LIMITED error
-# also arrives in an `errors` array but is no refusal of this PR, so it is excluded
-# (#681): inconclusive like any other rate limit, exit 11.
+# body (an `"errors"` array). A DNS, TLS or auth failure carries no such
+# body, so it is inconclusive, never a reason (#678). A rate-limit failure with no
+# body is inconclusive too, and a GraphQL RATE_LIMITED error, which does arrive in an
+# `errors` array but is no refusal of this PR, is excluded by graphql_refused (#681):
+# inconclusive like any other rate limit, exit 11.
 ENQ_REFUSED=0
 graphql_refused() { # <gh-retry exit status> <captured output>
   [ "$1" -ne 124 ] || return 1

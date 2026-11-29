@@ -1418,11 +1418,23 @@ bl_c_transport() { # n1: a non-transient failure with no GraphQL error body (aut
     ms_rc "bound, blocked + transport failure: exit 11, not 26" 11
     ms_expect "bound, blocked + transport failure: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
 }
-bl_c_ratelimit() { # #681: a GraphQL RATE_LIMITED errors body is no refusal of this PR: inconclusive, 11
-    local rl='{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for user ID 1."}]}'
-    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$rl" MS_ENQUEUE_ERR="API rate limit exceeded for user ID 1." ms_run "$1" "$H1"
-    ms_rc "blocked + GraphQL RATE_LIMITED errors body: exit 11, not 26" 11
-    ms_expect "blocked + RATE_LIMITED: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+bl_rl() { # <script> <errors-body JSON> — BLOCKED, the enqueue answered with a GraphQL errors body
+    MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$2" MS_ENQUEUE_ERR="" ms_run "$1" "$H1"
+}
+bl_c_ratelimit() { # #681: a RATE_LIMITED type alone (no phrase) is no refusal of this PR: inconclusive, 11
+    bl_rl "$1" '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"Slow down."}]}'
+    ms_rc "blocked + errors body typed RATE_LIMITED only: exit 11, not 26" 11
+    ms_expect "blocked + RATE_LIMITED type only: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+}
+bl_c_ratephrase() { # #681: the "rate limit exceeded" phrase alone (no type) is no refusal either
+    bl_rl "$1" '{"data":null,"errors":[{"type":"OTHER","message":"API rate limit exceeded for user ID 1."}]}'
+    ms_rc "blocked + errors body with the rate-limit phrase only: exit 11, not 26" 11
+    ms_expect "blocked + rate-limit phrase only: no BLOCKED BY GITHUB line" "$(! grep -q '^BLOCKED BY GITHUB' <<<"$MS_OUT"; echo $?)"
+}
+bl_c_genuine() { # #681: an errors body that is NOT rate limiting stays a refusal
+    bl_rl "$1" "$BL_JSON"
+    ms_rc "blocked + unresolved-threads errors body: still exit 26" 26
+    ms_expect "blocked + unresolved-threads errors body: still the BLOCKED BY GITHUB line" "$(grep -q '^BLOCKED BY GITHUB — ' <<<"$MS_OUT"; echo $?)"
 }
 bl_c_noid() {
     MS_INIT_STATE="OPEN BLOCKED false" MS_NOID=1 ms_run "$1" "$H1"
@@ -1491,7 +1503,7 @@ bl_c_reviewunread() { # n10: an unreadable reviewDecision is unknown: no write, 
     ms_rc "BLOCKED, reviewDecision unreadable: exit 11" 11
     ms_expect "reviewDecision unreadable: no write" "$(! ms_wrote; echo $?)"
 }
-BL_CASES="refused bound moved watch transient transport ratelimit noid accepted direct unstable pending fails failspend unreadable review reviewunread"
+BL_CASES="refused bound moved watch transient transport ratelimit ratephrase genuine noid accepted direct unstable pending fails failspend unreadable review reviewunread"
 bl_suite() { # <script> [case …] — default: every case
     local sc="$1" c cases; shift
     cases="${*:-$BL_CASES}"
@@ -1528,8 +1540,8 @@ bl_mutant refusal-exits-11 refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOC
       return 26' 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"
       return 11'
 bl_mutant transport-counts-as-refusal transport '    *'"'"'"errors"'"'"'*) return 0 ;;' '    *) return 0 ;;'
-bl_mutant ratelimit-counts-as-refusal ratelimit '    *RATE_LIMITED* | *'"'"'rate limit exceeded'"'"'*) return 1 ;;
-' ''
+bl_mutant ratelimit-type-check-dropped ratelimit '    *RATE_LIMITED* | *'"'"'rate limit exceeded'"'"'*) return 1 ;;' '    *'"'"'rate limit exceeded'"'"'*) return 1 ;;'
+bl_mutant ratelimit-phrase-check-dropped ratephrase '    *RATE_LIMITED* | *'"'"'rate limit exceeded'"'"'*) return 1 ;;' '    *RATE_LIMITED*) return 1 ;;'
 bl_mutant review-suffix-swapped-back review 'review required (reviewDecision=$rdec) $REVIEW_RULE"' 'review required (reviewDecision=$rdec) $BLOCKED_RULE"'
 bl_mutant transient-counts-as-refusal transient '  [ "$1" -ne 124 ] || return 1' '  true'
 bl_mutant unbound-probe-falls-back-to-auto refused '[ "$PROBE" = 1 ] && [ "$EXPECTED_HEAD_SET" != 1 ]' '[ "$PROBE" = 2 ]'
