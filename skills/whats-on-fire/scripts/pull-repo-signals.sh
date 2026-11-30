@@ -138,7 +138,11 @@ if [[ -n "${REPOS:-}" ]]; then
   # shellcheck disable=SC2206  # word splitting is the intended parse for a space-separated list
   targets=( ${REPOS} )
 else
-  mapfile -t targets < <(jq -r '.[] | select(.isArchived | not) | .name' <<<"$roster")
+  # `while read`, never `mapfile` (bash 4+, absent from the 3.2 macOS ships).
+  targets=()
+  while IFS= read -r t; do
+    targets+=("$t")
+  done < <(jq -r '.[] | select(.isArchived | not) | .name' <<<"$roster")
 fi
 
 [[ ${#targets[@]} -eq 0 ]] && { echo "skipped: no repos to scan in org ${ORG}" >&2; exit 10; }

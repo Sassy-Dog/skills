@@ -34,10 +34,16 @@ git fetch origin "$BRANCH" -q 2>/dev/null || true
 
 # Walk recent release runs newest→oldest; stop at the first with a green iOS leg.
 last_success_at=""; last_success_run=""; last_success_sha=""
-mapfile -t rows < <(gh run list --repo "$REPO" --workflow "$WORKFLOW" --limit "$SCAN" \
+# Read the rows with a `while read` loop, never `mapfile` (bash 4+; absent from the 3.2
+# macOS ships): the loop leaves an empty array on empty input, and the expansion below
+# uses the empty-array-safe `${rows[@]+...}` form, which 3.2 needs under `set -u`.
+rows=()
+while IFS= read -r row; do
+  rows+=("$row")
+done < <(gh run list --repo "$REPO" --workflow "$WORKFLOW" --limit "$SCAN" \
   --json databaseId,createdAt,headSha -q '.[] | "\(.databaseId)\t\(.createdAt)\t\(.headSha)"' 2>/dev/null)
 
-for row in "${rows[@]}"; do
+for row in ${rows[@]+"${rows[@]}"}; do
   rid="${row%%$'\t'*}"; rest="${row#*$'\t'}"
   created="${rest%%$'\t'*}"; sha="${rest#*$'\t'}"
   concl=$(gh run view "$rid" --repo "$REPO" --json jobs \

@@ -267,8 +267,8 @@ fi
 # the group before it removes $WORK, so an interrupt inside R32's ~5s window
 # leaves no `queue-snapshot.sh` and no `$(cat)` grandchild behind. INT and TERM
 # run the same cleanup once (the EXIT trap is cleared first) and then re-raise the
-# signal on this shell, so a caller still sees the interrupt and stops, on every
-# bash this repo meets (/bin/bash 3.2 and 5.x).
+# signal on this shell, so a caller still sees the interrupt and stops (measured on
+# /bin/bash 3.2 and 5.x; the gate itself needs bash 4+, docs/HARNESS-PORTABILITY.md).
 closed_pid=""
 cleanup() {
     [ -n "${closed_pid:-}" ] && kill -9 -- "-$closed_pid" 2>/dev/null

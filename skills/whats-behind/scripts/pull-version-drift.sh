@@ -41,7 +41,11 @@ MAX_DEPTH="${MAX_DEPTH:-2}"
 # one-repo and multi-repo groups; a depth-1 scan silently misses every nested
 # repo (velovate/velovate-app, lupita/lupita), which is exactly the failure this
 # default exists to prevent.
-mapfile -t REPO_DIRS < <(find "$ROOT" -mindepth 1 -maxdepth "$((MAX_DEPTH + 1))" -type d -name .git 2>/dev/null \
+# A `while read` loop, never `mapfile` (bash 4+, absent from the 3.2 macOS ships).
+REPO_DIRS=()
+while IFS= read -r dir; do
+    REPO_DIRS+=("$dir")
+done < <(find "$ROOT" -mindepth 1 -maxdepth "$((MAX_DEPTH + 1))" -type d -name .git 2>/dev/null \
     | sed 's#/\.git$##' | sort)
 
 [[ ${#REPO_DIRS[@]} -eq 0 ]] && { echo "skipped: no git repos under ${ROOT}" >&2; exit 10; }

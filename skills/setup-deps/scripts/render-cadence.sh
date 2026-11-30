@@ -503,7 +503,7 @@ if grep -qx flutter <<<"$WANT_TC"; then
     # Priority: .fvmrc, then .fvm/fvm_config.json, then the pub lanes' own
     # pubspec.yaml (only an exact environment.flutter counts as a pin there).
     pubspecs="$(for l in $LANES; do
-        case "$l" in pub:/) echo "pubspec.yaml" ;; pub:*) echo "${l#pub:/}/pubspec.yaml" ;; esac
+        case "$l" in (pub:/) echo "pubspec.yaml" ;; (pub:*) echo "${l#pub:/}/pubspec.yaml" ;; esac
     done)"
     cands="$( { grep -E '(^|/)\.fvmrc$' <<<"$FILES" | by_depth
                 grep -E '(^|/)\.fvm/fvm_config\.json$' <<<"$FILES" | by_depth

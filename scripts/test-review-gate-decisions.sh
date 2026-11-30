@@ -2886,9 +2886,10 @@ tracked_reviewers=()
 while IFS= read -r -d '' f; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then tracked_reviewers+=("$f"); fi
 done < <(git ls-files -z 'agents/*-reviewer.md')
-# bash 3.2 (the macOS system shell, and what this repo develops on) treats an
-# empty array under `set -u` as an unbound variable, so the guard is not
-# cosmetic — see the same guard in test-verify-issue-refs.sh.
+# bash 3.2 (the macOS system shell; this gate itself needs bash 4+ and the empty-array
+# guard is kept as harmless style) treats an empty array under `set -u` as an unbound
+# variable — the guard that matters is the one in a shipped script, see
+# test-verify-issue-refs.sh.
 if [ "${#tracked_reviewers[@]}" -eq 0 ]; then
     bad "no agents/*-reviewer.md found in the tree — the per-reviewer loop below would measure nothing"
 else

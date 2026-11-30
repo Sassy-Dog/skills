@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # lib-parallel-gates.sh — the bounded parallel runner behind scripts/preflight.sh's
-# test gates (issue #567). SOURCED, never executed. Bash 3.2 compatible (macOS):
-# no `wait -n`, no associative arrays, no `${arr[@]}` of a possibly-empty array
-# under `set -u`.
+# test gates (issue #567). SOURCED, never executed. It is written without the bash 4+
+# constructs (no `wait -n`, no associative arrays, no `${arr[@]}` of a possibly-empty
+# array under `set -u`), but it is only ever run by preflight.sh, which refuses to start
+# under a bash older than 4 (docs/HARNESS-PORTABILITY.md, "Shell portability"): do not
+# read that as 3.2 being a supported runner.
 #
 # THE SHAPE, AND WHY IT IS THIS SHAPE. preflight.sh is a linear script whose gates
 # print PASS/FAIL where they sit, and its serial gates (shellcheck, frontmatter,
@@ -20,6 +22,14 @@
 # JOBS=1 IS THE OLD BEHAVIOUR, not an emulation of it: no scheduler, no capture;
 # `pg_gate` runs the script in the foreground at its place, as the `if bash …`
 # it replaced did.
+#
+# THE `32:` ENTRIES (issue #690). A script named `32:scripts/test-X.sh` is run by the
+# CURRENT bash (PG_BASH, the absolute path of the bash running preflight) with PATH led
+# by PG_SHIM, a directory whose `bash` is a bash older than 4. The gate keeps its own
+# bash 4+ syntax and every shipped script it starts through `bash` or
+# `#!/usr/bin/env bash` runs the old bash. Such an entry is printed WHOLE only when it
+# fails: the same gate's plain run already printed its output, so a passing 3.2 re-run
+# is its header line alone. preflight.sh owns the two lists and the shim.
 #
 # A gate that cannot be run in parallel is run with `pg_gate_serial` (inline,
 # at its place, never launched). The list of such gates and the reason for each
@@ -58,6 +68,8 @@
 
 
 PG_JOBS=1
+PG_BASH=""
+PG_SHIM=""
 PG_DIR=""
 PG_SCHED_PID=""
 PG_LAUNCHED=" "
@@ -69,6 +81,14 @@ pg_cpu_count() {
     case "$n" in ''|*[!0-9]*) n=$(sysctl -n hw.ncpu 2>/dev/null) || n="" ;; esac
     case "$n" in ''|*[!0-9]*|0) n=1 ;; esac
     printf '%s\n' "$n"
+}
+
+# pg_cmd ENTRY — run one entry inline (see the `32:` note in the header).
+pg_cmd() {
+    case "$1" in
+        32:*) ( PATH="$PG_SHIM:$PATH"; export PATH; exec "${PG_BASH:-bash}" "${1#32:}" ) ;;
+        *) bash "$1" ;;
+    esac
 }
 
 # A script path as a file-name-safe key.
@@ -89,6 +109,7 @@ pg_killtree() {
 
 pg_start() {
     PG_JOBS="$1"; shift
+    PG_BASH="${BASH:-bash}"
     case "$PG_JOBS" in ''|*[!0-9]*|0) PG_JOBS=1 ;; esac
     [ "$PG_JOBS" -gt 1 ] || return 0
     PG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/preflight-gates.XXXXXX") || { PG_JOBS=1; PG_DIR=""; return 0; }
@@ -111,7 +132,7 @@ pg_start() {
             k=$(pg_key "$s")
             (
                 t0=$(date +%s)
-                bash "$s" >"$PG_DIR/$k.out" 2>&1 </dev/null &
+                pg_cmd "$s" >"$PG_DIR/$k.out" 2>&1 </dev/null &
                 c=$!
                 trap 'pg_killtree "$c"; exit 143' TERM INT
                 wait "$c"
@@ -126,12 +147,12 @@ pg_start() {
     PG_SCHED_PID=$!
 }
 
-pg_gate_serial() { bash "$1"; }
+pg_gate_serial() { pg_cmd "$1"; }
 
 pg_gate() {
     local s="$1" k rc wpid
-    case "$PG_LAUNCHED" in *" $s "*) ;; *) bash "$s"; return $? ;; esac
-    [ "$PG_JOBS" -gt 1 ] || { bash "$s"; return $?; }
+    case "$PG_LAUNCHED" in *" $s "*) ;; *) pg_cmd "$s"; return $? ;; esac
+    [ "$PG_JOBS" -gt 1 ] || { pg_cmd "$s"; return $?; }
     k=$(pg_key "$s")
     while [ ! -f "$PG_DIR/$k.rc" ]; do
         wpid=$(cat "$PG_DIR/$k.wpid" 2>/dev/null)
@@ -157,6 +178,7 @@ pg_gate() {
     # One header line per captured block: where a gate's output starts, and how
     # long it took (the next long pole is visible in every CI log).
     echo "--- $s ($(cat "$PG_DIR/$k.time" 2>/dev/null || echo '?')s) ---" >&2
+    case "$s" in 32:*) [ "$rc" -eq 0 ] && return 0 ;; esac
     cat "$PG_DIR/$k.out" >&2
     return "$rc"
 }
