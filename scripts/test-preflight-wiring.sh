@@ -37,6 +37,35 @@
 #     lines in the same order. npx and shellcheck are stubbed and CI=true is set,
 #     so the run needs no network and no pinned tool.
 #
+#  4. THE BASH 3.2 PASS (issue #690; the rule's home is docs/HARNESS-PORTABILITY.md).
+#     (a) MEMBERSHIP, source-level: every tracked scripts/test-*.sh is in EXACTLY ONE of
+#     preflight.sh's BASH32_SET and BASH32_EXEMPT lists, no list names an untracked file,
+#     and every exempt entry carries a reason; a mutant per sin (in neither, in both, a
+#     typo, a reasonless exemption, a new unclassified test).
+#     (b) THE PASS REALLY RUNS UNDER THE SHIM, end to end: over the stub tree, a stub gate
+#     in the set reports `BASH_VERSINFO` of itself (must stay 4+) and of a nested `bash`
+#     (must be older than 4 in the pass, and is not in the plain run). A lib mutant that
+#     drops the PATH prefix must make that check fail.
+#     (c) A FAILURE IN THE PASS FAILS PREFLIGHT AND IS NAMED: the failing stub in the set is
+#     listed in the closing summary as "bash 3.2 pass: <gate>", and a preflight mutant that
+#     stops recording it is detected. A passing set gate is not listed.
+#     A passing 3.2 re-run prints its header line alone (a lib mutant that prints it whole is
+#     detected), the pass sets PREFLIGHT_BASH32_PASS=1 and the plain run does not (a mutant that
+#     drops it is detected), and test-poll-queue-eject.sh's five mutant helpers each return at
+#     once on that variable (source-level, with a mutant), so the slowest gate runs only its
+#     unmutated cases in the pass. Whether those cases still cover poll-queue.sh and
+#     merge-shepherd.sh under 3.2 is not re-measured here.
+#     (d) THE EARLY STOP: preflight run by a bash older than 4 prints ONE line naming bash 4
+#     and exits non-zero before any gate starts; a mutant with the check weakened is
+#     detected. (e) With no old bash the pass prints one SKIPPED line and launches nothing
+#     (driven by a lib-bash32.sh stub whose finder fails, so it is checked here too).
+#     (b)-(d) need a bash older than 4 on this machine (`/bin/bash` on macOS) and print a
+#     visible SKIPPED line without one (CI's ubuntu runner); (a) and (e) run everywhere.
+#     NOT covered: that each gate's classification is RIGHT (that a set gate really runs a
+#     shipped script, or an exempt one really runs none). That was measured once, by logging
+#     every `bash` each gate started, and nothing re-measures it; a gate that starts running
+#     a shipped script without moving to the set keeps its old classification silently.
+#
 # NOT CHECKED HERE, and stated so a later reader does not assume it: that the
 # real suites are safe to run side by side. That is an audit of each script's
 # scratch space and git usage, recorded in PR #568
@@ -147,6 +176,62 @@ expect_reason "new test added, not wired" "$PREFLIGHT" "$WORK/tests-plus.txt" "s
 # a name with whitespace
 { cat "$WORK/tests.txt"; echo "scripts/test-has space.sh"; } >"$WORK/tests-ws.txt"
 expect_reason "whitespace in a test path" "$PREFLIGHT" "$WORK/tests-ws.txt" "contains whitespace"
+
+# ---------------------------------------------------------------------------
+# 1b. the bash 3.2 pass's two lists
+# ---------------------------------------------------------------------------
+# list_block <preflight-file> <marker>: the lines between `NAME=$(cat <<'MARKER'` and MARKER.
+list_block() {
+    sed -n "/^BASH32_${2}=\$(cat <<'B32${2}'\$/,/^B32${2}\$/p" "$1" | sed '1d;$d'
+}
+# lists_violations <preflight-file> <tests-list-file>: one reason per line; empty is clean.
+lists_violations() {
+    local pf="$1" list="$2" t in_set in_ex set_all ex_all
+    set_all=$(list_block "$pf" SET)
+    ex_all=$(list_block "$pf" EXEMPT)
+    [ -n "$set_all" ] || echo "BASH32_SET is empty or missing"
+    [ -n "$ex_all" ] || echo "BASH32_EXEMPT is empty or missing"
+    while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        in_set=$(printf '%s\n' "$set_all" | grep -cxF -- "$t" || true)
+        in_ex=$(printf '%s\n' "$ex_all" | sed 's/ :: .*$//' | grep -cxF -- "$t" || true)
+        [ "$((in_set + in_ex))" = 1 ] || echo "$t is in $in_set of BASH32_SET and $in_ex of BASH32_EXEMPT (must be exactly one list, once)"
+    done <"$list"
+    printf '%s\n%s\n' "$set_all" "$(printf '%s\n' "$ex_all" | sed 's/ :: .*$//')" | while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        grep -qxF -- "$t" "$list" || echo "$t is in a bash 3.2 list but is not a tracked scripts/test-*.sh"
+    done
+    printf '%s\n' "$ex_all" | while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        case "$t" in *" :: "?*) ;; *) echo "exempt entry has no reason: $t" ;; esac
+    done
+}
+v=$(lists_violations "$PREFLIGHT" "$WORK/tests.txt")
+if [ -z "$v" ]; then ok "every tracked scripts/test-*.sh is in exactly one bash 3.2 list, each exemption with a reason"; else bad "bash 3.2 lists: $v"; fi
+
+list_mutant() { # <label> <sed expr> <reason substring>
+    local m="$WORK/m-list.$RANDOM.sh" out
+    sed "$2" "$PREFLIGHT" >"$m"
+    if cmp -s "$m" "$PREFLIGHT"; then bad "list mutant '$1' changed nothing"; return; fi
+    out=$(lists_violations "$m" "$WORK/tests.txt")
+    if [ -z "$out" ]; then bad "list mutant '$1' was NOT detected"
+    elif grep -qF -- "$3" <<<"$out"; then ok "list mutant '$1' rejected: $3"
+    else bad "list mutant '$1' rejected for the wrong reason (wanted '$3'): $out"; fi
+}
+NL=$'\n'
+SETV="scripts/test-claim-lifecycle.sh"
+EXV="scripts/test-versioning.sh"
+list_mutant "a set gate in neither list" "\\#^${SETV//./\\.}\$#d" "$SETV is in 0 of BASH32_SET and 0 of"
+list_mutant "an exempt gate in neither list" "\\#^${EXV//./\\.} :: #d" "$EXV is in 0 of BASH32_SET and 0 of"
+list_mutant "a gate in both lists" "s|^${SETV//./\\.}\$|${SETV}\\${NL}${EXV}|" "$EXV is in 1 of BASH32_SET and 1 of"
+list_mutant "a typo in the set" "s|^${SETV//./\\.}\$|scripts/test-claim-lifecyle.sh|" "scripts/test-claim-lifecyle.sh is in a bash 3.2 list but is not a tracked"
+list_mutant "an exemption with no reason" "s|^${EXV//./\\.} :: .*\$|${EXV}|" "exempt entry has no reason: $EXV"
+expect_lists() { # <label> <tests-list> <substring>
+    local out
+    out=$(lists_violations "$PREFLIGHT" "$2")
+    if grep -qF -- "$3" <<<"$out"; then ok "list mutant '$1' rejected: $3"; else bad "list mutant '$1' not rejected as '$3': ${out:-clean}"; fi
+}
+expect_lists "a new test nobody classified" "$WORK/tests-plus.txt" "scripts/test-brand-new.sh is in 0 of BASH32_SET and 0 of"
 
 # ---------------------------------------------------------------------------
 # 2. the runner
@@ -311,6 +396,7 @@ E2E="$WORK/e2e"
 mkdir -p "$E2E/scripts" "$WORK/bin"
 cp "$PREFLIGHT" "$E2E/scripts/preflight.sh"
 cp "$LIB" "$E2E/scripts/lib-parallel-gates.sh"
+cp scripts/lib-bash32.sh "$E2E/scripts/lib-bash32.sh"
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/npx"; printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/shellcheck"
 chmod +x "$WORK/bin/npx" "$WORK/bin/shellcheck"
 FAILERS="scripts/test-versioning.sh scripts/test-stale-issues.sh"
@@ -321,7 +407,13 @@ while IFS= read -r t; do
     {
         echo '#!/usr/bin/env bash'
         # A tagged block with a pause in the middle: interleaving would split it.
-        echo "for i in 1 2 3 4 5 6 7 8; do echo \"BLOCK:$name:\$i\"; [ \$i = 4 ] && sleep 0.3; done"
+        # BLOCK lines only outside the 3.2 pass (nested bash 3.x), so a failing set gate's
+        # re-run adds no second block to the contiguity and completeness checks below.
+        echo "nested=\$(bash -c 'echo \"\${BASH_VERSINFO[0]}\"')"
+        echo "if [ \"\$nested\" != 3 ]; then for i in 1 2 3 4 5 6 7 8; do echo \"BLOCK:$name:\$i\"; [ \$i = 4 ] && sleep 0.3; done; fi"
+        # what bash runs this gate, and what a nested `bash` is (the 3.2 pass's whole point)
+        echo "echo \"SHIMCHECK:$name:self=\${BASH_VERSINFO[0]}:nested=\$nested\""
+        echo "echo \"PASSFLAG:$name:\${PREFLIGHT_BASH32_PASS:-}\""
         echo "exit $status"
     } >"$E2E/$t"
 done <"$WORK/tests.txt"
@@ -354,7 +446,7 @@ for mode in par ser; do
     short=$(grep -oE 'BLOCK:[a-z0-9-]+:[0-9]+' "$out" | cut -d: -f2 | sort | uniq -c | awk '$1 != 8 && $2 != "test-preflight-wiring" {print $2}')
     if [ -z "$short" ]; then ok "[$mode] every gate's captured output arrived whole"; else bad "[$mode] truncated or duplicated output: $short"; fi
 done
-if diff <(grep -E '^(PASS|FAIL|SKIP)' "$WORK/e2e-par.out") <(grep -E '^(PASS|FAIL|SKIP)' "$WORK/e2e-ser.out") >"$WORK/e2e.diff"; then
+if diff <(grep -E '^(PASS|FAIL|SKIP) ' "$WORK/e2e-par.out") <(grep -E '^(PASS|FAIL|SKIP) ' "$WORK/e2e-ser.out") >"$WORK/e2e.diff"; then
     ok "PREFLIGHT_JOBS=4 and PREFLIGHT_JOBS=1 print the same PASS/FAIL/SKIP lines in the same order"
 else
     bad "parallel and serial runs differ: $(head -5 "$WORK/e2e.diff" | tr '\n' ' ')"
@@ -364,6 +456,149 @@ if ( cd "$E2E" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=zero bash sc
 else
     grep -q 'PREFLIGHT_JOBS must be a positive integer' "$WORK/e2e-bad.err" && ok "a non-numeric PREFLIGHT_JOBS is refused with a message" || bad "bad PREFLIGHT_JOBS failed without the message"
 fi
+
+# ---------------------------------------------------------------------------
+# 3b. test-poll-queue-eject.sh runs only its unmutated cases in the 3.2 pass (issue #690)
+# ---------------------------------------------------------------------------
+# It is the slowest gate and its mutants prove its own cases, which the plain run already
+# ran. The pass sets PREFLIGHT_BASH32_PASS=1 and each mutant helper returns at once on it.
+# Source-level: the first line of every helper carries the guard.
+PQ="scripts/test-poll-queue-eject.sh"
+pq_guard_missing() { # <file> -> names of helpers whose first body line is not the guard
+    local f="$1" h second
+    for h in ms_mutant t8_mutant mm_mutant bl_mutant unapplied; do
+        second=$(grep -A1 -E "^${h}\(\) \{" "$f" | tail -1)
+        case "$second" in *'PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0'*) ;; *) printf '%s ' "$h" ;; esac
+    done
+}
+if [ -z "$(pq_guard_missing "$PQ")" ]; then ok "test-poll-queue-eject.sh: every mutant helper returns at once under PREFLIGHT_BASH32_PASS"; else bad "test-poll-queue-eject.sh: mutant helper(s) without the 3.2 pass guard: $(pq_guard_missing "$PQ")"; fi
+sed '/^bl_mutant() {/{n;d;}' "$PQ" >"$WORK/m-pq.sh"
+if cmp -s "$WORK/m-pq.sh" "$PQ"; then bad "poll-queue guard mutant changed nothing"; elif [ "$(pq_guard_missing "$WORK/m-pq.sh")" = "bl_mutant " ]; then ok "poll-queue guard mutant (bl_mutant unguarded) rejected"; else bad "poll-queue guard mutant not rejected as bl_mutant: '$(pq_guard_missing "$WORK/m-pq.sh")'"; fi
+
+# ---------------------------------------------------------------------------
+# 4. the bash 3.2 pass, end to end (issue #690)
+# ---------------------------------------------------------------------------
+# shellcheck source=scripts/lib-bash32.sh
+. "$REPO_ROOT/scripts/lib-bash32.sh"
+OLD_BASH=$(b32_find) || OLD_BASH=""
+
+# e2e_variant <name> <preflight-file> <lib-file> <lib-bash32-file> [env...]: a copy of the stub
+# tree running the given files once (4 slots); output in $WORK/v-<name>.out, status in .rc.
+e2e_variant() {
+    local name="$1" pf="$2" lib="$3" l32="$4" d="$WORK/v-$1"
+    shift 4
+    rm -rf "$d"
+    cp -R "$E2E" "$d"
+    cp "$pf" "$d/scripts/preflight.sh"
+    cp "$lib" "$d/scripts/lib-parallel-gates.sh"
+    cp "$l32" "$d/scripts/lib-bash32.sh"
+    ( cd "$d" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=4 "$@" bash scripts/preflight.sh ) >"$WORK/v-$name.out" 2>&1
+    echo "$?" >"$WORK/v-$name.rc"
+}
+# the SHIMCHECK line a gate printed inside the 3.2 pass's block for it, or the plain one
+pass_shimcheck() { awk -v g="$2" '$0 == "--- 32:" g " ("  || index($0, "--- 32:" g " (") == 1 {f=1; next} /^--- /{f=0} f && /^SHIMCHECK:/ {print}' "$1"; }
+pass_flagline() { awk -v g="$2" 'index($0, "--- 32:" g " (") == 1 {f=1; next} /^--- /{f=0} f && /^PASSFLAG:/ {print}' "$1"; }
+plain_flagline() { awk -v g="$2" 'index($0, "--- " g " (") == 1 {f=1; next} /^--- /{f=0} f && /^PASSFLAG:/ {print}' "$1"; }
+plain_shimcheck() { awk -v g="$2" 'index($0, "--- " g " (") == 1 {f=1; next} /^--- /{f=0} f && /^SHIMCHECK:/ {print}' "$1"; }
+
+if [ -n "$OLD_BASH" ]; then
+    echo "  info old bash for the pass checks: $OLD_BASH ($("$OLD_BASH" -c 'echo "$BASH_VERSION"'))"
+    # the e2e run above (par) already ran the pass over the stub tree
+    out="$WORK/e2e-par.out"
+    # (b) the pass runs the gate under the shim: stale-issues is a failing stub in the set
+    G=scripts/test-stale-issues.sh
+    nm=$(basename "$G" .sh)
+    inpass=$(pass_shimcheck "$out" "$G")
+    plain=$(plain_shimcheck "$out" "$G")
+    case "$inpass" in
+        *"SHIMCHECK:$nm:self="[4-9]*":nested=3") ok "[3.2 pass] the gate itself runs bash 4+ and its nested bash is 3.x: $inpass" ;;
+        *) bad "[3.2 pass] wrong shells inside the pass block (wanted self 4+, nested 3): '${inpass:-nothing}'" ;;
+    esac
+    case "$plain" in
+        *":nested=3") bad "[3.2 pass] the PLAIN run's nested bash is already 3.x ($plain), so the pass proves nothing" ;;
+        *"SHIMCHECK:$nm:"*) ok "[3.2 pass] the plain run's nested bash is not 3.x: $plain" ;;
+        *) bad "[3.2 pass] no SHIMCHECK line in the plain run's block for $G" ;;
+    esac
+    # (c) failure is named, a pass is not
+    listed=$(sed -n '/^preflight: failed gates:/,$p' "$out")
+    if grep -qF "bash 3.2 pass: $G" <<<"$listed"; then ok "[3.2 pass] a failing set gate is named in the closing summary as the 3.2 pass"; else bad "[3.2 pass] failing set gate not named as the 3.2 pass in the summary"; fi
+    if ! grep -qF "bash 3.2 pass: scripts/test-claim-lifecycle.sh" <<<"$listed" && grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$out"; then ok "[3.2 pass] a passing set gate prints PASS and is not in the failed list"; else bad "[3.2 pass] passing set gate misreported"; fi
+    # A passing re-run prints its header and NOTHING else: the stub always prints SHIMCHECK, so one
+    # inside the passing block means the whole output was printed.
+    pblock=$(awk 'index($0,"--- 32:scripts/test-claim-lifecycle.sh (")==1{f=1;print;next} /^--- /{f=0} /^PASS  /{f=0} f' "$out")
+    if [ "$(printf '%s\n' "$pblock" | grep -c .)" = 1 ] && grep -qE '^--- 32:scripts/test-claim-lifecycle.sh \([0-9?]+s\) ---$' <<<"$pblock"; then ok "[3.2 pass] a passing re-run prints its header line only"; else bad "[3.2 pass] a passing re-run printed its whole output or no header: '${pblock:-nothing}'"; fi
+    # (b2) the pass flag a gate may read: set inside the pass block, absent in the plain run
+    case "$(pass_flagline "$out" "$G")" in
+        "PASSFLAG:$nm:1") ok "[3.2 pass] PREFLIGHT_BASH32_PASS=1 is set inside the pass block" ;;
+        *) bad "[3.2 pass] PREFLIGHT_BASH32_PASS is not 1 inside the pass block: '$(pass_flagline "$out" "$G")'" ;;
+    esac
+    case "$(plain_flagline "$out" "$G")" in
+        "PASSFLAG:$nm:") ok "[3.2 pass] PREFLIGHT_BASH32_PASS is unset in the plain run" ;;
+        *) bad "[3.2 pass] PREFLIGHT_BASH32_PASS leaked into the plain run: '$(plain_flagline "$out" "$G")'" ;;
+    esac
+    # mutant: the whole output of a passing 3.2 re-run is printed again
+    sed '/32:\*) \[ "\$rc" -eq 0 \] && return 0/d' "$LIB" >"$WORK/mlib-loud.sh"
+    if cmp -s "$WORK/mlib-loud.sh" "$LIB"; then bad "3.2 mutant 'passing re-run printed whole' changed nothing"; else
+        e2e_variant loud "$PREFLIGHT" "$WORK/mlib-loud.sh" scripts/lib-bash32.sh
+        if [ -n "$(awk 'index($0,"--- 32:scripts/test-claim-lifecycle.sh (")==1{f=1;next} /^--- /{f=0} f && /^SHIMCHECK:/' "$WORK/v-loud.out")" ]; then ok "3.2 mutant 'passing re-run printed whole' detected: its SHIMCHECK line shows"; else bad "3.2 mutant 'passing re-run printed whole' was NOT detected"; fi
+    fi
+    # mutant: the pass flag no longer exported
+    sed 's/PREFLIGHT_BASH32_PASS=1; export PREFLIGHT_BASH32_PASS; //' "$LIB" >"$WORK/mlib-noflag.sh"
+    if cmp -s "$WORK/mlib-noflag.sh" "$LIB"; then bad "3.2 mutant 'pass flag dropped' changed nothing"; else
+        e2e_variant noflag "$PREFLIGHT" "$WORK/mlib-noflag.sh" scripts/lib-bash32.sh
+        case "$(pass_flagline "$WORK/v-noflag.out" "$G")" in
+            "PASSFLAG:$nm:1") bad "3.2 mutant 'pass flag dropped' was NOT detected" ;;
+            "PASSFLAG:"*) ok "3.2 mutant 'pass flag dropped' detected: the pass block no longer carries it" ;;
+            *) bad "3.2 mutant 'pass flag dropped': no PASSFLAG line to judge" ;;
+        esac
+    fi
+    [ "$(cat "$out.rc")" != 0 ] || bad "[3.2 pass] preflight exited 0 over failing stubs"
+
+    # mutant: the shim PATH prefix dropped from the lib -> the nested bash is no longer 3.x
+    sed 's|PATH="\$PG_SHIM:\$PATH"; export PATH; ||' "$LIB" >"$WORK/mlib-noshim.sh"
+    if cmp -s "$WORK/mlib-noshim.sh" "$LIB"; then bad "3.2 mutant 'no shim prefix' changed nothing"; else
+        e2e_variant noshim "$PREFLIGHT" "$WORK/mlib-noshim.sh" scripts/lib-bash32.sh
+        case "$(pass_shimcheck "$WORK/v-noshim.out" "$G")" in
+            *":nested=3") bad "3.2 mutant 'shim prefix dropped' was NOT detected (the nested bash is still 3.x)" ;;
+            *"SHIMCHECK:"*) ok "3.2 mutant 'shim prefix dropped' detected: the pass block's nested bash is no longer 3.x" ;;
+            *) bad "3.2 mutant 'shim prefix dropped': no SHIMCHECK line to judge" ;;
+        esac
+    fi
+    # mutant: a failure in the pass is recorded as a pass
+    sed 's|failed "bash 3.2 pass: \$g"|pass "bash 3.2 pass: $g"|' "$PREFLIGHT" >"$WORK/mpf-quiet.sh"
+    if cmp -s "$WORK/mpf-quiet.sh" "$PREFLIGHT"; then bad "3.2 mutant 'failure not recorded' changed nothing"; else
+        e2e_variant quiet "$WORK/mpf-quiet.sh" "$LIB" scripts/lib-bash32.sh
+        if grep -qF "bash 3.2 pass: $G" < <(sed -n '/^preflight: failed gates:/,$p' "$WORK/v-quiet.out"); then bad "3.2 mutant 'failure not recorded' was NOT detected"; else ok "3.2 mutant 'failure not recorded' detected: the set gate is no longer named as the 3.2 pass"; fi
+    fi
+
+    # (d) the early stop, run by the old bash itself
+    stop_out="$WORK/stop.out"
+    ( cd "$E2E" && "$OLD_BASH" scripts/preflight.sh ) >"$stop_out" 2>&1
+    stop_rc=$?
+    if [ "$stop_rc" != 0 ] && [ "$(grep -c . "$stop_out")" = 1 ] && grep -qF 'needs bash 4 or newer' "$stop_out" && grep -qF 'brew install bash' "$stop_out"; then ok "[early stop] preflight under $OLD_BASH prints one line naming bash 4 and Homebrew, and exits $stop_rc"; else bad "[early stop] wrong refusal under the old bash (rc=$stop_rc): $(head -3 "$stop_out" | tr '\n' '|')"; fi
+    # mutant: the check weakened so 3.2 passes it. Watchdog: the run goes on under 3.2.
+    sed 's/\[ "\${BASH_VERSINFO\[0\]}" -lt 4 \]/[ "${BASH_VERSINFO[0]}" -lt 2 ]/' "$PREFLIGHT" >"$WORK/mpf-nostop.sh"
+    if cmp -s "$WORK/mpf-nostop.sh" "$PREFLIGHT"; then bad "early-stop mutant changed nothing"; else
+        rm -rf "$WORK/v-nostop"; cp -R "$E2E" "$WORK/v-nostop"; cp "$WORK/mpf-nostop.sh" "$WORK/v-nostop/scripts/preflight.sh"
+        ( cd "$WORK/v-nostop" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=2 "$OLD_BASH" scripts/preflight.sh ) >"$WORK/v-nostop.out" 2>&1 </dev/null &
+        mpid=$!
+        n=0
+        while kill -0 "$mpid" 2>/dev/null && [ "$n" -lt 400 ]; do sleep 0.1; n=$((n + 1)); done
+        if kill -0 "$mpid" 2>/dev/null; then kill -9 "$mpid" 2>/dev/null; fi
+        wait "$mpid" 2>/dev/null
+        if grep -qF 'needs bash 4 or newer' "$WORK/v-nostop.out"; then bad "early-stop mutant (check weakened) was NOT detected"; else ok "early-stop mutant (check weakened) detected: the old bash is no longer refused"; fi
+    fi
+else
+    echo "  SKIPPED  no bash older than 4 on this machine: the shim, failure-naming and early-stop checks of section 4 did not run (CI's ubuntu runner has none)"
+fi
+
+# (e) no old bash: the pass says SKIPPED once and launches nothing. A lib-bash32.sh stub whose
+# finder fails stands in for CI's machine, so this runs everywhere.
+printf '%s\n' 'b32_find() { return 1; }' 'b32_shim() { return 1; }' >"$WORK/lib-bash32-none.sh"
+e2e_variant none "$PREFLIGHT" "$LIB" "$WORK/lib-bash32-none.sh"
+nskip=$(grep -c '^SKIP  bash 3.2 pass: SKIPPED' "$WORK/v-none.out")
+if [ "$nskip" = 1 ] && ! grep -q '^--- 32:' "$WORK/v-none.out" && ! grep -q 'PASS  bash 3.2 pass' "$WORK/v-none.out"; then ok "[no old bash] one SKIPPED line, no 3.2 entry launched or collected"; else bad "[no old bash] expected one SKIPPED line and no 3.2 entries (skips=$nskip)"; fi
+if ! grep -q 'bash 3.2 pass' < <(sed -n '/^preflight: failed gates:/,$p' "$WORK/v-none.out"); then ok "[no old bash] the skipped pass is not a failure"; else bad "[no old bash] the skipped pass was reported as failed"; fi
 
 echo
 echo "test-preflight-wiring: $pass passed, $fail failed"

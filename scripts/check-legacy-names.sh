@@ -70,7 +70,8 @@
 # legacy name written in a form the literal -F match misses (a case change, a
 # split word).
 #
-# Portable bash 3.2 (macOS) through current: no associative arrays, no mapfile.
+# Written without associative arrays or mapfile, but nothing runs it under bash 3.2:
+# preflight needs bash 4+ (docs/HARNESS-PORTABILITY.md, "Shell portability").
 set -uo pipefail
 export LC_ALL=C
 

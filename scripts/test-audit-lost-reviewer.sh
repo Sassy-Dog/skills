@@ -112,8 +112,8 @@
 # THE VACUITY FLOOR IS A SECTION REGISTRY WITH PER-SECTION MINIMUMS, and it
 # VALIDATES ITS OWN INPUTS BEFORE ANY ARITHMETIC TOUCHES THEM. A bare number was
 # measured not binding three separate ways in the precedent. Worse, `set -u`
-# inside `$(( ))` does not behave the same on bash 5 and on /bin/bash 3.2 — the
-# shell AGENTS.md tells developers to run preflight on — where a deleted digit
+# inside `$(( ))` does not behave the same on bash 5 and on /bin/bash 3.2 (macOS's
+# system bash; this gate now needs bash 4+, docs/HARNESS-PORTABILITY.md) where a deleted digit
 # aborts the summing loop and drops every later summand, and an unset floor
 # exits 0 having run ZERO assertions, which a preflight-shaped wrapper reports
 # as PASS. Every token is validated explicitly for that reason. The registry

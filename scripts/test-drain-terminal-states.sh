@@ -443,15 +443,15 @@ SECTIONS=(windows:46 canon7:27 conjunct:7 enumeration:13 conflicting:17
 #
 # An earlier note here claimed that deleting this LINE "makes `$REGISTRY_MIN`
 # unset under `set -u`, which fails louder still". That was measured true on
-# bash 5 and FALSE on /bin/bash 3.2 — the shell AGENTS.md tells developers to
-# run preflight on — where the unset expansion inside `$(( ))` aborted the
+# bash 5 and FALSE on /bin/bash 3.2 (macOS's system bash; this gate now needs
+# bash 4+, see docs/HARNESS-PORTABILITY.md) where the unset expansion inside `$(( ))` aborted the
 # script at exit 0 having run ZERO assertions, which a preflight-shaped wrapper
 # reports as PASS. Both tokens are validated explicitly below for that reason,
 # and the sentence is now what was measured rather than what was assumed.
 REGISTRY_MIN=14
 # EVERY token is validated before any arithmetic touches it. Measured on
-# /bin/bash 3.2 — the shell AGENTS.md tells developers to run preflight on —
-# deleting one digit (`discriminator:17` -> `discriminator:`) aborted the `for`
+# /bin/bash 3.2 (macOS's system bash; this gate now needs bash 4+, see
+# docs/HARNESS-PORTABILITY.md) deleting one digit (`discriminator:17` -> `discriminator:`) aborted the `for`
 # inside `$(( ))`, silently dropped every later summand, left the floor at 80
 # instead of 120 and that section's own minimum void, and still exited 0 with
 # `all green`. Deleting `REGISTRY_MIN` was worse: exit 0 with ZERO assertions

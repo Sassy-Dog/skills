@@ -15,6 +15,12 @@
 # Usage: bash scripts/preflight.sh [--fix]
 #        PREFLIGHT_JOBS=N bash scripts/preflight.sh   # N test-gate slots (see below)
 #
+# NEEDS BASH 4 OR NEWER (issue #690; the rule's one home is docs/HARNESS-PORTABILITY.md,
+# "Shell portability"). The check is the first command below this header, above every
+# bash 4+ construct, so that macOS's /bin/bash 3.2 reaches it, prints one line and
+# stops instead of dying on a syntax error somewhere in the run. SHIPPED scripts are the
+# opposite case: they must run on 3.2, and THE BASH 3.2 PASS below is what runs them there.
+#
 # THE TEST GATES RUN IN PARALLEL (issue #567). The serial run took ~15 minutes on
 # CI (903 s in the merge queue, nearly all of it the scripts/test-*.sh suites),
 # and every merge waits on it twice. The cheap, order-dependent gates (shellcheck,
@@ -26,7 +32,7 @@
 # is captured to its own file and printed WHOLE, where its gate sits below, so the
 # log stays in the stable numbered order and never interleaves two suites. All
 # gates still run after a failure; the closing summary names EVERY failed gate.
-# The runner is scripts/lib-parallel-gates.sh (bash 3.2 compatible). `--fix`
+# The runner is scripts/lib-parallel-gates.sh. `--fix`
 # runs markdownlint's rewrite before any suite starts, because the prose gates read
 # the Markdown it rewrites. The suites were audited for parallel safety (each
 # works in its own `mktemp -d`; none writes inside the checkout or to a fixed
@@ -44,6 +50,26 @@
 # at most that. An interrupt (INT/TERM) or exit kills every gate's whole process
 # tree; a runner killed without recording a result is a FAILED, named gate, and
 # ci.yml sets a job timeout so a hang can never run to the platform limit.
+#
+# THE BASH 3.2 PASS (issue #690). Shipped scripts (hooks/, skills/*/scripts/**) run on
+# users' machines under whatever `bash` is first on PATH: /bin/bash 3.2.57 on a Mac
+# without Homebrew bash. Both development Macs put bash 5 first, so a plain run of any
+# gate exercises 3.2 nowhere. So, when a bash older than 4 exists on this machine
+# (scripts/lib-bash32.sh finds it; `/bin/bash` on macOS), the gates that execute at
+# least one shipped script are launched a SECOND time, as `32:` entries (see
+# scripts/lib-parallel-gates.sh): run by the current bash 4+ with PATH led by a fresh
+# mktemp -d whose `bash` is the old one, so the gate, python3 and jq stay as they are and
+# every shipped script the gate starts runs 3.2. Their results are collected at the last
+# gate below. Each is named in the closing summary as "bash 3.2 pass: <gate>" when it
+# fails. With no old bash (CI's ubuntu runner) there is ONE visible SKIPPED line: the
+# pass is a local check, there is no macOS CI job, and gate 69's header says so too.
+#
+# EVERY test gate is in exactly one of two lists (BASH32_SET and BASH32_EXEMPT, below the
+# trap block): the set runs the pass; the exempt list names a one-line reason each: the
+# gate runs no shipped script, its own body needs bash 4+, or it runs workflow-template
+# shell that targets GitHub's bash 5 runners. Gate 62 pins exactly-one membership, that
+# the pass really runs the gate under the shim, and that a failure in it fails preflight
+# and is named. A new scripts/test-*.sh therefore cannot be added without choosing a list.
 #
 # Gates, in CI order:
 #   1. shellcheck -S warning over every tracked *.sh, PLUS a second pass for
@@ -1705,8 +1731,13 @@
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
-# 1 = any fail, 64 = bad usage (an unknown flag, a non-numeric PREFLIGHT_JOBS). Tools that are not
+# 1 = any fail (or a bash older than 4, refused before anything runs), 64 = bad usage (an unknown flag, a non-numeric PREFLIGHT_JOBS). Tools that are not
 # installed locally SKIP with a note — CI still enforces them.
+# The bash 4+ check. It stays ABOVE every bash 4+ construct in this file so 3.2 reaches it.
+if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+    echo "preflight: needs bash 4 or newer (this is bash ${BASH_VERSION:-unknown}); on macOS run 'brew install bash' and put Homebrew's bin first on PATH" >&2
+    exit 1
+fi
 set -uo pipefail
 
 MARKDOWNLINT_PKG="markdownlint-cli2@0.18.1"
@@ -1742,7 +1773,8 @@ skip() { echo "SKIP  $1" >&2; }
 # shellcheck source=scripts/lib-parallel-gates.sh
 . "$ROOT/scripts/lib-parallel-gates.sh"
 GUARD_SCRATCH=""   # the guard self-checks' scratch dir (gates 3 and 3b); removed on any exit
-trap 'pg_stop; if [ -n "${GUARD_SCRATCH:-}" ]; then rm -rf "$GUARD_SCRATCH"; fi' EXIT
+B32_SHIM=""        # the 3.2 pass's PATH shim directory (below); removed on any exit
+trap 'pg_stop; if [ -n "${GUARD_SCRATCH:-}" ]; then rm -rf "$GUARD_SCRATCH"; fi; if [ -n "${B32_SHIM:-}" ]; then rm -rf "$B32_SHIM"; fi' EXIT
 trap 'pg_stop; exit 130' INT TERM
 
 if [ "$FIX" = "1" ] && command -v npx >/dev/null 2>&1; then
@@ -1755,13 +1787,104 @@ export PREFLIGHT_JOBS
 case "$PREFLIGHT_JOBS" in
     ''|*[!0-9]*|0) echo "preflight: PREFLIGHT_JOBS must be a positive integer (got '$PREFLIGHT_JOBS')" >&2; exit 64 ;;
 esac
+
+# --- THE BASH 3.2 PASS: the two lists, and the shim (issue #690; see the header) -------
+# Every scripts/test-*.sh is in exactly ONE of these lists (test-preflight-wiring.sh pins
+# it). BASH32_SET: one path per line, the gates that execute at least one shipped script
+# (measured by logging every `bash` a gate starts, 2026-11-29). BASH32_EXEMPT: `path :: reason`.
+BASH32_SET=$(cat <<'B32SET'
+scripts/test-argv-wrapper.sh
+scripts/test-artifact-guard.sh
+scripts/test-bash-secret-guard.sh
+scripts/test-board-drift.sh
+scripts/test-checkout-guard.sh
+scripts/test-claim-lifecycle.sh
+scripts/test-dependabot-render.sh
+scripts/test-deps-cadence-render.sh
+scripts/test-detect-capabilities.sh
+scripts/test-detect-hook-stack.sh
+scripts/test-file-or-link-issue.sh
+scripts/test-gotcha-claims.sh
+scripts/test-label-migrate.sh
+scripts/test-label-taxonomy.sh
+scripts/test-npm-lane-conversion.sh
+scripts/test-platform-health-probe.sh
+scripts/test-plugin-drift.sh
+scripts/test-poll-queue-eject.sh
+scripts/test-queue-snapshot-site.sh
+scripts/test-repo-signals-recovery.sh
+scripts/test-scanning-states.sh
+scripts/test-site-filter.sh
+scripts/test-stale-issues.sh
+scripts/test-teardown-args.sh
+scripts/test-tech-debt-excludes.sh
+scripts/test-tracking-state.sh
+scripts/test-verify-issue-refs.sh
+B32SET
+)
+# shellcheck disable=SC2034  # read as text by scripts/test-preflight-wiring.sh, which pins the lists
+BASH32_EXEMPT=$(cat <<'B32EXEMPT'
+scripts/test-audit-lost-reviewer.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-auto-merge-policy.sh :: extracts a function from a shipped script into its own shell and checks workflow-template shell (GitHub's runners)
+scripts/test-bash-portability.sh :: drives an old bash itself through scripts/lib-bash32.sh
+scripts/test-board-snapshot-calls.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-config-fallback-paragraph.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-doc-reconciliation.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-deps-cadence-policy.sh :: runs workflow-template shell (the deps-cadence*.template.yml steps, targeting GitHub's bash 5 runners) and sources a shipped lib into its own shell; no shipped script is run
+scripts/test-drain-terminal-states.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts); the scripts it names are executed by other gates
+scripts/test-execution-site-surface.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-fire-watch-block.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-isolation-contract.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-legacy-names.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-lockfile-sync-policy.sh :: runs workflow-template shell, which targets GitHub's bash 5 runners
+scripts/test-model-tiers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-ownership-matchers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-pipefail-grep.sh :: reads shipped scripts as text
+scripts/test-plugin-root-in-references.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-plugin-root-paragraph.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-preflight-wiring.sh :: runs preflight over stub gates, no shipped script
+scripts/test-release-lag.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-review-gate-decisions.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-review-orchestrator-allowlist.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-security-listing.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-sentry-breadcrumbs.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-sentry-counts.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-sentry-verification.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-stale-cache-diagnostic.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-template-action-pins.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-template-actionlint.sh :: renders workflow templates and sources a shipped lib into its own bash 4+ shell; the templates target GitHub's runners
+scripts/test-testflight-jwt.sh :: sources the shipped signer into its own bash 4+ shell instead of running it
+scripts/test-update-plugin-everywhere.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-versioning.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-visibility-preconditions.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+B32EXEMPT
+)
+# shellcheck source=scripts/lib-bash32.sh
+. "$ROOT/scripts/lib-bash32.sh"
+B32_STATE=none   # none: no bash older than 4 here | run | error: one exists, the shim could not be made
+B32_BASH=""
+if B32_BASH=$(b32_find); then
+    if B32_SHIM=$(mktemp -d 2>/dev/null) && [ -d "$B32_SHIM" ] && b32_shim "$B32_SHIM" "$B32_BASH"; then
+        B32_STATE=run
+        PG_SHIM="$B32_SHIM"
+    else
+        B32_STATE=error
+    fi
+else
+    B32_BASH=""
+fi
+
 # Launch order is size-descending: file size tracks run time well enough (the
 # mutation-heavy suites are the large ones), and a list kept by hand would be a
 # second copy of the gate list. Under CI=true gate 26 is not run here (ci.yml
-# runs it as its own step), so it is not launched either.
-PG_LIST=$(git ls-files 'scripts/test-*.sh' | while IFS= read -r f; do
-    [ "${CI:-}" = "true" ] && [ "$f" = "scripts/test-template-actionlint.sh" ] && continue
-    printf '%s %s\n' "$(wc -c <"$f" | tr -d ' ')" "$f"
+# runs it as its own step), so it is not launched either. The `32:` entries (the 3.2
+# pass) join the same list, sized by the gate they re-run.
+PG_LIST=$( { git ls-files 'scripts/test-*.sh'
+             if [ "$B32_STATE" = run ]; then printf '%s\n' "$BASH32_SET" | sed 's/^/32:/'; fi
+           } | while IFS= read -r f; do
+    p="${f#32:}"
+    [ "${CI:-}" = "true" ] && [ "$p" = "scripts/test-template-actionlint.sh" ] && continue
+    printf '%s %s\n' "$(wc -c <"$p" | tr -d ' ')" "$f"
 done | sort -rn | cut -d' ' -f2)
 # shellcheck disable=SC2086  # newline-separated tracked paths; test-preflight-wiring.sh fails one containing whitespace
 pg_start "$PREFLIGHT_JOBS" $PG_LIST
@@ -2931,6 +3054,43 @@ if pg_gate scripts/test-argv-wrapper.sh; then
 else
     failed "argv-wrapper tests (scripts/test-argv-wrapper.sh)"
 fi
+
+# --- 68. bash-portability tests -------------------------------------------------
+# Static scan of every shipped script for an enumerated list of bash 4+ constructs (a mutant
+# per construct), plus runtime cases for two of the shipped scripts no other gate names (its header lists the rest). Scratch
+# space only: no gh, no network.
+if pg_gate scripts/test-bash-portability.sh; then
+    pass "bash-portability tests (scripts/test-bash-portability.sh)"
+else
+    failed "bash-portability tests (scripts/test-bash-portability.sh)"
+fi
+
+# --- 69. THE BASH 3.2 PASS -------------------------------------------------------
+# Collects the `32:` entries launched up front: BASH32_SET's gates, each re-run by the
+# current bash with a PATH whose `bash` is the machine's bash 3.x, so every shipped script
+# they start runs 3.2. LOCAL ONLY: CI's ubuntu runner has no bash older than 4, so it prints
+# the one SKIPPED line, and there is no macOS CI job. A failure here is named in the closing
+# summary as "bash 3.2 pass: <gate>" and fails preflight. What the gates cover is in each
+# gate's own header; what the pass misses (gates in the exempt list, shipped scripts no gate
+# runs) is in scripts/test-bash-portability.sh's header.
+case "$B32_STATE" in
+    run)
+        echo "--- bash 3.2 pass: ${B32_BASH} ($("$B32_BASH" -c 'echo "$BASH_VERSION"')), gates re-run with it first on PATH ---" >&2
+        for g in $BASH32_SET; do
+            if pg_gate "32:$g"; then
+                pass "bash 3.2 pass: $g"
+            else
+                failed "bash 3.2 pass: $g"
+            fi
+        done
+        ;;
+    error)
+        failed "bash 3.2 pass: a bash older than 4 exists (${B32_BASH}) but the shim directory could not be created"
+        ;;
+    *)
+        skip "bash 3.2 pass: SKIPPED, no bash older than 4 on this machine (CI has none; this pass is a local check)"
+        ;;
+esac
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

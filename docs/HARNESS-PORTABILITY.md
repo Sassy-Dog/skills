@@ -43,6 +43,32 @@ file shared as fd 1 and fd 2. A harness whose capture is a separate non-append f
 would let a printing form pass, which is a named limit. `scripts/test-argv-wrapper.sh` pins the
 classifier, not any harness's wiring.
 
+## Shell portability: shipped scripts run on bash 3.2, the gates need bash 4+
+
+This is the one home of the rule (#690); gate headers and `AGENTS.md` point here and do not restate it.
+
+**Shipped scripts** (every tracked `hooks/**` shell file, `skills/*/scripts/**`, and the `setup-hooks`
+templates, which are generated into consumer repos) run on the user's machine under whatever `bash`
+is first on `PATH`. `hooks/hooks.json` invokes `bash`, and the scripts start `#!/usr/bin/env bash`,
+so on a Mac without Homebrew bash that is `/bin/bash` 3.2.57. They must therefore avoid bash 4+
+constructs and the 3.2 runtime traps (an empty array expanded under `set -u`, a `case` inside `$(...)`).
+
+**The gates and `scripts/preflight.sh` need bash 4 or newer.** Porting them to 3.2 was considered and not
+chosen. Preflight checks `BASH_VERSINFO` before anything else and, under an older bash, prints one line
+and exits non-zero; on macOS put Homebrew's bash first on `PATH` (`brew install bash`). Workflow-template
+shell targets GitHub's runners (bash 5) and is outside this rule.
+
+**What enforces it**, each gate's header saying what it misses:
+
+- `scripts/test-bash-portability.sh`: a static scan of every shipped script for an enumerated list of bash 4+
+  constructs (runs everywhere, CI included), and runtime cases for two of the shipped scripts that no other gate names (the gate's header lists the rest).
+- Preflight's **bash 3.2 pass**: when a bash older than 4 exists on the machine (`/bin/bash` on macOS), it
+  re-runs the gates that execute shipped scripts under the current bash 4+ with `PATH` prefixed by a shim whose
+  `bash` is the old one, so every shipped script those gates start runs 3.2. Every gate is in exactly one of
+  the pass's two lists (`scripts/preflight.sh`, "THE BASH 3.2 PASS"). The pass runs **locally only**: CI's ubuntu
+  runner has no bash 3.2, prints one `SKIPPED` line, and there is no macOS CI job. A local `bash scripts/preflight.sh`
+  under Homebrew bash 5 is therefore the check that exercises 3.2, which a plain gate run does not.
+
 ## Inventory
 
 | # | Mechanism | Files | Reproducing command |

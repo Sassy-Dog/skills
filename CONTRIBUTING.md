@@ -10,7 +10,7 @@ cd skills
 bash scripts/preflight.sh
 ```
 
-There is **no build step**. The entire repo is Markdown (skills and agents) plus the Bash scripts bundled inside them and the hooks under `hooks/`. `scripts/preflight.sh` runs every gate CI runs, so run it before every PR. `--fix` auto-fixes markdownlint findings. The `scripts/test-*.sh` gates run in parallel, `PREFLIGHT_JOBS` slots at a time (default: your CPU count; the longest gate shards itself on top of that, so total processes can exceed it); set `PREFLIGHT_JOBS=1` for the old one-at-a-time run, e.g. to read a single gate's output live.
+There is **no build step**. The entire repo is Markdown (skills and agents) plus the Bash scripts bundled inside them and the hooks under `hooks/`. `scripts/preflight.sh` runs every gate CI runs, so run it before every PR. `--fix` auto-fixes markdownlint findings. The `scripts/test-*.sh` gates run in parallel, `PREFLIGHT_JOBS` slots at a time (default: your CPU count; the longest gate shards itself on top of that, so total processes can exceed it); set `PREFLIGHT_JOBS=1` for the old one-at-a-time run, e.g. to read a single gate's output live. Preflight needs **bash 4 or newer** and stops at once with one line under macOS's own bash 3.2 (`brew install bash`, then put Homebrew's `bin` first on `PATH`); when a bash 3.2 is also present it re-runs the gates that execute shipped scripts under it. Why, and what each check covers: [`docs/HARNESS-PORTABILITY.md`](docs/HARNESS-PORTABILITY.md#shell-portability-shipped-scripts-run-on-bash-32-the-gates-need-bash-4).
 
 Two ways it can pass locally and still fail in CI, both worth knowing:
 
