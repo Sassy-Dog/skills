@@ -14,7 +14,8 @@
 #      flagged by the SAME scan function part 1 runs, and the safe spelling of each
 #      must stay quiet. The scan is run over a missing file as well: an unreadable
 #      input is an error, never "no hits".
-#   3. RUNTIME, for the two shipped scripts no other gate executes
+#   3. RUNTIME, for two of the six shipped scripts no other gate names (the other four are in the
+#      "SHIPPED SCRIPTS NO GATE EXECUTES" list below)
 #      (pull-mobile-release-lag.sh, pull-version-drift.sh): each is run against a
 #      stubbed `gh` / a fixture tree under the CURRENT bash and, when this machine
 #      has one, under a bash older than 4 (scripts/lib-bash32.sh). A mutant that
@@ -238,7 +239,7 @@ quiet '   # wait -n, [[ -v X ]], $BASHPID'
 # An unreadable input is an error, never a clean scan.
 check_t "scan of a missing file is an error (rc 2), not clean" scan_rc_is_2 "$SCRATCH/does-not-exist.sh"
 
-# --- part 3: the two shipped scripts no other gate runs ----------------------------
+# --- part 3: two of the six shipped scripts no other gate names ---------------------
 OLD=""
 OLD="$(b32_find)" || OLD=""
 if [ -n "$OLD" ]; then

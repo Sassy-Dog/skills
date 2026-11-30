@@ -49,6 +49,12 @@
 #     (c) A FAILURE IN THE PASS FAILS PREFLIGHT AND IS NAMED: the failing stub in the set is
 #     listed in the closing summary as "bash 3.2 pass: <gate>", and a preflight mutant that
 #     stops recording it is detected. A passing set gate is not listed.
+#     A passing 3.2 re-run prints its header line alone (a lib mutant that prints it whole is
+#     detected), the pass sets PREFLIGHT_BASH32_PASS=1 and the plain run does not (a mutant that
+#     drops it is detected), and test-poll-queue-eject.sh's five mutant helpers each return at
+#     once on that variable (source-level, with a mutant), so the slowest gate runs only its
+#     unmutated cases in the pass. Whether those cases still cover poll-queue.sh and
+#     merge-shepherd.sh under 3.2 is not re-measured here.
 #     (d) THE EARLY STOP: preflight run by a bash older than 4 prints ONE line naming bash 4
 #     and exits non-zero before any gate starts; a mutant with the check weakened is
 #     detected. (e) With no old bash the pass prints one SKIPPED line and launches nothing
@@ -407,6 +413,7 @@ while IFS= read -r t; do
         echo "if [ \"\$nested\" != 3 ]; then for i in 1 2 3 4 5 6 7 8; do echo \"BLOCK:$name:\$i\"; [ \$i = 4 ] && sleep 0.3; done; fi"
         # what bash runs this gate, and what a nested `bash` is (the 3.2 pass's whole point)
         echo "echo \"SHIMCHECK:$name:self=\${BASH_VERSINFO[0]}:nested=\$nested\""
+        echo "echo \"PASSFLAG:$name:\${PREFLIGHT_BASH32_PASS:-}\""
         echo "exit $status"
     } >"$E2E/$t"
 done <"$WORK/tests.txt"
@@ -439,7 +446,7 @@ for mode in par ser; do
     short=$(grep -oE 'BLOCK:[a-z0-9-]+:[0-9]+' "$out" | cut -d: -f2 | sort | uniq -c | awk '$1 != 8 && $2 != "test-preflight-wiring" {print $2}')
     if [ -z "$short" ]; then ok "[$mode] every gate's captured output arrived whole"; else bad "[$mode] truncated or duplicated output: $short"; fi
 done
-if diff <(grep -E '^(PASS|FAIL|SKIP)' "$WORK/e2e-par.out") <(grep -E '^(PASS|FAIL|SKIP)' "$WORK/e2e-ser.out") >"$WORK/e2e.diff"; then
+if diff <(grep -E '^(PASS|FAIL|SKIP) ' "$WORK/e2e-par.out") <(grep -E '^(PASS|FAIL|SKIP) ' "$WORK/e2e-ser.out") >"$WORK/e2e.diff"; then
     ok "PREFLIGHT_JOBS=4 and PREFLIGHT_JOBS=1 print the same PASS/FAIL/SKIP lines in the same order"
 else
     bad "parallel and serial runs differ: $(head -5 "$WORK/e2e.diff" | tr '\n' ' ')"
@@ -449,6 +456,24 @@ if ( cd "$E2E" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=zero bash sc
 else
     grep -q 'PREFLIGHT_JOBS must be a positive integer' "$WORK/e2e-bad.err" && ok "a non-numeric PREFLIGHT_JOBS is refused with a message" || bad "bad PREFLIGHT_JOBS failed without the message"
 fi
+
+# ---------------------------------------------------------------------------
+# 3b. test-poll-queue-eject.sh runs only its unmutated cases in the 3.2 pass (issue #690)
+# ---------------------------------------------------------------------------
+# It is the slowest gate and its mutants prove its own cases, which the plain run already
+# ran. The pass sets PREFLIGHT_BASH32_PASS=1 and each mutant helper returns at once on it.
+# Source-level: the first line of every helper carries the guard.
+PQ="scripts/test-poll-queue-eject.sh"
+pq_guard_missing() { # <file> -> names of helpers whose first body line is not the guard
+    local f="$1" h second
+    for h in ms_mutant t8_mutant mm_mutant bl_mutant unapplied; do
+        second=$(grep -A1 -E "^${h}\(\) \{" "$f" | tail -1)
+        case "$second" in *'PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0'*) ;; *) printf '%s ' "$h" ;; esac
+    done
+}
+if [ -z "$(pq_guard_missing "$PQ")" ]; then ok "test-poll-queue-eject.sh: every mutant helper returns at once under PREFLIGHT_BASH32_PASS"; else bad "test-poll-queue-eject.sh: mutant helper(s) without the 3.2 pass guard: $(pq_guard_missing "$PQ")"; fi
+sed '/^bl_mutant() {/{n;d;}' "$PQ" >"$WORK/m-pq.sh"
+if cmp -s "$WORK/m-pq.sh" "$PQ"; then bad "poll-queue guard mutant changed nothing"; elif [ "$(pq_guard_missing "$WORK/m-pq.sh")" = "bl_mutant " ]; then ok "poll-queue guard mutant (bl_mutant unguarded) rejected"; else bad "poll-queue guard mutant not rejected as bl_mutant: '$(pq_guard_missing "$WORK/m-pq.sh")'"; fi
 
 # ---------------------------------------------------------------------------
 # 4. the bash 3.2 pass, end to end (issue #690)
@@ -472,6 +497,8 @@ e2e_variant() {
 }
 # the SHIMCHECK line a gate printed inside the 3.2 pass's block for it, or the plain one
 pass_shimcheck() { awk -v g="$2" '$0 == "--- 32:" g " ("  || index($0, "--- 32:" g " (") == 1 {f=1; next} /^--- /{f=0} f && /^SHIMCHECK:/ {print}' "$1"; }
+pass_flagline() { awk -v g="$2" 'index($0, "--- 32:" g " (") == 1 {f=1; next} /^--- /{f=0} f && /^PASSFLAG:/ {print}' "$1"; }
+plain_flagline() { awk -v g="$2" 'index($0, "--- " g " (") == 1 {f=1; next} /^--- /{f=0} f && /^PASSFLAG:/ {print}' "$1"; }
 plain_shimcheck() { awk -v g="$2" 'index($0, "--- " g " (") == 1 {f=1; next} /^--- /{f=0} f && /^SHIMCHECK:/ {print}' "$1"; }
 
 if [ -n "$OLD_BASH" ]; then
@@ -496,7 +523,35 @@ if [ -n "$OLD_BASH" ]; then
     listed=$(sed -n '/^preflight: failed gates:/,$p' "$out")
     if grep -qF "bash 3.2 pass: $G" <<<"$listed"; then ok "[3.2 pass] a failing set gate is named in the closing summary as the 3.2 pass"; else bad "[3.2 pass] failing set gate not named as the 3.2 pass in the summary"; fi
     if ! grep -qF "bash 3.2 pass: scripts/test-claim-lifecycle.sh" <<<"$listed" && grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$out"; then ok "[3.2 pass] a passing set gate prints PASS and is not in the failed list"; else bad "[3.2 pass] passing set gate misreported"; fi
-    if grep -qE '^--- 32:scripts/test-claim-lifecycle.sh \([0-9?]+s\) ---$' "$out" && ! grep -q 'BLOCK:test-claim-lifecycle' <(awk 'index($0,"--- 32:scripts/test-claim-lifecycle.sh (")==1{f=1;next} /^--- /{f=0} f' "$out"); then ok "[3.2 pass] a passing re-run prints its header line only"; else bad "[3.2 pass] a passing re-run printed its whole output or no header"; fi
+    # A passing re-run prints its header and NOTHING else: the stub always prints SHIMCHECK, so one
+    # inside the passing block means the whole output was printed.
+    pblock=$(awk 'index($0,"--- 32:scripts/test-claim-lifecycle.sh (")==1{f=1;print;next} /^--- /{f=0} /^PASS  /{f=0} f' "$out")
+    if [ "$(printf '%s\n' "$pblock" | grep -c .)" = 1 ] && grep -qE '^--- 32:scripts/test-claim-lifecycle.sh \([0-9?]+s\) ---$' <<<"$pblock"; then ok "[3.2 pass] a passing re-run prints its header line only"; else bad "[3.2 pass] a passing re-run printed its whole output or no header: '${pblock:-nothing}'"; fi
+    # (b2) the pass flag a gate may read: set inside the pass block, absent in the plain run
+    case "$(pass_flagline "$out" "$G")" in
+        "PASSFLAG:$nm:1") ok "[3.2 pass] PREFLIGHT_BASH32_PASS=1 is set inside the pass block" ;;
+        *) bad "[3.2 pass] PREFLIGHT_BASH32_PASS is not 1 inside the pass block: '$(pass_flagline "$out" "$G")'" ;;
+    esac
+    case "$(plain_flagline "$out" "$G")" in
+        "PASSFLAG:$nm:") ok "[3.2 pass] PREFLIGHT_BASH32_PASS is unset in the plain run" ;;
+        *) bad "[3.2 pass] PREFLIGHT_BASH32_PASS leaked into the plain run: '$(plain_flagline "$out" "$G")'" ;;
+    esac
+    # mutant: the whole output of a passing 3.2 re-run is printed again
+    sed '/32:\*) \[ "\$rc" -eq 0 \] && return 0/d' "$LIB" >"$WORK/mlib-loud.sh"
+    if cmp -s "$WORK/mlib-loud.sh" "$LIB"; then bad "3.2 mutant 'passing re-run printed whole' changed nothing"; else
+        e2e_variant loud "$PREFLIGHT" "$WORK/mlib-loud.sh" scripts/lib-bash32.sh
+        if [ -n "$(awk 'index($0,"--- 32:scripts/test-claim-lifecycle.sh (")==1{f=1;next} /^--- /{f=0} f && /^SHIMCHECK:/' "$WORK/v-loud.out")" ]; then ok "3.2 mutant 'passing re-run printed whole' detected: its SHIMCHECK line shows"; else bad "3.2 mutant 'passing re-run printed whole' was NOT detected"; fi
+    fi
+    # mutant: the pass flag no longer exported
+    sed 's/PREFLIGHT_BASH32_PASS=1; export PREFLIGHT_BASH32_PASS; //' "$LIB" >"$WORK/mlib-noflag.sh"
+    if cmp -s "$WORK/mlib-noflag.sh" "$LIB"; then bad "3.2 mutant 'pass flag dropped' changed nothing"; else
+        e2e_variant noflag "$PREFLIGHT" "$WORK/mlib-noflag.sh" scripts/lib-bash32.sh
+        case "$(pass_flagline "$WORK/v-noflag.out" "$G")" in
+            "PASSFLAG:$nm:1") bad "3.2 mutant 'pass flag dropped' was NOT detected" ;;
+            "PASSFLAG:"*) ok "3.2 mutant 'pass flag dropped' detected: the pass block no longer carries it" ;;
+            *) bad "3.2 mutant 'pass flag dropped': no PASSFLAG line to judge" ;;
+        esac
+    fi
     [ "$(cat "$out.rc")" != 0 ] || bad "[3.2 pass] preflight exited 0 over failing stubs"
 
     # mutant: the shim PATH prefix dropped from the lib -> the nested bash is no longer 3.x

@@ -29,7 +29,10 @@
 # bash 4+ syntax and every shipped script it starts through `bash` or
 # `#!/usr/bin/env bash` runs the old bash. Such an entry is printed WHOLE only when it
 # fails: the same gate's plain run already printed its output, so a passing 3.2 re-run
-# is its header line alone. preflight.sh owns the two lists and the shim.
+# is its header line alone. preflight.sh owns the two lists and the shim. The entry's
+# environment carries PREFLIGHT_BASH32_PASS=1, which a gate may read to skip work that
+# does not exercise a shipped script under 3.2 (test-poll-queue-eject.sh skips its mutation
+# sections: a mutant proves the gate's own cases, and the plain run already ran them).
 #
 # A gate that cannot be run in parallel is run with `pg_gate_serial` (inline,
 # at its place, never launched). The list of such gates and the reason for each
@@ -86,7 +89,7 @@ pg_cpu_count() {
 # pg_cmd ENTRY — run one entry inline (see the `32:` note in the header).
 pg_cmd() {
     case "$1" in
-        32:*) ( PATH="$PG_SHIM:$PATH"; export PATH; exec "${PG_BASH:-bash}" "${1#32:}" ) ;;
+        32:*) ( PATH="$PG_SHIM:$PATH"; export PATH; PREFLIGHT_BASH32_PASS=1; export PREFLIGHT_BASH32_PASS; exec "${PG_BASH:-bash}" "${1#32:}" ) ;;
         *) bash "$1" ;;
     esac
 }

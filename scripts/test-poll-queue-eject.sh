@@ -628,6 +628,11 @@ else bad "merge-shepherd --expected-head cases failed:$MS_FAILED"; fi
 # Mutants: each changes one construct in a COPY (with its siblings) and the same
 # suite must then fail. A mutant that does not apply, or that leaves the suite
 # green, is a vacuous case.
+# Under preflight's bash 3.2 pass (PREFLIGHT_BASH32_PASS=1, issue #690) every mutation section is
+# skipped: the pass exists to run poll-queue.sh and merge-shepherd.sh under 3.2, the unmutated cases do
+# that, and the mutants prove this gate's own cases, which the plain run already ran. Pinned by
+# test-preflight-wiring.sh (each helper's first line is the guard).
+if [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ]; then echo "SKIPPED  every mutation section below: the bash 3.2 pass runs the unmutated cases only (the plain run runs the mutants)" >&2; fi
 MUT="$WORK/ms-mut"; mkdir -p "$MUT"
 # mutant_parses <file>: does a mutated copy still parse? A copy that does not fails every
 # case whatever the cases check, so it would "fail the suite" while proving nothing about
@@ -659,6 +664,7 @@ while i < len(lines):
 # (it then says "fails the suite" or "passes the suite", neither of which is the parse report)
 # and the case below fails.
 unapplied() { # <label> <helper + args...>: the helper must report the copy as not parsing
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
     local label="$1" out; shift
     out="$( ok() { echo "OK: $1"; }; bad() { echo "BAD: $1"; }; "$@" 2>&1 )"
     if [[ "$out" == "BAD: "*"the mutated copy does not parse)" ]]; then
@@ -666,6 +672,7 @@ unapplied() { # <label> <helper + args...>: the helper must report the copy as n
     else bad "$label: an unparseable replacement was not reported as not applied (got: ${out:-nothing})"; fi
 }
 ms_mutant() { # <label> <old text, must occur once> <new text>
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
     local label="$1" d="$MUT/$1"
     rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
     if ! python3 -I -c '
@@ -1108,6 +1115,7 @@ t8_suite "$MS_SRC/merge-shepherd.sh"
 if [ -z "$T8_FAILED" ]; then ok "merge-shepherd teardown primary-checkout cases: every committed case holds"
 else bad "merge-shepherd teardown primary-checkout cases failed:$T8_FAILED"; fi
 t8_mutant() { # <label> <old> <new> [the case failure that must be among those it causes]
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
     local d="$MUT/t8-$1"; rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
     # T8_MUT_FILE names the copied file to mutate (default merge-shepherd.sh); the suite always runs merge-shepherd.sh
     if ! python3 -I -c '
@@ -1306,6 +1314,7 @@ if [ -z "$MM_FAILED" ]; then ok "merge-shepherd merge method: every committed ca
 else bad "merge-shepherd merge method cases failed:$MM_FAILED"; fi
 
 mm_mutant() { # <label> <old text, must occur once> <new text>
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
     local label="$1" d="$MUT/mm-$1"
     rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
     if ! python3 -I -c '
@@ -1515,6 +1524,7 @@ if [ -z "$MS_FAILED" ]; then ok "blocked-with-green-checks cases all hold"; else
     - }"; fi
 
 bl_mutant() { # <label> <case> <old text> <new text> — the mutated copy must fail the case that targets it
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
     local label="$1" kill="$2" d="$MUT/bl-$1"
     rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
     if ! python3 -I -c '

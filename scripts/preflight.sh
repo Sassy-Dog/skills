@@ -1800,7 +1800,6 @@ scripts/test-board-drift.sh
 scripts/test-checkout-guard.sh
 scripts/test-claim-lifecycle.sh
 scripts/test-dependabot-render.sh
-scripts/test-deps-cadence-policy.sh
 scripts/test-deps-cadence-render.sh
 scripts/test-detect-capabilities.sh
 scripts/test-detect-hook-stack.sh
@@ -1831,6 +1830,7 @@ scripts/test-bash-portability.sh :: drives an old bash itself through scripts/li
 scripts/test-board-snapshot-calls.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-config-fallback-paragraph.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-doc-reconciliation.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-deps-cadence-policy.sh :: runs workflow-template shell (the deps-cadence*.template.yml steps, targeting GitHub's bash 5 runners) and sources a shipped lib into its own shell; no shipped script is run
 scripts/test-drain-terminal-states.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts); the scripts it names are executed by other gates
 scripts/test-execution-site-surface.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-fire-watch-block.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
@@ -3057,7 +3057,7 @@ fi
 
 # --- 68. bash-portability tests -------------------------------------------------
 # Static scan of every shipped script for an enumerated list of bash 4+ constructs (a mutant
-# per construct), plus runtime cases for the two shipped scripts no other gate runs. Scratch
+# per construct), plus runtime cases for two of the six shipped scripts no other gate names (its header lists the rest). Scratch
 # space only: no gh, no network.
 if pg_gate scripts/test-bash-portability.sh; then
     pass "bash-portability tests (scripts/test-bash-portability.sh)"

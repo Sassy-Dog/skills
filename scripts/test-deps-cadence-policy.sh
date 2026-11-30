@@ -385,10 +385,8 @@ if [ -z "${CADENCE_POLICY_SHARD-}" ] && [ "$SHARDS" -gt 1 ]; then
     shard_pids=""
     # An interrupted parent takes its shards, and whatever they started, with it.
     trap 'for p in $shard_pids; do pg_killtree "$p"; done; exit 143' INT TERM
-    # Shards re-run this file with "$BASH", never a bare `bash`: under preflight's 3.2 pass a bare
-    # `bash` is the old one, and this file is bash 4+ (the pass makes only shipped scripts run 3.2, #690).
     for ((s = 0; s < SHARDS; s++)); do
-        CADENCE_POLICY_SHARD=$s CADENCE_POLICY_SHARDS=$SHARDS CADENCE_POLICY_REPORT="$WORK/report/shard.$s" "$BASH" "$0" >"$WORK/shard.$s.out" 2>&1 </dev/null &
+        CADENCE_POLICY_SHARD=$s CADENCE_POLICY_SHARDS=$SHARDS CADENCE_POLICY_REPORT="$WORK/report/shard.$s" bash "$0" >"$WORK/shard.$s.out" 2>&1 </dev/null &
         shard_pids="$shard_pids $!"
     done
     s=0

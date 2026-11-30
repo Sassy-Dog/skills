@@ -61,7 +61,7 @@ shell targets GitHub's runners (bash 5) and is outside this rule.
 **What enforces it**, each gate's header saying what it misses:
 
 - `scripts/test-bash-portability.sh`: a static scan of every shipped script for an enumerated list of bash 4+
-  constructs (runs everywhere, CI included), and runtime cases for the two shipped scripts no other gate runs.
+  constructs (runs everywhere, CI included), and runtime cases for two of the six shipped scripts that no other gate names (the gate's header lists the rest).
 - Preflight's **bash 3.2 pass**: when a bash older than 4 exists on the machine (`/bin/bash` on macOS), it
   re-runs the gates that execute shipped scripts under the current bash 4+ with `PATH` prefixed by a shim whose
   `bash` is the old one, so every shipped script those gates start runs 3.2. Every gate is in exactly one of
