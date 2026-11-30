@@ -65,12 +65,15 @@
 #     `jq` are symlinks to /usr/bin/python3 and /usr/bin/jq when scripts/lib-bash32.sh's own probe
 #     accepts them (a mutant per link dropped); the plain run's are not those links (a mutant puts
 #     the shim on plain entries, caught by that predicate and by the plain SHIMCHECK); with a stock
-#     tool absent (a test-only override of the probed path) or present but failing, the pass still
-#     runs, links nothing for it (neither /usr/bin/<tool> nor the override path, judged for both
-#     python3 and jq, absent and present-but-failing alike, by one predicate that the mutants are
-#     also run through), and prints one `stock <tool> NOT used` line for it alone (mutants: line
-#     dropped, probe not run, always link, linked despite a failing probe); where no stock tool is
-#     usable at all, the PATH tools are accepted (the `nostock` case);
+#     tool absent (a test-only override of the probed path; cases `nopy`, `nojq`) or present but
+#     failing (`badpy`, `badjq`), the pass still runs, uses the PATH tool and prints one
+#     `stock <tool> NOT used` line for it alone (mutants: line dropped, probe not run). That NOTHING
+#     is linked (neither /usr/bin/<tool> nor the override path) is proven only by the
+#     present-but-failing cases and the always-link and linked-despite-a-failing-probe mutants, for
+#     both python3 and jq, through one predicate. NOT proven: a link made to an ABSENT tool. It is a
+#     dangling symlink, `command -v` skips it, and the verdict is `path`, so `nopy`, `nojq` and
+#     `nostock` cannot see it. Where no stock tool is usable at all, the PATH tools are accepted
+#     (the `nostock` case);
 #     and on macOS `/usr/bin/python3` is refused when `xcode-select -p` fails or prints a directory
 #     without an executable usr/bin/python3, driven by stubs in the scratch dir (mutants: the guard
 #     dropped, the printed directory not checked). A stock tool this machine lacks makes its link
@@ -642,7 +645,7 @@ if [ -n "$OLD_BASH" ]; then
         if grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$vo"; then ok "[$v] the pass still runs with a stock tool unavailable"; else bad "[$v] the pass did not run with a stock tool unavailable"; fi
         tl=$(pass_toolcheck "$vo" "$G")
         if [ "$miss" = python3 ]; then exp_p=path; exp_j=$(kind_for "$want_jq"); else exp_p=$(kind_for "$want_py"); exp_j=path; fi
-        if [ "$(tools_verdict "$vo" py "$want_py")" = "$exp_p" ] && [ "$(tools_verdict "$vo" jq "$want_jq")" = "$exp_j" ]; then ok "[$v] the unusable $miss is not linked (the PATH one is used), $keep as usual: $tl"; else bad "[$v] wrong tools with $miss unusable (wanted py=$exp_p jq=$exp_j): $tl"; fi
+        if [ "$(tools_verdict "$vo" py "$want_py")" = "$exp_p" ] && [ "$(tools_verdict "$vo" jq "$want_jq")" = "$exp_j" ]; then ok "[$v] the PATH $miss is used and $keep is as usual (a link to an absent tool is not observed here; only badpy and badjq prove nothing is linked): $tl"; else bad "[$v] wrong tools with $miss unusable (wanted py=$exp_p jq=$exp_j): $tl"; fi
     done
     # mutant: the 'not used' line is not printed
     sed '/B32_NOTUSED:-}" \]; then printf/d' "$PREFLIGHT" >"$WORK/mpf-nonotice.sh"
@@ -669,7 +672,7 @@ if [ -n "$OLD_BASH" ]; then
     for t in python3 jq; do printf '#!/bin/sh\nexit 0\n' >"$WORK/pathreal/$t"; chmod +x "$WORK/pathreal/$t"; ln -s "../pathreal/$t" "$WORK/pathbin/$t"; done
     e2e_variant nostock "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh PATH="$WORK/pathbin:$WORK/bin:$PATH" B32_STOCK_PYTHON3="$WORK/no-such-python3" B32_STOCK_JQ="$WORK/no-such-jq"
     ns="$WORK/v-nostock.out"
-    if [ "$(tools_verdict "$ns" py "")" = path ] && [ "$(tools_verdict "$ns" jq "")" = path ] && [ "$(grep -c '^bash 3.2 pass: stock .* NOT used' "$ns")" = 2 ]; then ok "[nostock] with no usable stock tool the PATH python3 and jq are used, two 'NOT used' lines are printed: $(pass_toolcheck "$ns" "$G")"; else bad "[nostock] wrong tools or lines with no usable stock tool: $(pass_toolcheck "$ns" "$G")"; fi
+    if [ "$(tools_verdict "$ns" py "")" = path ] && [ "$(tools_verdict "$ns" jq "")" = path ] && [ "$(grep -c '^bash 3.2 pass: stock .* NOT used' "$ns")" = 2 ]; then ok "[nostock] with no usable stock tool the PATH python3 and jq are used and two 'NOT used' lines are printed (a link to an absent tool is not observed here):$(pass_toolcheck "$ns" "$G")"; else bad "[nostock] wrong tools or lines with no usable stock tool: $(pass_toolcheck "$ns" "$G")"; fi
     # mutant: the probe does not run the tool, so one that fails is linked anyway
     sed 's|^    "\$p" "\$@" >/dev/null 2>&1 </dev/null$|    true|' scripts/lib-bash32.sh >"$WORK/ml-noprobe.sh"
     if cmp -s "$WORK/ml-noprobe.sh" scripts/lib-bash32.sh; then bad "3.2 mutant 'probe not run' changed nothing"; else
