@@ -55,8 +55,8 @@ constructs and the 3.2 runtime traps (an empty array expanded under `set -u`, a 
 
 **The `python3` and `jq` floor.** The `hooks/*.py` files and the shipped scripts' embedded Python run with
 whatever `python3` is first on `PATH`, and the shipped scripts' `jq` programs with whatever `jq` is. On a Mac
-without Homebrew that is `/usr/bin/python3` (Python 3.9.6, present with Xcode or the Command Line Tools) and
-`/usr/bin/jq` (jq 1.7.1-apple). Shipped code must therefore stay within Python 3.9 (no `match`, no 3.10+
+without Homebrew that is `/usr/bin/python3` (Python 3.9.6, present with Xcode or the Command Line Tools) and,
+where macOS ships `/usr/bin/jq` (recent releases; older ones have none), `/usr/bin/jq` (jq 1.7.1-apple). Shipped code must therefore stay within Python 3.9 (no `match`, no 3.10+
 syntax or library features) and within jq 1.7.1. `git` has no floor here.
 
 **The gates and `scripts/preflight.sh` need bash 4 or newer.** Porting them to 3.2 was considered and not
@@ -72,8 +72,9 @@ shell targets GitHub's runners (bash 5) and is outside this rule.
   bash older than 4 exists on the machine (`/bin/bash` on macOS), it
   re-runs the gates that execute shipped scripts under the current bash 4+ with `PATH` prefixed by a shim whose
   `bash` is the old one, and whose `python3` and `jq` are `/usr/bin/python3` and `/usr/bin/jq` when those exist
-  and run non-interactively (on macOS a probe of `xcode-select -p` comes first, so the Command Line Tools install
-  dialog never opens). Every shipped script those gates start runs 3.2 with the stock tools. A stock tool that
+  and run non-interactively (on macOS `/usr/bin/python3` is run only when `xcode-select -p` prints a directory holding an
+  executable `usr/bin/python3`, which keeps the Command Line Tools install dialog from opening in the usual
+  missing-tools case; an `xcode-select` that lies or a broken python3 inside that directory is not screened out). Every shipped script those gates start runs 3.2 with the stock tools. A stock tool that
   cannot be used is replaced by the one on `PATH`, and the pass prints one `stock <tool> NOT used` line. The
   shim cannot tell a gate's own `python3` and `jq` from a shipped script's, so a gate in the pass runs its own
   under the stock versions too; a gate whose own body needs a newer `python3` or `jq` goes in the exempt list

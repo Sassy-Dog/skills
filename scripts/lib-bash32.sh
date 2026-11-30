@@ -26,10 +26,16 @@
 #                      empty when both were), for the caller to print.
 #   b32_stock_ok PATH ARGS...
 #                      return 0 only when PATH is executable and `PATH ARGS...` runs and
-#                      exits 0 without a terminal. On macOS a path under /usr/bin is first
-#                      gated on `xcode-select -p`, because without Xcode or the Command Line
-#                      Tools /usr/bin/python3 is a stub that opens an install dialog: that
-#                      probe never runs the stub.
+#                      exits 0 without a terminal. On macOS, /usr/bin/python3 is the shared
+#                      xcrun shim (link count ~78), which opens an install dialog when no
+#                      developer directory holds a python3, so it is run only when
+#                      `xcode-select -p` prints a directory whose usr/bin/python3 is
+#                      executable (Xcode's and the Command Line Tools' layouts both have one).
+#                      That does NOT prove the shim then runs cleanly: an xcode-select that
+#                      lies, or a broken python3 in that directory, is caught only by the
+#                      probe run itself, which could still open a dialog in those cases.
+#                      /usr/bin/jq is a real OS binary (link count 1), never a stub, so it has
+#                      no such gate; on a macOS release without it, it is not linked.
 #
 # TEST-ONLY OVERRIDES (read by test-preflight-wiring.sh, never set by a person): the stock
 # paths B32_STOCK_PYTHON3 and B32_STOCK_JQ, and the xcode-select command B32_XCODE_SELECT.
@@ -56,11 +62,13 @@ b32_find() {
 }
 
 b32_stock_ok() { # <path> <probe args...>
-    local p="$1"
+    local p="$1" d
     shift
     [ -x "$p" ] || return 1
     if [ "$(uname -s)" = Darwin ]; then
-        case "$p" in /usr/bin/*) "${B32_XCODE_SELECT:-xcode-select}" -p >/dev/null 2>&1 || return 1 ;; esac
+        case "$p" in
+            /usr/bin/python3) d=$("${B32_XCODE_SELECT:-xcode-select}" -p 2>/dev/null) && [ -x "$d/usr/bin/python3" ] || return 1 ;;
+        esac
     fi
     "$p" "$@" >/dev/null 2>&1 </dev/null
 }
