@@ -53,6 +53,12 @@ is first on `PATH`. `hooks/hooks.json` invokes `bash`, and the scripts start `#!
 so on a Mac without Homebrew bash that is `/bin/bash` 3.2.57. They must therefore avoid bash 4+
 constructs and the 3.2 runtime traps (an empty array expanded under `set -u`, a `case` inside `$(...)`).
 
+**The `python3` and `jq` floor.** The `hooks/*.py` files and the shipped scripts' embedded Python run with
+whatever `python3` is first on `PATH`, and the shipped scripts' `jq` programs with whatever `jq` is. On a Mac
+without Homebrew that is `/usr/bin/python3` (Python 3.9.6, present with Xcode or the Command Line Tools) and
+`/usr/bin/jq` (jq 1.7.1-apple). Shipped code must therefore stay within Python 3.9 (no `match`, no 3.10+
+syntax or library features) and within jq 1.7.1. `git` has no floor here.
+
 **The gates and `scripts/preflight.sh` need bash 4 or newer.** Porting them to 3.2 was considered and not
 chosen. Preflight checks `BASH_VERSINFO` before anything else and, under an older bash, prints one line
 and exits non-zero; on macOS put Homebrew's bash first on `PATH` (`brew install bash`). Workflow-template
@@ -62,9 +68,16 @@ shell targets GitHub's runners (bash 5) and is outside this rule.
 
 - `scripts/test-bash-portability.sh`: a static scan of every shipped script for an enumerated list of bash 4+
   constructs (runs everywhere, CI included), and runtime cases for two of the shipped scripts that no other gate names (the gate's header lists the rest).
-- Preflight's **bash 3.2 pass**: when a bash older than 4 exists on the machine (`/bin/bash` on macOS), it
+- Preflight's **bash 3.2 pass** (the name stays; it emulates a stock Mac's bash, `python3` and `jq`): when a
+  bash older than 4 exists on the machine (`/bin/bash` on macOS), it
   re-runs the gates that execute shipped scripts under the current bash 4+ with `PATH` prefixed by a shim whose
-  `bash` is the old one, so every shipped script those gates start runs 3.2. Every gate is in exactly one of
+  `bash` is the old one, and whose `python3` and `jq` are `/usr/bin/python3` and `/usr/bin/jq` when those exist
+  and run non-interactively (on macOS a probe of `xcode-select -p` comes first, so the Command Line Tools install
+  dialog never opens). Every shipped script those gates start runs 3.2 with the stock tools. A stock tool that
+  cannot be used is replaced by the one on `PATH`, and the pass prints one `stock <tool> NOT used` line. The
+  shim cannot tell a gate's own `python3` and `jq` from a shipped script's, so a gate in the pass runs its own
+  under the stock versions too; a gate whose own body needs a newer `python3` or `jq` goes in the exempt list
+  with that reason (none does today). Every gate is in exactly one of
   the pass's two lists (`scripts/preflight.sh`, "THE BASH 3.2 PASS"). The pass runs **locally only**: CI's ubuntu
   runner has no bash 3.2, prints one `SKIPPED` line, and there is no macOS CI job. A local `bash scripts/preflight.sh`
   under Homebrew bash 5 is therefore the check that exercises 3.2, which a plain gate run does not.

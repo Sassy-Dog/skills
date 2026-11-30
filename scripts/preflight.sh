@@ -58,16 +58,22 @@
 # (scripts/lib-bash32.sh finds it; `/bin/bash` on macOS), the gates that execute at
 # least one shipped script are launched a SECOND time, as `32:` entries (see
 # scripts/lib-parallel-gates.sh): run by the current bash 4+ with PATH led by a fresh
-# mktemp -d whose `bash` is the old one, so the gate, python3 and jq stay as they are and
-# every shipped script the gate starts runs 3.2. Their results are collected at the last
+# mktemp -d whose `bash` is the old one (and whose `python3` and `jq` are macOS's stock
+# copies when they exist, #693), so the gate keeps its own bash 4+ syntax and every shipped
+# script the gate starts runs 3.2. The shim cannot tell a gate's own python3 and jq from a
+# shipped script's, so a BASH32_SET gate runs its own under the stock versions too; a gate
+# whose own body needs a newer python3 or jq is a permitted exempt reason (see the exempt
+# list), and none is exempted for it today. What a stock Mac has is in
+# docs/HARNESS-PORTABILITY.md. A stock tool that cannot be used prints one visible line
+# naming it. Their results are collected at the last
 # gate below. Each is named in the closing summary as "bash 3.2 pass: <gate>" when it
 # fails. With no old bash (CI's ubuntu runner) there is ONE visible SKIPPED line: the
 # pass is a local check, there is no macOS CI job, and gate 69's header says so too.
 #
 # EVERY test gate is in exactly one of two lists (BASH32_SET and BASH32_EXEMPT, below the
 # trap block): the set runs the pass; the exempt list names a one-line reason each: the
-# gate runs no shipped script, its own body needs bash 4+, or it runs workflow-template
-# shell that targets GitHub's bash 5 runners. Gate 62 pins exactly-one membership, that
+# gate runs no shipped script, its own body needs bash 4+ (or a newer python3 or jq than a
+# stock Mac's), or it runs workflow-template shell that targets GitHub's bash 5 runners. Gate 62 pins exactly-one membership, that
 # the pass really runs the gate under the shim, and that a failure in it fails preflight
 # and is named. A new scripts/test-*.sh therefore cannot be added without choosing a list.
 #
@@ -3076,6 +3082,7 @@ fi
 case "$B32_STATE" in
     run)
         echo "--- bash 3.2 pass: ${B32_BASH} ($("$B32_BASH" -c 'echo "$BASH_VERSION"')), gates re-run with it first on PATH ---" >&2
+        if [ -n "${B32_NOTUSED:-}" ]; then printf '%s' "$B32_NOTUSED" >&2; fi
         for g in $BASH32_SET; do
             if pg_gate "32:$g"; then
                 pass "bash 3.2 pass: $g"
