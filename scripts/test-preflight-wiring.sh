@@ -66,8 +66,11 @@
 #     accepts them (a mutant per link dropped); the plain run's are not those links (a mutant puts
 #     the shim on plain entries, caught by that predicate and by the plain SHIMCHECK); with a stock
 #     tool absent (a test-only override of the probed path) or present but failing, the pass still
-#     runs, links nothing for it (neither /usr/bin/<tool> nor the override path), and prints one
-#     `stock <tool> NOT used` line for it alone (mutants: line dropped, probe not run, always link);
+#     runs, links nothing for it (neither /usr/bin/<tool> nor the override path, judged for both
+#     python3 and jq, absent and present-but-failing alike, by one predicate that the mutants are
+#     also run through), and prints one `stock <tool> NOT used` line for it alone (mutants: line
+#     dropped, probe not run, always link, linked despite a failing probe); where no stock tool is
+#     usable at all, the PATH tools are accepted (the `nostock` case);
 #     and on macOS `/usr/bin/python3` is refused when `xcode-select -p` fails or prints a directory
 #     without an executable usr/bin/python3, driven by stubs in the scratch dir (mutants: the guard
 #     dropped, the printed directory not checked). A stock tool this machine lacks makes its link
@@ -75,8 +78,8 @@
 #     guarded probe accepted it first. NOT covered: that the real `xcode-select` and the real shim
 #     behave as the stubs do on a Mac without Xcode, that the Command Line Tools dialog stays closed
 #     there (the guard does not screen an `xcode-select` that lies or a broken python3 inside the
-#     directory it prints), jq on a Mac whose /usr/bin/jq is absent beyond the not-used line, and
-#     any version floor: this checks wiring, and the versions are whatever /usr/bin holds.
+#     directory it prints), that a real Mac without /usr/bin/jq behaves as the `nostock` case (it is
+#     driven by an override of the probed paths), and any version floor: this checks wiring, and the versions are whatever /usr/bin holds.
 #     NOT covered: that each gate's classification is RIGHT (that a set gate really runs a
 #     shipped script, or an exempt one really runs none). That was measured once, by logging
 #     every `bash` each gate started, and nothing re-measures it; a gate that starts running
@@ -564,10 +567,21 @@ if [ -n "$OLD_BASH" ]; then
     echo "  info stock tools usable here: python3='${want_py:-none}' jq='${want_jq:-none}'"
     printf '#!/bin/sh\nexit 1\n' >"$WORK/bad-python3"; chmod +x "$WORK/bad-python3"
     cp "$WORK/bad-python3" "$WORK/bad-jq"
-    case "$(pass_toolcheck "$out" "$G")" in
-        "TOOLCHECK:$nm:py=$want_py:jq=$want_jq") ok "[3.2 pass] the gate's python3 and jq are the stock copies inside the pass: $(pass_toolcheck "$out" "$G")" ;;
-        *) bad "[3.2 pass] wrong python3/jq inside the pass (wanted py='$want_py' jq='$want_jq'): '$(pass_toolcheck "$out" "$G")'" ;;
-    esac
+    # tools_verdict <out> <py|jq> <want>: what the pass block's tool resolves to: stock (exactly the
+    # usable stock copy <want>), linked (a /usr/bin or scratch-dir target that is not <want>: a link
+    # the pass must not have made), path (anything else: the tool found on PATH, or no symlink), none.
+    tools_verdict() {
+        local line v
+        line=$(pass_toolcheck "$1" "$G")
+        [ -n "$line" ] || { echo none; return; }
+        case "$2" in py) v=${line#*:py=}; v=${v%%:jq=*} ;; *) v=${line##*:jq=} ;; esac
+        case "$v" in
+            "$WORK/"*|/usr/bin/*) if [ -n "$3" ] && [ "$v" = "$3" ]; then echo stock; else echo linked; fi ;;
+            *) echo path ;;
+        esac
+    }
+    kind_for() { if [ -n "$1" ]; then echo stock; else echo path; fi; }  # a usable stock copy is linked; none, the PATH one is used
+    if [ "$(tools_verdict "$out" py "$want_py")" = "$(kind_for "$want_py")" ] && [ "$(tools_verdict "$out" jq "$want_jq")" = "$(kind_for "$want_jq")" ]; then ok "[3.2 pass] the gate's python3 and jq are the stock copies inside the pass (or the PATH ones where no usable stock copy exists): $(pass_toolcheck "$out" "$G")"; else bad "[3.2 pass] wrong python3/jq inside the pass (wanted py=$(kind_for "$want_py") jq=$(kind_for "$want_jq")): '$(pass_toolcheck "$out" "$G")'"; fi
     # The plain run's PATH entries must not be the pass's shim links. A stock Mac's own PATH
     # may lead with /usr/bin (not a symlink, so empty here); a symlink to the stock copy would
     # mean the plain run went through a shim.
@@ -620,17 +634,15 @@ if [ -n "$OLD_BASH" ]; then
     e2e_variant nopy "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh B32_STOCK_PYTHON3="$WORK/no-such-python3"
     e2e_variant nojq "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh B32_STOCK_JQ="$WORK/no-such-jq"
     e2e_variant badpy "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh B32_STOCK_PYTHON3="$WORK/bad-python3"
-    for v in nopy nojq badpy; do
-        case "$v" in jq*|nojq) miss=jq; keep=python3 ;; *) miss=python3; keep=jq ;; esac
+    e2e_variant badjq "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh B32_STOCK_JQ="$WORK/bad-jq"
+    for v in nopy nojq badpy badjq; do
+        case "$v" in nojq|badjq) miss=jq; keep=python3 ;; *) miss=python3; keep=jq ;; esac
         vo="$WORK/v-$v.out"
         if [ "$(grep -c "^bash 3.2 pass: stock $miss NOT used" "$vo")" = 1 ] && ! grep -q "^bash 3.2 pass: stock $keep NOT used" "$vo"; then ok "[$v] one visible 'stock $miss NOT used' line, none for $keep"; else bad "[$v] expected exactly one 'stock $miss NOT used' line and none for $keep: $(grep 'NOT used' "$vo" | tr '\n' '|')"; fi
         if grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$vo"; then ok "[$v] the pass still runs with a stock tool unavailable"; else bad "[$v] the pass did not run with a stock tool unavailable"; fi
         tl=$(pass_toolcheck "$vo" "$G")
-        if [ "$miss" = python3 ]; then
-            case "$tl" in "TOOLCHECK:$nm:py=/usr/bin/"*|"TOOLCHECK:$nm:py=$WORK/"*) bad "[$v] the unusable python3 was linked (to the stock path or the override path) anyway: $tl" ;; "TOOLCHECK:$nm:py="*":jq=$want_jq") ok "[$v] the missing python3 is not linked (the PATH one is used), jq still stock" ;; *) bad "[$v] wrong tools with python3 unavailable: $tl" ;; esac
-        else
-            case "$tl" in *":jq=/usr/bin/"*|*":jq=$WORK/"*) bad "[$v] the unusable jq was linked (to the stock path or the override path) anyway: $tl" ;; "TOOLCHECK:$nm:py=$want_py:jq="*) ok "[$v] the missing jq is not linked (the PATH one is used), python3 still stock" ;; *) bad "[$v] wrong tools with jq unavailable: $tl" ;; esac
-        fi
+        if [ "$miss" = python3 ]; then exp_p=path; exp_j=$(kind_for "$want_jq"); else exp_p=$(kind_for "$want_py"); exp_j=path; fi
+        if [ "$(tools_verdict "$vo" py "$want_py")" = "$exp_p" ] && [ "$(tools_verdict "$vo" jq "$want_jq")" = "$exp_j" ]; then ok "[$v] the unusable $miss is not linked (the PATH one is used), $keep as usual: $tl"; else bad "[$v] wrong tools with $miss unusable (wanted py=$exp_p jq=$exp_j): $tl"; fi
     done
     # mutant: the 'not used' line is not printed
     sed '/B32_NOTUSED:-}" \]; then printf/d' "$PREFLIGHT" >"$WORK/mpf-nonotice.sh"
@@ -642,11 +654,22 @@ if [ -n "$OLD_BASH" ]; then
     sed 's|^    if b32_stock_ok "\$p" "\$@"; then$|    if true; then|' scripts/lib-bash32.sh >"$WORK/ml-alwayslink.sh"
     if cmp -s "$WORK/ml-alwayslink.sh" scripts/lib-bash32.sh; then bad "3.2 mutant 'always link' changed nothing"; else
         e2e_variant alwayslink "$PREFLIGHT" "$LIB" "$WORK/ml-alwayslink.sh" B32_STOCK_PYTHON3="$WORK/bad-python3" B32_STOCK_JQ="$WORK/bad-jq"
-        case "$(pass_toolcheck "$WORK/v-alwayslink.out" "$G")" in
-            "TOOLCHECK:$nm:py=$WORK/bad-python3:jq=$WORK/bad-jq") ok "3.2 mutant 'always link' detected: the unusable overrides are linked ($(pass_toolcheck "$WORK/v-alwayslink.out" "$G"))" ;;
-            *) bad "3.2 mutant 'always link' was NOT detected: $(pass_toolcheck "$WORK/v-alwayslink.out" "$G")" ;;
-        esac
+        if [ "$(tools_verdict "$WORK/v-alwayslink.out" py "$want_py")" = linked ] && [ "$(tools_verdict "$WORK/v-alwayslink.out" jq "$want_jq")" = linked ]; then ok "3.2 mutant 'always link' detected by the same predicate: both unusable overrides are linked ($(pass_toolcheck "$WORK/v-alwayslink.out" "$G"))"; else bad "3.2 mutant 'always link' was NOT detected: $(pass_toolcheck "$WORK/v-alwayslink.out" "$G")"; fi
     fi
+    # mutant: a tool whose probe fails is linked anyway AND still reported as not used
+    sed 's|^    else$|    else ln -s "$p" "$d/$n"|' scripts/lib-bash32.sh >"$WORK/ml-linkfail.sh"
+    if cmp -s "$WORK/ml-linkfail.sh" scripts/lib-bash32.sh; then bad "3.2 mutant 'linked despite failing probe' changed nothing"; else
+        e2e_variant linkfail "$PREFLIGHT" "$LIB" "$WORK/ml-linkfail.sh" B32_STOCK_PYTHON3="$WORK/bad-python3" B32_STOCK_JQ="$WORK/bad-jq"
+        lf="$WORK/v-linkfail.out"
+        if grep -q '^bash 3.2 pass: stock jq NOT used' "$lf" && [ "$(tools_verdict "$lf" py "$want_py")" = linked ] && [ "$(tools_verdict "$lf" jq "$want_jq")" = linked ]; then ok "3.2 mutant 'linked despite failing probe' detected: the NOT used line is printed yet both failing tools are linked"; else bad "3.2 mutant 'linked despite failing probe' was NOT detected: $(pass_toolcheck "$lf" "$G")"; fi
+    fi
+    # no usable stock tool at all (the macOS releases without /usr/bin/jq): any PATH tool is accepted,
+    # a relative symlink standing in for it so that the check cannot match /usr/bin or the scratch dir
+    mkdir -p "$WORK/pathbin" "$WORK/pathreal"
+    for t in python3 jq; do printf '#!/bin/sh\nexit 0\n' >"$WORK/pathreal/$t"; chmod +x "$WORK/pathreal/$t"; ln -s "../pathreal/$t" "$WORK/pathbin/$t"; done
+    e2e_variant nostock "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh PATH="$WORK/pathbin:$WORK/bin:$PATH" B32_STOCK_PYTHON3="$WORK/no-such-python3" B32_STOCK_JQ="$WORK/no-such-jq"
+    ns="$WORK/v-nostock.out"
+    if [ "$(tools_verdict "$ns" py "")" = path ] && [ "$(tools_verdict "$ns" jq "")" = path ] && [ "$(grep -c '^bash 3.2 pass: stock .* NOT used' "$ns")" = 2 ]; then ok "[nostock] with no usable stock tool the PATH python3 and jq are used, two 'NOT used' lines are printed: $(pass_toolcheck "$ns" "$G")"; else bad "[nostock] wrong tools or lines with no usable stock tool: $(pass_toolcheck "$ns" "$G")"; fi
     # mutant: the probe does not run the tool, so one that fails is linked anyway
     sed 's|^    "\$p" "\$@" >/dev/null 2>&1 </dev/null$|    true|' scripts/lib-bash32.sh >"$WORK/ml-noprobe.sh"
     if cmp -s "$WORK/ml-noprobe.sh" scripts/lib-bash32.sh; then bad "3.2 mutant 'probe not run' changed nothing"; else
@@ -664,16 +687,12 @@ if [ -n "$OLD_BASH" ]; then
         printf '#!/bin/sh\necho "%s"\n' "$WORK/xs-empty" >"$WORK/xs-print-empty"
         printf '#!/bin/sh\necho "%s"\n' "$WORK/xs-good" >"$WORK/xs-print-good"
         chmod +x "$WORK/xs-fail" "$WORK/xs-print-empty" "$WORK/xs-print-good"
-        if ( B32_XCODE_SELECT="$WORK/xs-fail" b32_stock_ok /usr/bin/python3 -c 'import sys' ); then bad "[stock probe] /usr/bin/python3 was accepted although xcode-select fails"; else ok "[stock probe] /usr/bin/python3 is refused, unrun, when xcode-select fails"; fi
-        if ( B32_XCODE_SELECT="$WORK/xs-print-empty" b32_stock_ok /usr/bin/python3 -c 'import sys' ); then bad "[stock probe] /usr/bin/python3 was accepted although the printed directory has no usr/bin/python3"; else ok "[stock probe] /usr/bin/python3 is refused, unrun, when the printed directory has no usr/bin/python3"; fi
+        if ( B32_XCODE_SELECT="$WORK/xs-fail" b32_stock_ok /usr/bin/python3 -c 'import sys' ); then bad "[stock probe] /usr/bin/python3 was accepted although xcode-select fails"; else ok "[stock probe] /usr/bin/python3 is refused when xcode-select fails"; fi
+        if ( B32_XCODE_SELECT="$WORK/xs-print-empty" b32_stock_ok /usr/bin/python3 -c 'import sys' ); then bad "[stock probe] /usr/bin/python3 was accepted although the printed directory has no usr/bin/python3"; else ok "[stock probe] /usr/bin/python3 is refused when the printed directory has no usr/bin/python3"; fi
         if ( B32_XCODE_SELECT="$WORK/xs-print-good" b32_stock_ok /usr/bin/python3 -c 'import sys' ); then ok "[stock probe] /usr/bin/python3 is accepted when the printed directory holds an executable usr/bin/python3"; else bad "[stock probe] /usr/bin/python3 was refused although the printed directory holds usr/bin/python3"; fi
         e2e_variant xsempty "$PREFLIGHT" "$LIB" scripts/lib-bash32.sh B32_XCODE_SELECT="$WORK/xs-print-empty"
         xo="$WORK/v-xsempty.out"
-        case "$(pass_toolcheck "$xo" "$G")" in
-            "TOOLCHECK:$nm:py=/usr/bin/"*|"TOOLCHECK:$nm:py=$WORK/"*) bad "[xs-empty] python3 was linked although the printed directory has no usr/bin/python3: $(pass_toolcheck "$xo" "$G")" ;;
-            "TOOLCHECK:$nm:py="*":jq=$want_jq") if [ "$(grep -c '^bash 3.2 pass: stock python3 NOT used' "$xo")" = 1 ] && grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$xo"; then ok "[xs-empty] python3 is not linked, one 'NOT used' line is printed, jq is still stock, the pass runs"; else bad "[xs-empty] missing the 'stock python3 NOT used' line or the pass did not run"; fi ;;
-            *) bad "[xs-empty] wrong tools: $(pass_toolcheck "$xo" "$G")" ;;
-        esac
+        if [ "$(tools_verdict "$xo" py "$want_py")" = path ] && [ "$(tools_verdict "$xo" jq "$want_jq")" = "$(kind_for "$want_jq")" ] && [ "$(grep -c '^bash 3.2 pass: stock python3 NOT used' "$xo")" = 1 ] && grep -q '^PASS  bash 3.2 pass: scripts/test-claim-lifecycle.sh' "$xo"; then ok "[xs-empty] python3 is not linked, one 'NOT used' line is printed, jq is as usual, the pass runs"; else bad "[xs-empty] wrong tools, missing 'stock python3 NOT used' line, or the pass did not run: $(pass_toolcheck "$xo" "$G")"; fi
         xs_mutant() { # <label> <sed expr>: the mutant accepts a directory with no usr/bin/python3
             local m="$WORK/ml-xs.$RANDOM.sh"
             sed "$2" scripts/lib-bash32.sh >"$m"
