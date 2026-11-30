@@ -389,7 +389,7 @@
 # must-not-exist check, a deletion mutant for a must-exist one). Since #687 the must-not-exist
 # checks match case-INSENSITIVELY (`forbidden_present`, `grep -qiF`; `cap_present` and so every
 # must-exist pin and `swap_pin` stay exact, because a clause whose case changed has changed), and
-# each carries a second, upper-cased presence mutant that must be caught. The REVIEW_RULE comment
+# each carries a second, case-swapped presence mutant that must be caught. The REVIEW_RULE comment
 # window is the whole contiguous block of `#` lines above the assignment (`rr_block`), not a fixed
 # three lines, and a committed four-line-comment mutant with the reason on its top line must be
 # caught; an empty window still fails loudly. What it does NOT do:
@@ -2059,9 +2059,10 @@ absent_pin() {
     if [ -z "$hay" ]; then bad "$desc — its window is empty, so the check measured nothing"; return; fi
     if forbidden_present "$hay" "$txt"; then bad "$desc"; else ok "$desc"; fi
     if forbidden_present "$hay $mut" "$txt"; then ok "absence mutant for '$desc' is caught"; else bad "absence mutant for '$desc' did not apply"; fi
-    # The generic second mutant: the same text appended upper-cased (tr, since bash 3.2 has no ${x^^}).
-    upper="$(tr '[:lower:]' '[:upper:]' <<<"$mut")"
-    if forbidden_present "$hay $upper" "$txt"; then ok "upper-case mutant for '$desc' is caught"; else bad "upper-case mutant for '$desc' slipped past the case-insensitive check"; fi
+    # The generic second mutant: the same text appended with its case SWAPPED (tr, since bash 3.2 has no ${x^^}), so
+    # it differs in case from the anchor even when the anchor is all-caps (`RATE_LIMITED`).
+    upper="$(tr '[:lower:][:upper:]' '[:upper:][:lower:]' <<<"$mut")"
+    if forbidden_present "$hay $upper" "$txt"; then ok "case-swap mutant for '$desc' is caught"; else bad "case-swap mutant for '$desc' slipped past the case-insensitive check"; fi
 }
 sh_para="$(raw_region "$SHEPHERD" '# BLOCKED WITH GREEN CHECKS (#678)' '# STACKED PRs:')"
 sh_para_flat="$(flat "$(strip_hash "$sh_para")")"
@@ -2085,9 +2086,12 @@ absent_pin "$rr_comment" 'registered yet' 'that cause has no check that has not 
 # A copy of the script whose REVIEW_RULE comment grows to four lines, the reason on the TOP line: a fixed
 # three-line window never saw it. The whole-block window must, under the same absence predicate.
 rr_anchor="# The review-required line's own suffix (#681); why it differs from BLOCKED_RULE is"
-rr_mutant_text="${shepherd_text/"$rr_anchor"/"# A refusal can come from a check that has not registered yet.
+# The replacement is held in a variable and left unquoted in the replacement slot: bash 3.2 keeps inner double quotes
+# literally inside a quoted ${var/pat/"repl"}, which put a `"` on the mutant's top line and hid it from rr_block.
+rr_repl="# A refusal can come from a check that has not registered yet.
 # (filler)
-$rr_anchor"}"
+$rr_anchor"
+rr_mutant_text="${shepherd_text/"$rr_anchor"/$rr_repl}"
 rr_mutant="$(flat "$(strip_hash "$(rr_block "$rr_mutant_text")")")"
 if [ "$rr_mutant_text" = "$shepherd_text" ]; then bad "the four-line REVIEW_RULE mutant did not apply"
 elif forbidden_present "$rr_mutant" 'registered yet'; then ok "a four-line REVIEW_RULE comment with the reason on its top line is caught"
