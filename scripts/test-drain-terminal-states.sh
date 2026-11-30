@@ -386,10 +386,17 @@
 # straight-to-a-human clause), since it is now the rule's only copy; dispatch-ready §6's
 # holds entry points at it. Every check carries a
 # committed in-memory mutant run through the SAME predicate (a presence mutant for a
-# must-not-exist check, a deletion mutant for a must-exist one). What it does NOT do:
+# must-not-exist check, a deletion mutant for a must-exist one). Since #687 the must-not-exist
+# checks match case-INSENSITIVELY (`forbidden_present`, `grep -qiF`; `cap_present` and so every
+# must-exist pin and `swap_pin` stay exact, because a clause whose case changed has changed), and
+# each carries a second, upper-cased presence mutant that must be caught. The REVIEW_RULE comment
+# window is the whole contiguous block of `#` lines above the assignment (`rr_block`), not a fixed
+# three lines, and a committed four-line-comment mutant with the reason on its top line must be
+# caught; an empty window still fails loudly. What it does NOT do:
 # it reads comments and prose by anchor, and each must-not-exist anchor is a few words
 # (the caller skill names, `registered yet`, `re-run once`, `human`, `required check`,
-# `review thread`), so a restatement phrased with none of them, or placed in a file the
+# `review thread`; `human` also fails loudly on legitimate wording such as "human-readable",
+# which fails the gate rather than passing silently, the safe direction), so a restatement phrased with none of them, or placed in a file the
 # section does not read for restatement (dispatch-ready §2/§6, poll-queue.sh; §6 is
 # checked only for its pointer), is not caught; those are pointers by inspection. The printed
 # lines and exits are pinned by test-poll-queue-eject.sh part 10, not here.
@@ -427,7 +434,7 @@ bad() { asserts=$((asserts + 1)); echo "  FAIL  $1" >&2; fails=$((fails + 1)); }
 # twice: a whole section deleted, and 14 assertions deleted from the largest).
 SECTIONS=(windows:46 canon7:27 conjunct:7 enumeration:13 conflicting:17
           discriminator:17 nonempty:3 carveouts:2 complete:5 record:3
-          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13 exit26:43)
+          stoppath:8 premise:7 degraded:21 deferred:26 safeserial:13 exit26:55)
 # The registry block's own minimum is deliberately NOT a member of SECTIONS.
 # Measured: while it was one, deleting the block AND its entry shrank the floor
 # by exactly what the deletion removed, so two edits retired layer 3 and every
@@ -2044,11 +2051,17 @@ SHEPSKILL="skills/pr-shepherd/SKILL.md"
 strip_hash() { sed -E 's/^[[:space:]]*#[[:space:]]?//' <<<"$1"; }
 # absent_pin <window> <forbidden fixed text> <mutant text> <desc>: the window must not carry the
 # text; a COPY with the mutant text appended must, under the same predicate, or the check is vacuous.
+# The forbidden-text test is case-INSENSITIVE (#687) and is its own predicate: `cap_present` stays exact because it
+# also backs the must-exist `cap_clause` pins and the `swap_pin` mutants, where a clause whose case changed has changed.
+forbidden_present() { grep -qiF -- "$2" <<<"$1"; }
 absent_pin() {
-    local hay="$1" txt="$2" mut="$3" desc="$4"
+    local hay="$1" txt="$2" mut="$3" desc="$4" upper
     if [ -z "$hay" ]; then bad "$desc — its window is empty, so the check measured nothing"; return; fi
-    if cap_present "$hay" "$txt"; then bad "$desc"; else ok "$desc"; fi
-    if cap_present "$hay $mut" "$txt"; then ok "absence mutant for '$desc' is caught"; else bad "absence mutant for '$desc' did not apply"; fi
+    if forbidden_present "$hay" "$txt"; then bad "$desc"; else ok "$desc"; fi
+    if forbidden_present "$hay $mut" "$txt"; then ok "absence mutant for '$desc' is caught"; else bad "absence mutant for '$desc' did not apply"; fi
+    # The generic second mutant: the same text appended upper-cased (tr, since bash 3.2 has no ${x^^}).
+    upper="$(tr '[:lower:]' '[:upper:]' <<<"$mut")"
+    if forbidden_present "$hay $upper" "$txt"; then ok "upper-case mutant for '$desc' is caught"; else bad "upper-case mutant for '$desc' slipped past the case-insensitive check"; fi
 }
 sh_para="$(raw_region "$SHEPHERD" '# BLOCKED WITH GREEN CHECKS (#678)' '# STACKED PRs:')"
 sh_para_flat="$(flat "$(strip_hash "$sh_para")")"
@@ -2062,10 +2075,23 @@ absent_pin "$sh_para_flat" 're-run once' 'then re-run once and hold' \
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph does not state the re-run-once rule"
 absent_pin "$sh_para_flat" 'human' 'then hold the PR for a human' \
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph does not say who acts on a hold"
-# The REVIEW_RULE comment is a pointer too (#684): its window is the comment lines above the assignment.
-rr_comment="$(flat "$(strip_hash "$(grep -B3 '^REVIEW_RULE=' "$SHEPHERD" | grep '^#')")")"
+# The REVIEW_RULE comment is a pointer too (#684): its window is the WHOLE contiguous block of `#` lines directly
+# above the assignment (#687), not a fixed three lines. rr_block <script text> prints that block, or nothing.
+rr_block() { awk '/^#/ { blk = blk $0 "\n"; next } /^REVIEW_RULE=/ { printf "%s", blk; exit } { blk = "" }' <<<"$1"; }
+shepherd_text="$(cat "$SHEPHERD")"
+rr_comment="$(flat "$(strip_hash "$(rr_block "$shepherd_text")")")"
 absent_pin "$rr_comment" 'registered yet' 'that cause has no check that has not registered yet' \
     "merge-shepherd's REVIEW_RULE comment keeps no copy of the home's reason"
+# A copy of the script whose REVIEW_RULE comment grows to four lines, the reason on the TOP line: a fixed
+# three-line window never saw it. The whole-block window must, under the same absence predicate.
+rr_anchor="# The review-required line's own suffix (#681); why it differs from BLOCKED_RULE is"
+rr_mutant_text="${shepherd_text/"$rr_anchor"/"# A refusal can come from a check that has not registered yet.
+# (filler)
+$rr_anchor"}"
+rr_mutant="$(flat "$(strip_hash "$(rr_block "$rr_mutant_text")")")"
+if [ "$rr_mutant_text" = "$shepherd_text" ]; then bad "the four-line REVIEW_RULE mutant did not apply"
+elif forbidden_present "$rr_mutant" 'registered yet'; then ok "a four-line REVIEW_RULE comment with the reason on its top line is caught"
+else bad "a four-line REVIEW_RULE comment with the reason on its top line slipped past the comment window"; fi
 cap_clause shpara "$sh_para_flat" "pr-shepherd's SKILL.md \`BLOCKED\` paragraph" \
     "merge-shepherd's BLOCKED WITH GREEN CHECKS paragraph points at pr-shepherd's BLOCKED paragraph for the policy"
 # The two rate-limit signals live in graphql_refused's comment and its case line, and nowhere else.
