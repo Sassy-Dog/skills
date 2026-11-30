@@ -3057,7 +3057,7 @@ fi
 
 # --- 68. bash-portability tests -------------------------------------------------
 # Static scan of every shipped script for an enumerated list of bash 4+ constructs (a mutant
-# per construct), plus runtime cases for two of the six shipped scripts no other gate names (its header lists the rest). Scratch
+# per construct), plus runtime cases for two of the shipped scripts no other gate names (its header lists the rest). Scratch
 # space only: no gh, no network.
 if pg_gate scripts/test-bash-portability.sh; then
     pass "bash-portability tests (scripts/test-bash-portability.sh)"

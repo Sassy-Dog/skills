@@ -14,7 +14,7 @@
 #      flagged by the SAME scan function part 1 runs, and the safe spelling of each
 #      must stay quiet. The scan is run over a missing file as well: an unreadable
 #      input is an error, never "no hits".
-#   3. RUNTIME, for two of the six shipped scripts no other gate names (the other four are in the
+#   3. RUNTIME, for two of the shipped scripts no other gate names (the rest are in the
 #      "SHIPPED SCRIPTS NO GATE EXECUTES" list below)
 #      (pull-mobile-release-lag.sh, pull-version-drift.sh): each is run against a
 #      stubbed `gh` / a fixture tree under the CURRENT bash and, when this machine
@@ -45,10 +45,13 @@
 #   - SHIPPED SCRIPTS NO GATE EXECUTES, so only part 1 covers them and a runtime trap in
 #     one is invisible: skills/repo-health/scripts/pull-ci-health.sh,
 #     skills/repo-health/scripts/pull-dependency-exposure.sh,
-#     skills/whats-on-fire/scripts/check-dispatch-recovery.sh and
+#     skills/whats-on-fire/scripts/check-dispatch-recovery.sh,
 #     skills/whats-on-fire/scripts/pull-org-github.sh (measured by grepping every gate for each
-#     script's name on 2026-11-29; each needs a live `gh` and no case here stubs it). Closing the
-#     gap means a stubbed-`gh` case per script, as part 3 does for the two it covers.
+#     script's name on 2026-11-29; each needs a live `gh` and no case here stubs it) and
+#     skills/setup-hooks/references/templates/sassydog-post-edit.template.sh (a dispatcher
+#     generated into a consumer repo, which runs that repo's formatters and linters keyed on its
+#     stack; no fixture here stands one up, so only part 1 reads it). Closing the gap means a
+#     stubbed-`gh` or fixture case per script, as part 3 does for the two it covers.
 #
 # NO `\b`: git's and BSD's ERE do not support it, and a first sweep of this repo
 # silently missed every `mapfile` because of that. Words are bounded with explicit
@@ -239,7 +242,7 @@ quiet '   # wait -n, [[ -v X ]], $BASHPID'
 # An unreadable input is an error, never a clean scan.
 check_t "scan of a missing file is an error (rc 2), not clean" scan_rc_is_2 "$SCRATCH/does-not-exist.sh"
 
-# --- part 3: two of the six shipped scripts no other gate names ---------------------
+# --- part 3: two of the shipped scripts no other gate names -------------------------
 OLD=""
 OLD="$(b32_find)" || OLD=""
 if [ -n "$OLD" ]; then
