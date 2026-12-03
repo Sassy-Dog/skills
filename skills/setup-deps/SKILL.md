@@ -893,9 +893,9 @@ completed, one failed and the head has stayed put for 5 minutes (the red grace),
 red and the PR is commented on then. The deadline is fixed from the start of the step (45
 minutes), not restarted by a head move, so it stays inside the cadence App token's hour and the
 job's `timeout-minutes`. The result at the deadline is final: `red` if the current head has
-a failed check (even while a repair's check is still running), `timeout` if its checks are only
-pending (counted as not green) or unreadable. A repair pushed after that is not gated and needs
-`gh pr merge --auto <N>`. When the
+a failed check (even while a repair's check is still running), `timeout` if its checks are
+pending (counted as not green), unreadable, or all passing but not yet settled. A repair pushed
+after that is not gated and needs `gh pr merge --auto <N>`. When the
 result is not green the PR gets one comment per head SHA naming the checks and saying how to
 re-arm (`gh pr merge --auto <N>`). The dependabot job ignores its own check (it would wait on
 itself), mints the App token only after the gate, so the wait never spends the token's hour, and

@@ -283,9 +283,15 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # Codegen-Review: not-required trailer holds, an unreadable or empty commit list
 # fails, no codegen commit arms), the subject and trailer spelled identically in
 # both templates, and the dependabot job's job-level concurrency group. Default
-# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at 4s); cases
-# expecting red or a timeout set their own, so no green case races whole-second
-# SECONDS ticks.
+# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at 4s); any
+# case whose correct path can outlast the mutant timeout (red and timeout cases,
+# and green case P, which needs about 5s) sets its own GATE_TIMEOUT_SECS, so no
+# green case races whole-second SECONDS ticks. Structural guard (#696 f9): before
+# scoring a check's mutants, gmutate runs that check once on the UNMODIFIED
+# template at the mutant timeout and, if it fails, reports `bad` and scores none
+# of them, because a baseline that cannot pass makes every mutant read as caught
+# (the self-check below proves the guard fires, and that a null mutant, a
+# comment-word edit, is reported as passing the check).
 #
 # Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
 # sibling repair workflow is still running) reports red once the red grace
@@ -293,11 +299,13 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # before the deadline; a failed check beside a still-running one keeps the wait
 # going whatever the grace. The settle time counts from when the CURRENT head
 # was first seen, so a repaired head with no checks registered yet cannot read
-# green on zero checks; the red grace counts from red_since (every check on the
-# current head completed with a failure; cleared by a pending check or a head
-# move, a reset no case pins). The deadline stays fixed from the start of the
-# step, and its result is final (red with a failed check, timeout otherwise). Cases O, P and Q; mutants: settle from gate start, no red grace,
-# the grace ignoring a running check.
+# green on zero checks; the red grace counts from red_since (set once every
+# check on the current head has completed and at least one failed; cleared by a
+# pending check, an all-passing read or a head move, a reset no case pins). The
+# deadline stays fixed from the start of the step, and its result is final (red
+# with a failed check; timeout when checks are pending, unreadable, or all
+# passing but not yet settled). Cases O, P and Q; mutants: settle from gate
+# start, no red grace, the grace ignoring a running check.
 #
 # Static pins: the gate precedes the App-token mint (dependabot) or follows the
 # PR step (cadence); every step that runs `gh pr merge` is gated on
@@ -550,7 +558,7 @@ gate_exec_check() {
         d="$(scen p)"; : > "$d/runs.tsv"
         local i; for i in 1 2 3 4 5 6; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
         printf 'bbb2222\n' > "$d/head"
-        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=2 GATE_INTERVAL_SECS=0.5 || rc=1
+        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=2 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=10 || rc=1
         [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 9 ] || { echo "a repaired head with no checks yet: green after $(cat "$d/polls") polls, before the new head's own settle time"; rc=1; }
     }
     run_all
@@ -705,6 +713,22 @@ done
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
 
+# run_check <fn> <file> <dep|cad> — one check at the mutant timeout (4s).
+run_check() {
+    if [ "$1" = gate_static_check ]; then "$1" "$2" "$3" >/dev/null; else GATE_TEST_TIMEOUT=4 "$1" "$2" >/dev/null 2>&1; fi
+}
+# baseline_ok <dep|cad> <fn> — the check on the UNMODIFIED template at the mutant
+# timeout, once per template and check. A failing baseline is reported with `bad`
+# (once) and returns 1, so the caller scores none of that check's mutants: they
+# would all read as caught for a reason unrelated to them (#696 f9).
+baseline_ok() {
+    local f="$WORK/baseline-$1-$2" src="$TEMPLATE"
+    [ "$1" = cad ] && src="$CADENCE"
+    if [ ! -e "$f" ]; then
+        if run_check "$2" "$src" "$1"; then echo 0 > "$f"; else echo 1 > "$f"; bad "baseline ($1: $2) FAILS on the unmodified template at the mutant timeout; its mutants are not scored"; fi
+    fi
+    [ "$(cat "$f")" = 0 ]
+}
 # gmutate <name> <dep|cad> <from> <to> <check-fn> [check-arg] — LITERAL, first
 # occurrence only; the mutant must change the file and the check must fail.
 gmutate() {
@@ -716,7 +740,8 @@ gmutate() {
     if cmp -s "$m" "$src"; then
         bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
     fi
-    if [ "$5" = gate_static_check ]; then "$5" "$m" "$which" >/dev/null; else GATE_TEST_TIMEOUT=4 "$5" "$m" >/dev/null; fi
+    baseline_ok "$which" "$5" || return 0
+    run_check "$5" "$m" "$which"
     rc=$?
     if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
     else ok "mutation ($which: $name) fails the check"; fi
@@ -767,6 +792,27 @@ elif gate_static_check "$m" dep >/dev/null; then
     bad "mutation (dep: App token minted before the gate) PASSED the check"
 else
     ok "mutation (dep: App token minted before the gate) fails the check"
+fi
+
+# Self-check of the baseline guard (#696 f9). (1) A check that fails on the
+# unmodified template makes baseline_ok report `bad` and return 1, so its
+# mutants are never scored; `bad` is stubbed in a subshell so this proof does not
+# fail the suite. (2) A null mutant (a comment-word edit in the gate) passes
+# gate_exec_check at the 4s mutant timeout on both templates: were the baseline
+# not honest at that timeout, this would read as "caught".
+if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
+    always_fails() { return 1; }
+    out="$( bad() { echo BADCALLED; }; baseline_ok dep always_fails; echo "rc=$?" )"
+    if [[ "$out" == *BADCALLED* && "$out" == *rc=1 ]]; then ok "baseline guard: a failing baseline is reported and its mutants are skipped"
+    else bad "baseline guard did not fire on a failing baseline: $out"; fi
+    for w in dep cad; do
+        src="$TEMPLATE"; [ "$w" = cad ] && src="$CADENCE"
+        m="$WORK/nullmutant.yml"
+        FROM='path-filtered workflow' TO='path-filtered pipeline' perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
+        if cmp -s "$m" "$src"; then bad "null mutant ($w) changed nothing (comment reworded?)"
+        elif run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant timeout"
+        else bad "null mutant ($w) FAILED gate_exec_check at the mutant timeout: the baseline is not honest, so every mutant would read as caught"; fi
+    done
 fi
 
 exit "$fail"

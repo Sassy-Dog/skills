@@ -151,8 +151,9 @@ jobs:
           # and the two-stable-polls rule, but NOT the deadline, which runs from the start
           # of this step (it must stay under the App token's hour and the job's timeout).
           # The result at the deadline is final: `red` if the current head has a failed
-          # check, `timeout` if its checks are only pending or unreadable. A repair
-          # pushed after that is not gated and needs `gh pr merge --auto <N>`.
+          # check, `timeout` if its checks are pending, unreadable, or all passing but
+          # not yet settled. A repair pushed after that is not gated and needs
+          # `gh pr merge --auto <N>`.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -198,8 +199,8 @@ jobs:
               # The settle time runs from when THIS head was first seen, not from the
               # start of the step: a repaired head whose checks have not registered yet
               # must not read green on zero checks. The red grace runs from red_since,
-              # set once every check on the current head has completed with a failure and
-              # cleared by a pending check or a head move.
+              # set once every check on the current head has completed and at least one
+              # failed, and cleared by a pending check, an all-passing read or a head move.
               if [ "$head_sha" != "$seen_head" ]; then
                 seen_head="$head_sha"; seen_at="$SECONDS"; red_since=""; prev=""
               fi
@@ -261,7 +262,7 @@ jobs:
             else
               echo "**${GATE_WHO}: not enqueued, the checks on \`${head_sha:0:7}\` had not all finished after $((timeout_secs / 60)) minutes.** A check that has not concluded is treated as not green."
               echo
-              if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API"; fi
+              if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
             echo "Fix or re-run the check, then enqueue with \`gh pr merge --auto ${PR_NUMBER}\`."
