@@ -52,8 +52,13 @@
 # commit status on the PR head to conclude, and the PR is enqueued only when
 # each is success, skipped or neutral. A failing check, or one still pending at
 # the timeout, enqueues nothing and the PR gets a comment naming it and saying
-# how to re-arm (`gh pr merge --auto <N>`). A rendered copy keeps the old
-# enqueue-immediately behaviour until it is re-synced with setup-deps.
+# how to re-arm (`gh pr merge --auto <N>`). A red head is not final: the gate
+# keeps polling to the deadline so a sibling workflow's repair push (codegen) is
+# gated and armed, and the enqueue step fails closed on the codegen review hold
+# (the `Codegen-Review: not-required` trailer deps-cadence-codegen version 6
+# writes into its commit). The caller (deps-cadence.yml version 4) must grant
+# checks and statuses: read. A rendered copy keeps the old enqueue-immediately
+# behaviour until it is re-synced with setup-deps.
 # Version 11 (impl version, #669): open-pr's validate step checks what a patch
 # changes INSIDE each allowed file (see "The refresh's patch is UNTRUSTED"),
 # and a bun lane's allowed manifests are its workspace members, not any
@@ -1066,6 +1071,7 @@ jobs:
     # built-in token still grants no write.
     permissions:
       contents: read
+      pull-requests: read # the gate reads the PR's head (a private repo 404s without it)
       checks: read
       statuses: read
     env:
@@ -1690,7 +1696,12 @@ jobs:
               fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               if [ -n "$fails" ]; then
-                result=red; break
+                # Red is not final while the head can still move: a sibling workflow
+                # (lockfile sync, codegen) repairs a red head by pushing a commit with
+                # the App token, and that push starts no new gate. Keep polling. A new
+                # head restarts the wait, and red stands only when this head is still
+                # the head at the deadline.
+                prev=""
               elif [ -n "$pending" ]; then
                 prev=""
               else
@@ -1708,7 +1719,8 @@ jobs:
               prev=""
             fi
             if [ "$SECONDS" -ge "$timeout_secs" ]; then
-              result=timeout; break
+              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              break
             fi
             sleep "$interval"
           done
@@ -1738,16 +1750,28 @@ jobs:
       # method. A method flag or --delete-branch keeps it out of the queue.
       # Skipped, with a notice, when the PR is no longer open, and refused (a
       # failed step) when the head moved after the gate read it, so a commit
-      # nobody gated is never enqueued. A PR carrying the codegen workflow's
-      # human-review comment is never enqueued here: that workflow disarms a
-      # substantive regeneration for a person, and arming it after the fact
-      # would undo that. Everything is read before `gh pr merge` runs.
+      # nobody gated is never enqueued.
+      #
+      # The codegen human-review hold FAILS CLOSED here (#696). Under impl
+      # version 11 this workflow armed auto-merge at PR open and codegen
+      # disarmed it before pushing a substantive regeneration; that disarmed
+      # state was the hold. Now this step arms only after codegen has run, so
+      # the disarm holds nothing. Instead deps-cadence-codegen (version 6)
+      # writes its verdict INTO its commit: only a non-substantive regeneration
+      # carries the `Codegen-Review: not-required` trailer. This step reads the
+      # PR's commits and arms only if every commit with the codegen subject
+      # carries that trailer. A commit list it cannot read fails the step
+      # (never arms), and the review comment codegen posts is a second reason to
+      # hold. CODEGEN_SUBJECT below is spelled identically in the codegen
+      # template; scripts/test-auto-merge-policy.sh pins that. Everything is
+      # read before `gh pr merge` runs.
       - name: Enqueue the PR now that every check is green
         if: ${{ steps.gate.outputs.result == 'green' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}
           GATE_SHA: ${{ steps.gate.outputs.sha }}
+          CODEGEN_SUBJECT: "chore(codegen): regenerate for monthly lockfile refresh"
         run: |
           set -euo pipefail
           read -r pr_state pr_head < <(gh pr view "$PR_URL" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"')
@@ -1758,6 +1782,17 @@ jobs:
           if [ "$pr_head" != "$GATE_SHA" ]; then
             echo "::error::The head moved from $GATE_SHA to $pr_head after its checks were read; not enqueuing a commit nobody gated. Once its checks pass, enqueue with: gh pr merge --auto $PR_URL"
             exit 1
+          fi
+          if ! commits="$(gh pr view "$PR_URL" --json commits \
+            --jq '.commits[] | [.messageHeadline, ((.messageBody | split("\n") | index("Codegen-Review: not-required")) != null)] | @tsv')" \
+            || [ -z "$commits" ]; then
+            echo "::error::Could not read the commits of $PR_URL, so a codegen review hold cannot be ruled out; not enqueuing."
+            exit 1
+          fi
+          held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$1 == s && $2 != "true"' <<<"$commits")"
+          if [ -n "$held" ]; then
+            echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and re-arms."
+            exit 0
           fi
           comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
           if grep -qF -- 'Regenerated code needs a human review before this PR is enqueued' <<<"$comments"; then

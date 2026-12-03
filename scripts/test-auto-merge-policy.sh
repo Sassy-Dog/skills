@@ -277,7 +277,15 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # that fails once and recovers, the job's own check ignored, a check name with
 # spaces, slashes and parentheses. The enqueue step: green, the PR closed, the
 # head moved, a codegen human-review comment. The comment step: once, and not
-# twice for the same head.
+# twice for the same head. Round 1 (#696) adds: a red head repaired by a push is
+# gated and arms, a red head that never moves is red only at the deadline, the
+# enqueue step's fail-closed codegen hold (a codegen commit without the
+# Codegen-Review: not-required trailer holds, an unreadable or empty commit list
+# fails, no codegen commit arms), the subject and trailer spelled identically in
+# both templates, and the dependabot job's job-level concurrency group. Default
+# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at 4s); cases
+# expecting red or a timeout set their own, so no green case races whole-second
+# SECONDS ticks.
 #
 # Static pins: the gate precedes the App-token mint (dependabot) or follows the
 # PR step (cadence); every step that runs `gh pr merge` is gated on
@@ -300,7 +308,8 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # Mutants (each applied to both templates' gate): skipped not passing, neutral
 # not passing, a failing status passing, a pending status failing, an
 # unfinished run passing, the two-identical-polls rule gone, the settle time
-# gone, a timeout read as green, a red result that does not stop the wait, an
+# gone, a timeout read as green, a deadline with failures read as a timeout, a red
+# head that ends the wait at once (f3: a repair push must be gated), an
 # unreadable head tolerated, the job's own check not ignored, the re-arm line
 # gone from the comment, the head left out of the stability signature. And in
 # the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
@@ -352,24 +361,37 @@ case "$*" in
         cat "$d/stats.tsv" 2>/dev/null; exit 0 ;;
     "pr view "*"--json state,headRefOid"*) echo "$(cat "$d/state") $(cat "$d/prhead")" ;;
     "pr view "*"--json comments"*) cat "$d/comments" 2>/dev/null; exit 0 ;;
+    "pr view "*"--json commits"*)
+        # The one answer that is real GitHub-shaped JSON: the step's own --jq
+        # filter is executed against it (needs jq), so the trailer parse is tested.
+        [ -e "$d/commits.fail" ] && exit 1
+        f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done
+        jq -r "$f" "$d/commits.json"; exit $? ;;
 esac
 exit 0
 SH
 chmod +x "$FBIN/gh"
 
+# mk_commits <dir> [codegen-subject codegen-body] — the PR's commits as the JSON
+# `gh pr view --json commits` returns; with a subject, a codegen commit follows.
+mk_commits() {
+    jq -n --arg s "${2-}" --arg b "${3-}" '{commits: ([{messageHeadline: "chore(deps): monthly lockfile refresh 2026-12", messageBody: ""}]
+        + (if $s == "" then [] else [{messageHeadline: $s, messageBody: $b}] end))}' > "$1/commits.json"
+}
 # scen <name> [head] — a fresh scenario directory; prints its path.
 scen() {
     local d="$WORK/sc-$1"
     rm -rf "$d"; mkdir -p "$d/tmp"
     printf '%s\n' "${2:-abc1234def5678}" > "$d/head"
     : > "$d/runs.tsv"; : > "$d/stats.tsv"; : > "$d/comments"; : > "$d/gh.log"; : > "$d/out"
+    mk_commits "$d"
     echo "$d"
 }
 # run_step <script> <dir> [VAR=val…] — a step body the way GitHub runs it.
 run_step() {
     local s="$1" d="$2"; shift 2
     env FAKE_DIR="$d" RUNNER_TEMP="$d/tmp" GITHUB_OUTPUT="$d/out" REPO=o/r PR_NUMBER=7 GATE_WHO=test-who \
-        GATE_SETTLE_SECS=0 GATE_INTERVAL_SECS=0.02 GATE_TIMEOUT_SECS=1 GH_TOKEN=x PATH="$FBIN:$PATH" \
+        GATE_SETTLE_SECS=0 GATE_INTERVAL_SECS=0.02 GATE_TIMEOUT_SECS="${GATE_TEST_TIMEOUT:-30}" GH_TOKEN=x PATH="$FBIN:$PATH" \
         "$@" bash --noprofile --norc -eo pipefail "$s" > "$d/stdout" 2>&1
 }
 g_result() { sed -n 's/^result=//p' "$1/out"; }
@@ -427,19 +449,19 @@ gate_exec_check() {
         # B. a failing run among passing ones: red on the first poll, named.
         d="$(scen b)"
         printf 'lint\tcompleted\tsuccess\nmaestro-e2e / Maestro e2e (iOS simulator)\tcompleted\tfailure\nunit\tin_progress\t\n' > "$d/runs.tsv"
-        g_case "a failing run" "$d" red 1 || rc=1
+        g_case "a failing run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
         g_body "a failing run" "$d" 'all-checks-gate sha=abc1234def5678' 'maestro-e2e / Maestro e2e (iOS simulator)' '(failure)' 'gh pr merge --auto 7' 'abc1234' || rc=1
         # C. every other non-passing conclusion is red.
         local c
         for c in cancelled timed_out action_required stale startup_failure; do
             d="$(scen c-$c)"; printf 'x\tcompleted\t%s\n' "$c" > "$d/runs.tsv"
-            g_case "a $c run" "$d" red 1 || rc=1
+            g_case "a $c run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
         done
         # D. a failing status is red; an error status is red; a pending one waits.
         d="$(scen d1)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tfailure\n' > "$d/stats.tsv"
-        g_case "a failing status" "$d" red 1 || rc=1; g_body "a failing status" "$d" 'ci/legacy' || rc=1
+        g_case "a failing status" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1; g_body "a failing status" "$d" 'ci/legacy' || rc=1
         d="$(scen d2)"; printf 'ci/legacy\terror\n' > "$d/stats.tsv"
-        g_case "an error status" "$d" red 1 || rc=1
+        g_case "an error status" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
         d="$(scen d3)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tpending\n' > "$d/stats.tsv"
         g_case "a pending status at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
         g_body "a pending status at the timeout" "$d" 'ci/legacy' 'not all finished' 'treated as not green' || rc=1
@@ -456,14 +478,14 @@ gate_exec_check() {
         # G. no checks at all: green after the settle time (vacuous), but not
         # before it (the checks may simply not have registered yet).
         d="$(scen g1)"; g_case "no checks after the settle time" "$d" green 2 || rc=1
-        d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 || rc=1
+        d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 GATE_TIMEOUT_SECS=2 || rc=1
         # H. pending at the timeout: not green, named in the comment.
         d="$(scen h)"; printf 'lint\tcompleted\tsuccess\nslow-e2e\tqueued\t\n' > "$d/runs.tsv"
         g_case "pending at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
         g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto 7' || rc=1
         # I. the checks cannot be read at all: timeout, never green.
         d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
-        g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 || rc=1
+        g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
         g_body "unreadable checks" "$d" 'could not be read' || rc=1
         # J. one failed read, then recovery: the failed poll does not count
         # toward the two identical polls (fail, ok, ok).
@@ -480,6 +502,19 @@ gate_exec_check() {
         printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
         g_case "a head that moves" "$d" green 3 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a head that moves: the sha output is not the final head"; rc=1; }
+        # M. a red head that a sibling workflow repairs by pushing a commit: the
+        # wait goes on, and the repaired head is gated and arms (#696 f3).
+        d="$(scen m)"; printf 'lint\tcompleted\tfailure\n' > "$d/runs.1.tsv"
+        printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
+        g_case "a red head repaired by a push" "$d" green 3 || rc=1
+        [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a red head repaired by a push: the sha output is not the repaired head"; rc=1; }
+        # N. a red head that never moves: red only at the deadline, after more
+        # than one poll, with the comment naming the check.
+        d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head that stays put: gave up after $(cat "$d/polls") poll(s) instead of waiting for the head to move"; rc=1; }
+        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
     }
     run_all
     return "$rc"
@@ -487,25 +522,44 @@ gate_exec_check() {
 
 # enqueue_exec_check <cadence-template> — the enqueue step's guards.
 enqueue_exec_check() {
-    local f="$1" rc=0 d s="$WORK/enqueue-run.sh" url=https://github.com/o/r/pull/7
+    local f="$1" rc=0 d s="$WORK/enqueue-run.sh" url=https://github.com/o/r/pull/7 subj
+    subj="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CODEGEN")"
+    [ -n "$subj" ] || { echo "no CODEGEN_SUBJECT in the codegen template"; return 1; }
     step_run "$f" "$ENQ_STEP" > "$s"
     if [ ! -s "$s" ]; then echo "could not slice the enqueue step's run block (renamed?)"; return 1; fi
     d="$(scen q1)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
-    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "enqueue, green: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, green: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
     elif ! grep -qxF "pr merge --auto $url" "$d/gh.log" || [ "$(grep -c 'pr merge' "$d/gh.log")" != 1 ]; then
         echo "enqueue, green: gh did not receive exactly one 'pr merge --auto <url>': $(grep 'pr merge' "$d/gh.log")"; rc=1
     fi
     d="$(scen q2)"; printf 'CLOSED\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
-    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "enqueue, PR closed: the step failed, it should exit 0 with a notice"; rc=1
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, PR closed: the step failed, it should exit 0 with a notice"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, PR closed: ran gh pr merge"; rc=1; fi
     d="$(scen q3)"; printf 'OPEN\n' > "$d/state"; printf 'fff9999\n' > "$d/prhead"
-    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "enqueue, head moved: the step succeeded, it must fail so the move is not silent"; rc=1
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved: the step succeeded, it must fail so the move is not silent"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, head moved: ran gh pr merge on an ungated commit"; rc=1
     elif ! grep -q '::error::' "$d/stdout"; then echo "enqueue, head moved: no ::error:: was logged"; rc=1; fi
     d="$(scen q4)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     printf '**%s.** Review it.\n' "$HOLD_PHRASE" > "$d/comments"
-    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "enqueue, codegen hold: the step failed, it should exit 0 with a notice"; rc=1
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, codegen hold: the step failed, it should exit 0 with a notice"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, codegen hold: armed a PR the codegen workflow held for a human"; rc=1; fi
+    # f4: the hold fails closed. A substantive codegen commit with NO comment
+    # (the comment failed to post) is held; a non-substantive one (the trailer)
+    # arms; a PR with no codegen commit arms; commits that cannot be read hold.
+    d="$(scen q5)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    mk_commits "$d" "$subj" 'Regenerated by the repo codegen command.'
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, substantive codegen, no comment: the step failed, it should exit 0 with a notice"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, substantive codegen, no comment: armed unreviewed generated code"; rc=1; fi
+    d="$(scen q6)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    mk_commits "$d" "$subj" $'Regenerated by the repo codegen command.\n\nCodegen-Review: not-required'
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, non-substantive codegen: the step failed"; rc=1
+    elif ! grep -qxF "pr merge --auto $url" "$d/gh.log"; then echo "enqueue, non-substantive codegen: did not arm a PR whose codegen commit carries the trailer"; rc=1; fi
+    d="$(scen q7)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; : > "$d/commits.fail"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, unreadable commits: the step succeeded, it must fail"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, unreadable commits: armed without being able to rule out a codegen hold"; rc=1; fi
+    d="$(scen q8)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; printf '{"commits":[]}\n' > "$d/commits.json"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, empty commit list: the step succeeded, it must fail"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, empty commit list: armed"; rc=1; fi
     return "$rc"
 }
 
@@ -555,6 +609,12 @@ gate_static_check() {
             grep -qF -- "$green" <<<"$(step_text "$f" "$t")" || { echo "dep: step '$t' is not gated on $green"; rc=1; }
         done
         grep -qE '^    timeout-minutes: [0-9]+' "$f" || { echo "dep: the job has no timeout-minutes covering the gate's wait"; rc=1; }
+        # n2: the concurrency group is on the JOB (4-space indent), keyed on the PR
+        # number, cancelling superseded runs; never at workflow level.
+        grep -qE '^    concurrency:$' "$f" || { echo "dep: no job-level concurrency"; rc=1; }
+        grep -qF '      group: dependabot-auto-merge-${{ github.event.pull_request.number }}' "$f" || { echo "dep: the concurrency group is not keyed on the PR number"; rc=1; }
+        grep -qE '^      cancel-in-progress: true$' "$f" || { echo "dep: concurrency does not cancel superseded runs"; rc=1; }
+        grep -qE '^concurrency:' "$f" && { echo "dep: a workflow-level concurrency would let a skipped App-push run cancel the gating run"; rc=1; }
     else
         pr_ln="$(grep -nF "      - name: Open the refresh PR" "$f" | head -1 | cut -d: -f1)"
         enq_ln="$(grep -nF "      - name: $ENQ_STEP" "$f" | head -1 | cut -d: -f1)"
@@ -578,6 +638,19 @@ gate_static_check() {
 
 # phrase pin: the codegen workflow writes what the cadence enqueue step reads.
 codegen_phrase_check() {
+    local a b
+    a="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CODEGEN" | head -n1)"
+    b="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CADENCE" | head -n1)"
+    if [ -z "$a" ] || [ "$a" != "$b" ]; then
+        echo "the codegen subject differs between the templates (codegen '$a', impl '$b'); the enqueue step would not recognise codegen's commit"; return 1
+    fi
+    if ! grep -qF 'Codegen-Review: not-required' "$CODEGEN" || ! grep -qF 'Codegen-Review: not-required' "$CADENCE"; then
+        echo "the Codegen-Review: not-required trailer is not spelled in both templates"; return 1
+    fi
+    # the trailer is added only on the non-substantive path
+    if ! grep -qF '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' "$CODEGEN"; then
+        echo "the codegen commit does not add the trailer only when the change is not substantive"; return 1
+    fi
     if [ "$(grep -cF -- "$HOLD_PHRASE" "$CODEGEN")" -lt 2 ]; then
         echo "the codegen template does not write '$HOLD_PHRASE' in both its comment paths; the cadence enqueue step would arm a PR held for a human"; return 1
     fi
@@ -598,13 +671,15 @@ if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phras
 # gmutate <name> <dep|cad> <from> <to> <check-fn> [check-arg] — LITERAL, first
 # occurrence only; the mutant must change the file and the check must fail.
 gmutate() {
+    # GATE_SKIP_MUTANTS=1 runs only the cases (to loop them for flakiness); CI never sets it.
+    [ -z "${GATE_SKIP_MUTANTS:-}" ] || return 0
     local name="$1" which="$2" src="$TEMPLATE" m="$WORK/gmutant.yml" rc
     [ "$which" = cad ] && src="$CADENCE"
     FROM="$3" TO="$4" perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
     if cmp -s "$m" "$src"; then
         bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
     fi
-    if [ "$5" = gate_static_check ]; then "$5" "$m" "$which" >/dev/null; else "$5" "$m" >/dev/null; fi
+    if [ "$5" = gate_static_check ]; then "$5" "$m" "$which" >/dev/null; else GATE_TEST_TIMEOUT=4 "$5" "$m" >/dev/null; fi
     rc=$?
     if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
     else ok "mutation ($which: $name) fails the check"; fi
@@ -618,8 +693,9 @@ for w in dep cad; do
     gmutate "an unfinished run passes" $w 'if ($2 != "completed") v = "pending"' 'if ($2 != "completed") v = "pass"' gate_exec_check
     gmutate "no two-identical-polls rule" $w '[ "$sig" = "$prev" ]' 'true' gate_exec_check
     gmutate "no settle time" $w '[ "$SECONDS" -ge "$settle" ]' 'true' gate_exec_check
-    gmutate "a timeout reads as green" $w 'result=timeout; break' 'result=green; break' gate_exec_check
-    gmutate "red does not stop the wait" $w 'result=red; break' ':' gate_exec_check
+    gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=green' gate_exec_check
+    gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=timeout' gate_exec_check
+    gmutate "red ends the wait at once" $w $'      prev=""\n              elif [ -n "$pending" ]; then' $'      result=red; break\n              elif [ -n "$pending" ]; then' gate_exec_check
     gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
     gmutate "no re-arm line in the comment" $w '\`gh pr merge --auto ${PR_NUMBER}\`' 'it' gate_exec_check
@@ -630,9 +706,16 @@ gmutate "the green condition dropped from a merge step" dep "&& steps.gate.outpu
 gmutate "enqueue ignores a closed PR" cad 'if [ "$pr_state" != OPEN ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores a moved head" cad 'if [ "$pr_head" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores the codegen hold" cad "if grep -qF -- '$HOLD_PHRASE' <<<\"\$comments\"; then" 'if false; then' enqueue_exec_check
+gmutate "enqueue ignores a codegen commit without the trailer" cad 'if [ -n "$held" ]; then' 'if false; then' enqueue_exec_check
+gmutate "enqueue arms on an empty commit list" cad '|| [ -z "$commits" ]; then' '|| false; then' enqueue_exec_check
+gmutate "enqueue tolerates an unreadable commit list" cad $'not enqueuing."\n            exit 1\n          fi\n          held=' $'not enqueuing."\n            true\n          fi\n          held=' enqueue_exec_check
+gmutate "enqueue reads the trailer from the wrong key" cad 'Codegen-Review: not-required")) != null' 'Codegen-Review: required")) != null' enqueue_exec_check
 gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' }}" "if: \${{ always() }}" gate_static_check
 gmutate "gate reads with the App token" cad $'          GH_TOKEN: ${{ github.token }}\n          REPO:' $'          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          REPO:' gate_static_check
 gmutate "gate timeout past the token's hour" cad 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "concurrency does not cancel" dep '      cancel-in-progress: true' '      cancel-in-progress: false' gate_static_check
+gmutate "concurrency not keyed on the PR" dep 'group: dependabot-auto-merge-${{ github.event.pull_request.number }}' 'group: dependabot-auto-merge' gate_static_check
+gmutate "concurrency moved to the workflow" dep $'    concurrency:\n      group:' $'concurrency:\n      group:' gate_static_check
 gmutate "the gate step loses its id" dep $'        id: gate\n' '' gate_static_check
 # The mint moved ahead of the gate: cut the mint step and re-insert it before
 # the gate's leading comment.

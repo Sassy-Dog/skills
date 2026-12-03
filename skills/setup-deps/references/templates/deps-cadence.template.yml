@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence · version 3
+# TEMPLATE: deps-cadence · version 4
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, together
 # with deps-cadence-impl.template.yml. Never hand-render it: the pair is one
 # unit, and the renderer refuses a public repo, a repo without a merge queue
@@ -16,7 +16,7 @@
 # scripts/test-deps-cadence-policy.sh fails a render with any other `uses:`.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence | template-version: 3
+# generated-by: sassy-dog:setup-deps | template: deps-cadence | template-version: 4
 #
 # Monthly lockfile refresh: THIN TRIGGER ONLY. The schedule lives here and the
 # work lives in deps-cadence-impl.yml. Keep this file free of third-party
@@ -34,12 +34,15 @@ on:
     - cron: "0 9 1 * *"
   workflow_dispatch:
 
-# Caps the called workflow's built-in token: read-only. Version 3 moved with
-# the impl's three-job split; this file's behaviour is unchanged. Writes use the App
-# token the impl mints.
+# Caps the called workflow's built-in token: read-only. Version 4 adds checks and
+# statuses: read for impl version 12's all-checks gate; without them the impl's
+# open-pr job asks for more than its caller grants and the run fails at startup.
+# Writes use the App token the impl mints.
 permissions:
   contents: read
   pull-requests: read
+  checks: read # a called workflow's permissions cannot exceed this caller's:
+  statuses: read # the impl's all-checks gate (impl version 12) needs both
 
 # One cadence run at a time: a manual dispatch never stacks on the cron.
 concurrency:

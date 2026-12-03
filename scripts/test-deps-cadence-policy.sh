@@ -750,6 +750,35 @@ check() {
         echo "the token is interpolated into a URL"; rc=1
     fi
 
+    # 15 (static). PERMISSIONS THE CALLER MUST GRANT (#696). A called workflow's
+    # token can never exceed its caller's, so a scope any impl job (or the impl
+    # itself) requests that the schedule-bearing trigger does not grant makes
+    # the whole run fail at startup, before any step. Impl version 12 added
+    # checks and statuses: read (the all-checks gate) and the trigger forgot
+    # them. Every `scope: read|write` line in any `permissions:` block of the
+    # impl must be covered by the trigger's top-level block (write covers read).
+    local need_scope need_lvl have_lvl trig_perms
+    trig_perms="$(sed -E 's/[[:space:]]+#.*$//' <<<"$(code "$trig")" | awk '/^permissions:[[:space:]]*$/ { on = 1; next } on && /^[a-z]/ { exit } on && /^  [a-z-]+:/ { gsub(/^ +/, ""); split($0, a, /:[ ]*/); print a[1] " " a[2] }')"
+    [ -n "$trig_perms" ] || { echo "the trigger has no top-level permissions block to compare against the impl's"; rc=1; }
+    while read -r need_scope need_lvl; do
+        [ -n "$need_scope" ] || continue
+        have_lvl="$(awk -v k="$need_scope" '$1 == k { print $2 }' <<<"$trig_perms")"
+        if [ "$need_lvl" = write ] && [ "$have_lvl" != write ]; then
+            echo "the impl requests $need_scope: write but the trigger grants '${have_lvl:-nothing}'; the called workflow cannot exceed its caller"; rc=1
+        elif [ "$need_lvl" = read ] && [ "$have_lvl" != read ] && [ "$have_lvl" != write ]; then
+            echo "the impl requests $need_scope: read but the trigger grants '${have_lvl:-nothing}'; the run would fail at startup"; rc=1
+        fi
+    done < <(sed -E 's/[[:space:]]+#.*$//' <<<"$(code "$impl")" | awk '
+        /^[[:space:]]*permissions:[[:space:]]*$/ { on = 1; match($0, /^ */); base = RLENGTH; next }
+        on { match($0, /^ */); if ($0 ~ /^[[:space:]]*$/ || RLENGTH <= base) { on = 0 }
+             else if ($0 ~ /^[[:space:]]+[a-z-]+:[[:space:]]*(read|write)[[:space:]]*$/) { gsub(/^ +/, ""); split($0, a, /:[ ]*/); print a[1] " " a[2] } }' | sort -u)
+    # 16 (static). open-pr must be able to read the PR (#696): its job-level
+    # permissions block replaces the workflow's, and without pull-requests: read a
+    # private repo answers the gate's read of the PR with 404, so every poll fails.
+    if ! grep -qE '^      pull-requests: read' <<<"$jopen"; then
+        echo "open-pr's permissions lack pull-requests: read, so the all-checks gate cannot read the PR on a private repo"; rc=1
+    fi
+
     # --- executed ---------------------------------------------------------------
     refresh="$WORK/refresh.sh"; report="$WORK/report.sh"; prstep="$WORK/pr.sh"
     local package="$WORK/package.sh" validate="$WORK/validate.sh" report2="$WORK/report2.sh" holds="$WORK/holds.sh"
@@ -2190,6 +2219,10 @@ mutate_content "Cargo.lock dependency entries refused" impl '|\]| "[A-Za-z0-9_.-
 mutate "plain bun update on a workspace root" impl '(cd "./$rel" && bun update --recursive --ignore-scripts)' '(cd "./$rel" && bun update --ignore-scripts)'
 mutate "PR step on the built-in token" impl  "$APP" 'GH_TOKEN: ${{ github.token }}'
 mutate "built-in token granted write" impl   $'permissions:\n  contents: read\n\njobs:' $'permissions:\n  contents: write\n\njobs:'
+mutate "caller drops checks: read"   trigger $'  checks: read # a called workflow\'s permissions cannot exceed this caller\'s:\n' '' 'requests checks: read'
+mutate "caller drops statuses: read" trigger $'  statuses: read # the impl\'s all-checks gate (impl version 12) needs both\n' '' 'requests statuses: read'
+mutate "caller drops pull-requests: read" trigger $'  pull-requests: read\n  checks' $'  checks' 'requests pull-requests: read'
+mutate "open-pr drops pull-requests: read" impl $'      pull-requests: read # the gate reads the PR\'s head (a private repo 404s without it)\n' '' "lack pull-requests: read"
 mutate "merge method flag"           impl    'gh pr merge --auto "$PR_URL"' 'gh pr merge --auto --squash "$PR_URL"'
 mutate "parser ignores U+2502"       impl    's/\x1b\[[0-9;]*m//g; s/\xe2\x94\x82/|/g' 's/\x1b\[[0-9;]*m//g'
 mutate "report waits on a change"    impl    $'      - name: Report exact pins (bun and npm lanes)\n' $'      - name: Report exact pins (bun and npm lanes)\n        if: ${{ steps.patch.outputs.changed == \'true\' }}\n'
@@ -2861,12 +2894,15 @@ STUBEOF
     [ "$(git -C "$PR_R" log -1 --format='%an <%ae>')" = "$CG_BOT <4242+$CG_BOT@users.noreply.github.com>" ] \
         || cg_fail "the commit is not authored by the App bot"
     [ "$(git -C "$PR_R" log -1 --format=%s)" = "$SUBJ" ] || cg_fail "the commit subject is not the codegen subject"
+    # #696: the verdict is written INTO the commit (the impl's enqueue step reads it).
+    grep -qxF 'Codegen-Review: not-required' <<<"$(git -C "$PR_R" log -1 --format=%b)" || cg_fail "not substantive: the commit lacks the Codegen-Review: not-required trailer the impl arms on"
     ! cg_called 'pr merge' || cg_fail "not substantive: auto-merge was disabled anyway"
     ! cg_called 'pr comment' || cg_fail "not substantive: a review comment was posted anyway"
     [ "$(cat "$GHS/armed")" = true ] || cg_fail "not substantive: auto-merge is no longer armed"
 
     cg_push_repo push-sub false true; printf 'REVIEW BODY\n' > "$PR_R.rt/codegen-review.md"
     cg_run_push true || cg_fail "substantive: the push step failed: $(tail -n1 "$CGW/out")"
+    if grep -qF 'Codegen-Review' <<<"$(git -C "$PR_R" log -1 --format=%b)"; then cg_fail "substantive: the commit carries a Codegen-Review trailer, so the impl would arm unreviewed generated code"; fi
     cg_called 'pr merge --disable-auto 2401' || cg_fail "substantive: auto-merge was not disabled"
     [ "$(cat "$GHS/remote_at_disable" 2>/dev/null)" = "$OLD_HEAD" ] || cg_fail "substantive: auto-merge was not disarmed BEFORE the push"
     [ "$(cg_remote_head)" = "$(git -C "$PR_R" rev-parse HEAD)" ] || cg_fail "substantive: the commit was not pushed after disarming"
@@ -3011,6 +3047,8 @@ cgmutate "disarm skipped" exec 'gh pr merge --disable-auto "$PR_NUMBER" --repo "
 cgmutate "disarm failure ignored" exec 'if [ "$queued" != false ] || [ "$armed" != false ]; then' 'if false; then'
 cgmutate "dequeue skipped" exec 'if [ "$queued" = true ]; then' 'if false; then'
 cgmutate "push before the disarm" exec $'          # Substantive: disarm BEFORE pushing, so the new code is never on an\n          # armed PR, and push nothing if disarming fails.\n          if [ "$substantive" = true ]; then' $'          git "${nohooks[@]}" -c credential.helper= -c \'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f\' push "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"\n          if [ "$substantive" = true ]; then'
+cgmutate "trailer written on a substantive commit" exec '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' 'trailer=(-m "Codegen-Review: not-required")'
+cgmutate "trailer never written" exec '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' ':'
 cgmutate "garbage classification stays armed" exec '[ "${SUBSTANTIVE:-}" = "false" ] && substantive=false' '[ "${SUBSTANTIVE:-}" != "true" ] && substantive=false'
 cgmutate "no review comment" exec 'gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$body"' 'true'
 cgmutate "push commits as nobody" exec 'git config user.name "${APP_SLUG}[bot]"' 'git config user.name "someone"'

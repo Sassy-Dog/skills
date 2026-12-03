@@ -17,7 +17,10 @@
 # before version 8 a Dependabot PR could merge over a failing non-required
 # check. The gate step waits for all of them; a failing one, or one still
 # pending at the timeout, enqueues nothing and the PR gets a comment naming it
-# and saying how to re-arm. The required checks still gate the merge itself.
+# and saying how to re-arm. A red head is not final: the lockfile-sync workflows
+# repair it by pushing a commit with the App token, which starts no new gate here
+# (the actor is not dependabot), so the gate keeps polling to its deadline and
+# gates the repaired head. The required checks still gate the merge itself.
 # Semver-major is NEVER auto-merged; it gets a comment and waits for a human,
 # because a major is an API break that a green build does not disprove.
 #
@@ -72,6 +75,15 @@ jobs:
     if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60 # the gate waits up to 45 minutes for the checks to conclude
+    # On the JOB, not the workflow (n2, #696): a newer run for the same PR
+    # (Dependabot rebased it) cancels the one still gating the old head, so
+    # superseded runs do not each hold a runner for up to 45 minutes or race
+    # the comment marker. A workflow-level group would also let the run an App
+    # push starts (whose job is skipped by the `if:` above) cancel the run that
+    # is gating.
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - name: Fetch Dependabot metadata
         id: meta
@@ -175,7 +187,12 @@ jobs:
               fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               if [ -n "$fails" ]; then
-                result=red; break
+                # Red is not final while the head can still move: a sibling workflow
+                # (lockfile sync, codegen) repairs a red head by pushing a commit with
+                # the App token, and that push starts no new gate. Keep polling. A new
+                # head restarts the wait, and red stands only when this head is still
+                # the head at the deadline.
+                prev=""
               elif [ -n "$pending" ]; then
                 prev=""
               else
@@ -193,7 +210,8 @@ jobs:
               prev=""
             fi
             if [ "$SECONDS" -ge "$timeout_secs" ]; then
-              result=timeout; break
+              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              break
             fi
             sleep "$interval"
           done
