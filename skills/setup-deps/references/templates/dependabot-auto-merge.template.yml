@@ -150,7 +150,9 @@ jobs:
           # The head is re-read every poll: a push that moves it restarts the settle time
           # and the two-stable-polls rule, but NOT the deadline, which runs from the start
           # of this step (it must stay under the App token's hour and the job's timeout).
-          # A repair that lands after the deadline ends as `timeout`.
+          # The result at the deadline is final: `red` if the current head has a failed
+          # check, `timeout` if its checks are only pending or unreadable. A repair
+          # pushed after that is not gated and needs `gh pr merge --auto <N>`.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -193,9 +195,11 @@ jobs:
           while :; do
             fails="" pending=""
             if snapshot; then
-              # The settle time and the red grace run from when THIS head was first seen,
-              # not from the start of the step: a repaired head whose checks have not
-              # registered yet must not read green on zero checks.
+              # The settle time runs from when THIS head was first seen, not from the
+              # start of the step: a repaired head whose checks have not registered yet
+              # must not read green on zero checks. The red grace runs from red_since,
+              # set once every check on the current head has completed with a failure and
+              # cleared by a pending check or a head move.
               if [ "$head_sha" != "$seen_head" ]; then
                 seen_head="$head_sha"; seen_at="$SECONDS"; red_since=""; prev=""
               fi

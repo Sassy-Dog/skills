@@ -291,10 +291,12 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # sibling repair workflow is still running) reports red once the red grace
 # (GATE_RED_GRACE_SECS, 300s default) has passed with the head unmoved, long
 # before the deadline; a failed check beside a still-running one keeps the wait
-# going whatever the grace. The settle time and the red grace count from when
-# the CURRENT head was first seen, so a repaired head with no checks registered
-# yet cannot read green on zero checks (the deadline stays fixed from the start
-# of the step). Cases O, P and Q; mutants: settle from gate start, no red grace,
+# going whatever the grace. The settle time counts from when the CURRENT head
+# was first seen, so a repaired head with no checks registered yet cannot read
+# green on zero checks; the red grace counts from red_since (every check on the
+# current head completed with a failure; cleared by a pending check or a head
+# move, a reset no case pins). The deadline stays fixed from the start of the
+# step, and its result is final (red with a failed check, timeout otherwise). Cases O, P and Q; mutants: settle from gate start, no red grace,
 # the grace ignoring a running check.
 #
 # Static pins: the gate precedes the App-token mint (dependabot) or follows the
@@ -540,12 +542,16 @@ gate_exec_check() {
         # P. the head moves AFTER the settle time has already passed since gate
         # start, onto a head with no checks yet: green only after the NEW head's
         # own settle time (settle 2s from first seeing it, 0.5s polls), never on
-        # zero checks at once (#696 d2).
+        # zero checks at once (#696 d2). SECONDS ticks on whole wall-clock
+        # seconds, so the boundary is poll-count, not time: head B is first seen
+        # at poll 7, and SECONDS - seen_at cannot reach 2 by poll 8 (polls are
+        # 0.5s apart), so the correct gate is never green before poll 9, while
+        # the settle-from-gate-start mutant is green at exactly poll 8.
         d="$(scen p)"; : > "$d/runs.tsv"
         local i; for i in 1 2 3 4 5 6; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
         printf 'bbb2222\n' > "$d/head"
         g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=2 GATE_INTERVAL_SECS=0.5 || rc=1
-        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 10 ] || { echo "a repaired head with no checks yet: green after $(cat "$d/polls") polls, before the new head's own settle time"; rc=1; }
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 9 ] || { echo "a repaired head with no checks yet: green after $(cat "$d/polls") polls, before the new head's own settle time"; rc=1; }
     }
     run_all
     return "$rc"
