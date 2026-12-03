@@ -881,12 +881,19 @@ suite such as a mobile e2e job) used to stop nothing: a monthly refresh PR merge
 broke every release from the default branch. Both bot-merge paths, `deps-cadence-impl.yml` (impl
 version 12) and `dependabot-auto-merge.yml` (template version 8), now run a gate step first. It
 polls every check run and commit status on the PR head with the built-in **read-only** token
-(`checks: read`, `statuses: read`; never the App token) and arms auto-merge only when each is
-`success`, `skipped` or `neutral`. A failing check does not end the wait: the lockfile-sync
-and codegen workflows repair a red head by pushing a commit with the App token, and that push
-starts no new gate, so the gate keeps polling until the deadline, the head is re-read every poll,
-and a push that moves it restarts the wait. Red stands only when the head is still failing at
-the 45-minute deadline; a check still pending then counts as not green (`timeout`). When the
+(`checks: read`, `statuses: read`, and `pull-requests: read` to read the PR's head; never the
+App token) and arms auto-merge only when each is `success`, `skipped` or `neutral`, counting the
+settle time (120s) and the two-stable-polls rule from when the current head was first seen, so a
+repaired head whose checks have not registered yet cannot read green on zero checks. A failing
+check does not end the wait at once: the lockfile-sync and codegen workflows repair a red head by
+pushing a commit with the App token, and that push starts no new gate. They run as checks on the
+red head, so while any check is still running the gate keeps polling, and a push that moves the
+head restarts the settle time and the two-stable-polls rule. Once every check on the head has
+completed, one failed and the head has stayed put for 5 minutes (the red grace), the result is
+red and the PR is commented on then. The deadline is fixed from the start of the step (45
+minutes), not restarted by a head move, so it stays inside the cadence App token's hour and the
+job's `timeout-minutes`: a repair that lands after it ends as `timeout` and needs
+`gh pr merge --auto <N>`. A check still pending at the deadline counts as not green. When the
 result is not green the PR gets one comment per head SHA naming the checks and saying how to
 re-arm (`gh pr merge --auto <N>`). The dependabot job ignores its own check (it would wait on
 itself), mints the App token only after the gate, so the wait never spends the token's hour, and
@@ -904,7 +911,7 @@ impl version 2 ran the package managers and the token in one job; impl version 3
 package managers; impl version 4 adds the pub and cargo exact-pin section; impl version 5 passes the
 hook-disabling `nohooks` to the validator's `git ls-files -s`, the one git call in `open-pr` that
 lacked it; impl version 6 adds the bare `ignore:` holds section; impl version 7 makes empty `npm outdated --json` output `Could not evaluate` and resolves a crate with several versions in `Cargo.lock` through a workspace member's dependency edge; impl version 8 lists empty `npm outdated --json` output in the bun and npm exact-pin section's existing `Could not evaluate` list instead of reading it as nothing behind; impl version 9 disables the built-in cache of every `oven-sh/setup-bun` (`no-cache: true`) and `actions/setup-node` (`package-manager-cache: false`) step, so the refresh job on the default branch saves no cache entry that a self-hosted CI sharing the scope could restore ([#551](https://github.com/Sassy-Dog/skills/issues/551)); `subosito/flutter-action` (`cache:` defaults to false, none set) and `dtolnay/rust-toolchain` (no cache) were checked and need nothing. Impl version 10 only moves the pinned `actions/create-github-app-token` (v3.3.0) and `subosito/flutter-action` (v2.23.0) SHAs and writes the full `# v2.2.0` comment on `oven-sh/setup-bun` ([#564](https://github.com/Sassy-Dog/skills/issues/564)). Impl version 11 makes `open-pr` check what a patch changes inside each lane file, not only the file's path ([#669](https://github.com/Sassy-Dog/skills/issues/669)); a repo's rendered copy carries the old path-only check until `setup-deps` re-syncs it. Impl version 12 adds the all-checks gate ([#696](https://github.com/Sassy-Dog/skills/issues/696)): `open-pr` no longer enqueues the PR straight after `gh pr create`, and a rendered copy keeps enqueueing immediately until `setup-deps` re-syncs it. `deps-cadence.yml` version 4 grants the caller-side `checks: read` and `statuses: read` the gate needs (a called workflow cannot exceed its caller, so a version 3 trigger with a version 12 impl fails at startup: re-sync both files together), and codegen version 6 writes its review verdict into its own commit (see "The review rule" below). Codegen history: codegen version 1 shipped the push job's `denied=` list with the `package.json`, bun, npm, pub and cargo manifests and lockfiles ([#525](https://github.com/Sassy-Dog/skills/pull/525)); codegen version 2 widens it
-to CocoaPods, Bundler, yarn, pnpm and `.npmrc`; codegen version 3 adds `.yarnrc.yml`, `bunfig.toml`, `.pnpmfile.cjs`, `npm-shrinkwrap.json`, SwiftPM's `Package.resolved` and `go.sum`; codegen version 4 sets the same two cache-off inputs on its setup-bun and setup-node steps ([#551](https://github.com/Sassy-Dog/skills/issues/551)); codegen version 5 is the same action-pin move as impl version 10. The ownership rules in §1 apply to each. Re-render owned files with
+to CocoaPods, Bundler, yarn, pnpm and `.npmrc`; codegen version 3 adds `.yarnrc.yml`, `bunfig.toml`, `.pnpmfile.cjs`, `npm-shrinkwrap.json`, SwiftPM's `Package.resolved` and `go.sum`; codegen version 4 sets the same two cache-off inputs on its setup-bun and setup-node steps ([#551](https://github.com/Sassy-Dog/skills/issues/551)); codegen version 5 is the same action-pin move as impl version 10; codegen version 6 writes the `Codegen-Review: not-required` trailer into a non-substantive regeneration's commit ([#696](https://github.com/Sassy-Dog/skills/issues/696)). Re-sync the caller (`deps-cadence.yml`), the impl and the codegen workflow (where present) together: a version 5 codegen beside a version 12 impl writes no trailer, so every regenerated PR is held for a human, and a version 3 caller beside a version 12 impl fails at startup. The ownership rules in §1 apply to each. Re-render owned files with
 `--compare-to .github/workflows/deps-cadence-impl.yml`: a committed lane the fresh render drops is
 `DIVERGED` (exit `5`), the same stop signal as a dropped `dependabot.yml` lane. A `deps-cadence.yml`
 **without** the marker is a hand copy: report it and skip it. Replacing a hand copy (several

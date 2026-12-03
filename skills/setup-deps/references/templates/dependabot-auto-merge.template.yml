@@ -19,8 +19,12 @@
 # pending at the timeout, enqueues nothing and the PR gets a comment naming it
 # and saying how to re-arm. A red head is not final: the lockfile-sync workflows
 # repair it by pushing a commit with the App token, which starts no new gate here
-# (the actor is not dependabot), so the gate keeps polling to its deadline and
-# gates the repaired head. The required checks still gate the merge itself.
+# (the actor is not dependabot). Those workflows run as checks on the red head,
+# so while any check is still running the gate keeps polling and gates the
+# repaired head; once every check has completed, one failed and the head stayed
+# put for a 5 minute red grace, it reports red. The settle time counts from when
+# the current head was first seen; the 45 minute deadline is fixed from the
+# start of the step. The required checks still gate the merge itself.
 # Semver-major is NEVER auto-merged; it gets a comment and waits for a human,
 # because a major is an API break that a green build does not disprove.
 #
@@ -143,10 +147,14 @@ jobs:
           # auto-merge alone waits only for the repo's REQUIRED checks. Outputs: result
           # (green, red or timeout) and sha. Not green writes the PR comment to
           # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
-          # The head is re-read every poll, so a push that moves it restarts the wait.
+          # The head is re-read every poll: a push that moves it restarts the settle time
+          # and the two-stable-polls rule, but NOT the deadline, which runs from the start
+          # of this step (it must stay under the App token's hour and the job's timeout).
+          # A repair that lands after the deadline ends as `timeout`.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
+          red_grace="${GATE_RED_GRACE_SECS:-300}"
           ignore="${GATE_IGNORE:-}"
           body="$RUNNER_TEMP/all-checks-gate.md"
 
@@ -181,26 +189,45 @@ jobs:
 
           SECONDS=0
           prev="" result="" head_sha="" rows="" fails="" pending=""
+          seen_head="" seen_at=0 red_since=""
           while :; do
             fails="" pending=""
             if snapshot; then
+              # The settle time and the red grace run from when THIS head was first seen,
+              # not from the start of the step: a repaired head whose checks have not
+              # registered yet must not read green on zero checks.
+              if [ "$head_sha" != "$seen_head" ]; then
+                seen_head="$head_sha"; seen_at="$SECONDS"; red_since=""; prev=""
+              fi
               fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
               if [ -n "$fails" ]; then
                 # Red is not final while the head can still move: a sibling workflow
                 # (lockfile sync, codegen) repairs a red head by pushing a commit with
-                # the App token, and that push starts no new gate. Keep polling. A new
-                # head restarts the wait, and red stands only when this head is still
-                # the head at the deadline.
+                # the App token, and that push starts no new gate. Those workflows run
+                # as checks on this same head, so while any check is still running the
+                # head may yet be repaired and the wait goes on. Once EVERY check has
+                # completed, at least one failed and the head has stayed put for the red
+                # grace period, nobody is coming: report red now, not at the deadline.
                 prev=""
+                if [ -n "$pending" ]; then
+                  red_since=""
+                else
+                  [ -n "$red_since" ] || red_since="$SECONDS"
+                  if [ $((SECONDS - red_since)) -ge "$red_grace" ]; then
+                    result=red; break
+                  fi
+                fi
               elif [ -n "$pending" ]; then
-                prev=""
+                prev=""; red_since=""
               else
                 # Concluded on two polls in a row with the same head and the same set of
-                # checks, after the settle time: a check that registers late (a chained
-                # or path-filtered workflow) breaks the match and restarts the wait.
+                # checks, after the settle time counted from when this head was first
+                # seen: a check that registers late (a chained or path-filtered workflow)
+                # breaks the match and restarts the wait.
+                red_since=""
                 sig="$head_sha"$'\n'"$rows"
-                if [ "$SECONDS" -ge "$settle" ] && [ "$sig" = "$prev" ]; then
+                if [ $((SECONDS - seen_at)) -ge "$settle" ] && [ "$sig" = "$prev" ]; then
                   result=green; break
                 fi
                 prev="$sig"
