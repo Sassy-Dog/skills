@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # test-auto-merge-policy.sh — pins the FAIL-CLOSED merge policy of setup-deps'
-# dependabot-auto-merge template (template version 4, runner hardened in 5).
+# dependabot-auto-merge template (template version 4, runner hardened in 5), and
+# the all-checks gate that template (version 8) and the deps-cadence impl
+# (version 12) both run before arming auto-merge.
 #
 # Version 5 (#527, part of #515) adds a third property that is not a merge
 # condition: the job runs on `ubuntu-latest`, hard-coded. It hands the org-wide
@@ -65,8 +67,13 @@
 # the two runner mutants (a render-fact runner and a self-hosted runs-on; the
 # runner is hard-coded ubuntu-latest), and the #628 mutants listed above.
 #
-# Reads one tracked file. No gh, no network, no actionlint; perl for the
-# literal-string mutations.
+# Version 8 (#696) adds the all-checks gate, which is EXECUTED rather than read:
+# see the long comment above the "all-checks gate" section below. That section
+# reads three tracked templates (this one, the deps-cadence impl, and the
+# codegen workflow for one phrase), runs their real step bodies against a fake
+# `gh`, and mutation-proves each guard. The earlier sections stay source-level.
+#
+# No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -248,5 +255,564 @@ mutate "no-method path falls through" 'Not merging."
           fi
           gh pr merge'
 mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"' 'run: gh pr merge --auto --squash "$PR_URL"'
+
+# =============================================================================
+# The ALL-CHECKS GATE (#696: dependabot-auto-merge template version 8, the
+# deps-cadence impl version 12). Executed, not read.
+#
+# `gh pr merge --auto` and the merge queue wait only for the repo's REQUIRED
+# checks. A monthly refresh PR merged over a failing non-required mobile e2e
+# check, and the app crashed at launch. Both templates now carry a gate step
+# that reads every check run and commit status on the PR head and enqueues
+# only when each is success, skipped or neutral.
+#
+# What is executed: the gate step's real `run:` body in each template against a
+# fake `gh` (one scenario directory per case: head sha, check-run rows, status
+# rows, per-poll overrides, a switch that fails the first N reads), plus the
+# comment step in each template and the cadence enqueue step. Cases: all green
+# (success, skipped, neutral and a success status), a failing run, cancelled,
+# timed_out and action_required runs, a failing and a pending status, pending
+# turning green, a check that registers late, no checks at all, a head that
+# moves, pending still at the timeout, checks unreadable at the timeout, a read
+# that fails once and recovers, the job's own check ignored, a check name with
+# spaces, slashes and parentheses. The enqueue step: green, the PR closed, the
+# head moved, a codegen human-review comment. The comment step: once, and not
+# twice for the same head. Round 1 (#696) adds: a red head repaired by a push is
+# gated and arms, a red head that never moves is red after the red grace (case N: the default grace outlasts its deadline, so it ends at the deadline), the
+# enqueue step's fail-closed codegen hold (a codegen commit without the
+# Codegen-Review: not-required trailer holds, an unreadable or empty commit list
+# fails, no codegen commit arms), the subject and trailer spelled identically in
+# both templates, and the dependabot job's job-level concurrency group. Default
+# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at 4s); any
+# case whose correct path can outlast the mutant timeout (red and timeout cases,
+# and green case P, which needs about 5s) sets its own GATE_TIMEOUT_SECS, so no
+# green case races whole-second SECONDS ticks. Structural guard (#696 f9): before
+# scoring a check's mutants, gmutate runs that check once on the UNMODIFIED
+# template at the mutant timeout and, if it fails, reports `bad` and scores none
+# of them, because a baseline that cannot pass makes every mutant read as caught
+# (the self-check below proves the guard fires, and that a null mutant, a
+# comment-word edit, is reported as passing the check).
+#
+# Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
+# sibling repair workflow is still running) reports red once the red grace
+# (GATE_RED_GRACE_SECS, 300s default) has passed with the head unmoved, long
+# before the deadline; a failed check beside a still-running one keeps the wait
+# going whatever the grace. The settle time counts from when the CURRENT head
+# was first seen, so a repaired head with no checks registered yet cannot read
+# green on zero checks; the red grace counts from red_since (set once every
+# check on the current head has completed and at least one failed; cleared by a
+# pending check, an all-passing read or a head move, a reset no case pins). The
+# deadline stays fixed from the start of the step, and its result is final (red
+# with a failed check; timeout when checks are pending, unreadable, or all
+# passing but not yet settled). Cases O, P and Q; mutants: settle from gate
+# start, no red grace, the grace ignoring a running check.
+#
+# Static pins: the gate precedes the App-token mint (dependabot) or follows the
+# PR step (cadence); every step that runs `gh pr merge` is gated on
+# `steps.gate.outputs.result == 'green'`; the gate reads with the built-in
+# token (read-only), never the App token; checks and statuses are `read`
+# permissions; the cadence wait is shorter than the App token's one-hour life;
+# the codegen workflow still writes the phrase the cadence enqueue step looks
+# for.
+#
+# NOT claimed: that a real GitHub run behaves the same. The fake `gh` answers
+# what the step asks (head sha, TSV rows), so a changed API shape is not caught
+# here. The gate reads the combined status (one entry per context, latest
+# state) and the latest check run per name (the check-runs default filter); a
+# re-run that supersedes a failure is therefore seen, a failure that was
+# superseded by a newer green run of the same name is not. A check that
+# registers after the PR has been green and stable for two polls is missed:
+# the settle time and the two-identical-polls rule narrow that window, they do
+# not close it. No checks at all, after the settle time, is green (vacuous).
+#
+# Mutants (each applied to both templates' gate): skipped not passing, neutral
+# not passing, a failing status passing, a pending status failing, an
+# unfinished run passing, the two-identical-polls rule gone, the settle time
+# gone, a timeout read as green, a deadline with failures read as a timeout, a red
+# head that ends the wait at once (f3: a repair push must be gated), an
+# unreadable head tolerated, the job's own check not ignored, the re-arm line
+# gone from the comment, the head left out of the stability signature. And in
+# the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
+# once-per-head guards each removed, and each merge step losing its green
+# condition.
+# =============================================================================
+CADENCE="$ROOT/skills/setup-deps/references/templates/deps-cadence-impl.template.yml"
+CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.template.yml"
+GATE_STEP="Wait for every check on the PR head"
+ENQ_STEP="Enqueue the PR now that every check is green"
+COMMENT_STEP="Comment why the PR was not enqueued"
+HOLD_PHRASE='Regenerated code needs a human review before this PR is enqueued'
+
+# step_run <file> <name> — that step's `run: |` body, dedented.
+step_run() {
+    awk -v want="      - name: $2" '
+        index($0, want) == 1 { step = 1; next }
+        step && /^        run: \|$/ { body = 1; next }
+        body && /^[[:space:]]*$/ { print ""; next }
+        body && !/^          / { exit }
+        body { sub(/^          /, ""); print }' "$1"
+}
+# step_text <file> <name> — the step's lines, from `- name:` to the next step.
+step_text() {
+    awk -v want="      - name: $2" '
+        index($0, want) == 1 { f = 1; print; next }
+        f && /^      - (name|uses):/ { exit }
+        f && /^# \{\{/ { exit }
+        f { print }' "$1"
+}
+
+FBIN="$WORK/fakebin"
+mkdir -p "$FBIN"
+cat > "$FBIN/gh" <<'SH'
+#!/usr/bin/env bash
+# A scenario directory ($FAKE_DIR) holds the answers: head (and head.N for the
+# Nth poll), runs.tsv / stats.tsv (and runs.N.tsv), state and prhead for
+# `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads.
+d="$FAKE_DIR"
+printf '%s\n' "$*" >> "$d/gh.log"
+case "$*" in
+    "api repos/o/r/pulls/7 "*)
+        n=$(( $(cat "$d/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/polls"
+        if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+        if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
+    "api --paginate repos/o/r/commits/"*"/check-runs"*)
+        n="$(cat "$d/polls")"; f="$d/runs.$n.tsv"; [ -f "$f" ] || f="$d/runs.tsv"; cat "$f" 2>/dev/null; exit 0 ;;
+    "api --paginate repos/o/r/commits/"*"/status"*)
+        cat "$d/stats.tsv" 2>/dev/null; exit 0 ;;
+    "pr view "*"--json state,headRefOid"*) echo "$(cat "$d/state") $(cat "$d/prhead")" ;;
+    "pr view "*"--json comments"*) cat "$d/comments" 2>/dev/null; exit 0 ;;
+    "pr view "*"--json commits"*)
+        # The one answer that is real GitHub-shaped JSON: the step's own --jq
+        # filter is executed against it (needs jq), so the trailer parse is tested.
+        [ -e "$d/commits.fail" ] && exit 1
+        f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done
+        jq -r "$f" "$d/commits.json"; exit $? ;;
+esac
+exit 0
+SH
+chmod +x "$FBIN/gh"
+
+# mk_commits <dir> [codegen-subject codegen-body] — the PR's commits as the JSON
+# `gh pr view --json commits` returns; with a subject, a codegen commit follows.
+mk_commits() {
+    jq -n --arg s "${2-}" --arg b "${3-}" '{commits: ([{messageHeadline: "chore(deps): monthly lockfile refresh 2026-12", messageBody: ""}]
+        + (if $s == "" then [] else [{messageHeadline: $s, messageBody: $b}] end))}' > "$1/commits.json"
+}
+# scen <name> [head] — a fresh scenario directory; prints its path.
+scen() {
+    local d="$WORK/sc-$1"
+    rm -rf "$d"; mkdir -p "$d/tmp"
+    printf '%s\n' "${2:-abc1234def5678}" > "$d/head"
+    : > "$d/runs.tsv"; : > "$d/stats.tsv"; : > "$d/comments"; : > "$d/gh.log"; : > "$d/out"
+    mk_commits "$d"
+    echo "$d"
+}
+# run_step <script> <dir> [VAR=val…] — a step body the way GitHub runs it.
+run_step() {
+    local s="$1" d="$2"; shift 2
+    env FAKE_DIR="$d" RUNNER_TEMP="$d/tmp" GITHUB_OUTPUT="$d/out" REPO=o/r PR_NUMBER=7 GATE_WHO=test-who \
+        GATE_SETTLE_SECS=0 GATE_INTERVAL_SECS=0.02 GATE_TIMEOUT_SECS="${GATE_TEST_TIMEOUT:-30}" GH_TOKEN=x PATH="$FBIN:$PATH" \
+        "$@" bash --noprofile --norc -eo pipefail "$s" > "$d/stdout" 2>&1
+}
+g_result() { sed -n 's/^result=//p' "$1/out"; }
+
+# g_case <label> <dir> <want-result> [want-polls] [VAR=val…] — runs the gate,
+# prints a reason and returns 1 when the step failed, the result differs, the
+# poll count differs, or the gate ran `gh pr merge` itself.
+g_case() {
+    local label="$1" d="$2" want="$3" polls="${4-}"
+    if [ "$#" -ge 4 ]; then shift 4; else shift 3; fi
+    if ! run_step "$GATE_SH" "$d" "$@"; then
+        echo "$label: the gate step exited non-zero (it must report through its outputs): $(tail -n2 "$d/stdout" | tr '\n' ' ')"; return 1
+    fi
+    if [ "$(g_result "$d")" != "$want" ]; then
+        echo "$label: result '$(g_result "$d")', wanted '$want'"; return 1
+    fi
+    if [ -n "$polls" ] && [ "$(cat "$d/polls" 2>/dev/null)" != "$polls" ]; then
+        echo "$label: $(cat "$d/polls" 2>/dev/null) polls, wanted $polls"; return 1
+    fi
+    if grep -q 'pr merge' "$d/gh.log"; then
+        echo "$label: the gate itself ran gh pr merge"; return 1
+    fi
+    if [ "$want" != green ] && [ ! -s "$d/tmp/all-checks-gate.md" ]; then
+        echo "$label: not green, but no PR comment body was written (a silent hold)"; return 1
+    fi
+    if [ "$want" != green ] && ! grep -q '::warning::' "$d/stdout"; then
+        echo "$label: not green, but no ::warning:: was logged"; return 1
+    fi
+    if [ "$want" = green ] && [ -e "$d/tmp/all-checks-gate.md" ]; then
+        echo "$label: green, yet a comment body was written"; return 1
+    fi
+    return 0
+}
+# g_body <label> <dir> <fixed-string>… — the comment body names each string.
+g_body() {
+    local label="$1" d="$2" s; shift 2
+    for s in "$@"; do
+        grep -qF -- "$s" "$d/tmp/all-checks-gate.md" 2>/dev/null || { echo "$label: the comment body does not contain: $s"; return 1; }
+    done
+}
+
+# gate_exec_check <template> — 0 when every gate case holds on that template.
+gate_exec_check() {
+    local f="$1" rc=0 d out
+    GATE_SH="$WORK/gate-run.sh"
+    step_run "$f" "$GATE_STEP" > "$GATE_SH"
+    if [ ! -s "$GATE_SH" ]; then echo "could not slice the gate step's run block (renamed?)"; return 1; fi
+    run_all() {
+        # A. green: success, skipped and neutral runs and a success status.
+        d="$(scen a)"
+        printf 'lint\tcompleted\tsuccess\nmaestro\tcompleted\tskipped\ne2e\tcompleted\tneutral\n' > "$d/runs.tsv"
+        printf 'ci/legacy\tsuccess\n' > "$d/stats.tsv"
+        g_case "all green" "$d" green 2 || rc=1
+        [ "$(sed -n 's/^sha=//p' "$d/out")" = abc1234def5678 ] || { echo "all green: the sha output is not the head"; rc=1; }
+        # B. a failing run among passing ones: red on the first poll, named.
+        d="$(scen b)"
+        printf 'lint\tcompleted\tsuccess\nmaestro-e2e / Maestro e2e (iOS simulator)\tcompleted\tfailure\nunit\tin_progress\t\n' > "$d/runs.tsv"
+        g_case "a failing run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
+        g_body "a failing run" "$d" 'all-checks-gate sha=abc1234def5678' 'maestro-e2e / Maestro e2e (iOS simulator)' '(failure)' 'gh pr merge --auto 7' 'abc1234' || rc=1
+        # C. every other non-passing conclusion is red.
+        local c
+        for c in cancelled timed_out action_required stale startup_failure; do
+            d="$(scen c-$c)"; printf 'x\tcompleted\t%s\n' "$c" > "$d/runs.tsv"
+            g_case "a $c run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
+        done
+        # D. a failing status is red; an error status is red; a pending one waits.
+        d="$(scen d1)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tfailure\n' > "$d/stats.tsv"
+        g_case "a failing status" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1; g_body "a failing status" "$d" 'ci/legacy' || rc=1
+        d="$(scen d2)"; printf 'ci/legacy\terror\n' > "$d/stats.tsv"
+        g_case "an error status" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
+        d="$(scen d3)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tpending\n' > "$d/stats.tsv"
+        g_case "a pending status at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
+        g_body "a pending status at the timeout" "$d" 'ci/legacy' 'not all finished' 'treated as not green' || rc=1
+        # E. pending turns green: three polls (pending, then two identical).
+        d="$(scen e)"
+        printf 'unit\tin_progress\t\n' > "$d/runs.1.tsv"
+        printf 'unit\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "pending turning green" "$d" green 3 || rc=1
+        # F. a check that registers late restarts the stability wait.
+        d="$(scen f)"
+        printf 'a\tcompleted\tsuccess\n' > "$d/runs.1.tsv"
+        printf 'a\tcompleted\tsuccess\nb\tcompleted\tsuccess\n' > "$d/runs.tsv"; cp "$d/runs.tsv" "$d/runs.2.tsv"
+        g_case "a late-registering check" "$d" green 3 || rc=1
+        # G. no checks at all: green after the settle time (vacuous), but not
+        # before it (the checks may simply not have registered yet).
+        d="$(scen g1)"; g_case "no checks after the settle time" "$d" green 2 || rc=1
+        d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 GATE_TIMEOUT_SECS=2 || rc=1
+        # H. pending at the timeout: not green, named in the comment.
+        d="$(scen h)"; printf 'lint\tcompleted\tsuccess\nslow-e2e\tqueued\t\n' > "$d/runs.tsv"
+        g_case "pending at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
+        g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto 7' || rc=1
+        # I. the checks cannot be read at all: timeout, never green.
+        d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
+        g_body "unreadable checks" "$d" 'could not be read' || rc=1
+        # J. one failed read, then recovery: the failed poll does not count
+        # toward the two identical polls (fail, ok, ok).
+        d="$(scen j)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "a read that fails once" "$d" green 3 FAKE_FAIL_POLLS=1 || rc=1
+        # K. the job's own check is ignored; without the ignore it is waited on.
+        d="$(scen k1)"; printf 'lint\tcompleted\tsuccess\nauto-merge\tin_progress\t\n' > "$d/runs.tsv"
+        g_case "own check ignored" "$d" green 2 GATE_IGNORE=auto-merge || rc=1
+        d="$(scen k2)"; printf 'lint\tcompleted\tsuccess\nauto-merge\tin_progress\t\n' > "$d/runs.tsv"
+        g_case "own check not ignored" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
+        # L. the head moves between polls: the wait restarts on the new head,
+        # and the sha output is the head that was gated.
+        d="$(scen l)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
+        g_case "a head that moves" "$d" green 3 || rc=1
+        [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a head that moves: the sha output is not the final head"; rc=1; }
+        # M. a red head that a sibling workflow repairs by pushing a commit: the
+        # wait goes on, and the repaired head is gated and arms (#696 f3).
+        d="$(scen m)"; printf 'lint\tcompleted\tfailure\n' > "$d/runs.1.tsv"
+        printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
+        g_case "a red head repaired by a push" "$d" green 3 || rc=1
+        [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a red head repaired by a push: the sha output is not the repaired head"; rc=1; }
+        # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline, after more
+        # than one poll, with the comment naming the check.
+        d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head that stays put: gave up after $(cat "$d/polls") poll(s) instead of waiting for the head to move"; rc=1; }
+        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
+        # O. a red head with every check completed and no repair coming: red
+        # after the red grace (1s here), long before the 8s deadline (#696 d1).
+        d="$(scen o)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        local t0=$SECONDS
+        g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=8 || rc=1
+        [ $((SECONDS - t0)) -le 5 ] || { echo "a red head with every check completed: took $((SECONDS - t0))s, so red waited for the deadline instead of the red grace"; rc=1; }
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head with every check completed: reported red on the first poll, with no grace"; rc=1; }
+        # Q. a failed check beside one still running: a sibling repair workflow
+        # may yet push, so even a zero grace does not end the wait (d1).
+        d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
+        g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=2 || rc=1
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 3 ] || { echo "a red head with a check still running: gave up after $(cat "$d/polls") poll(s) while a check was still running"; rc=1; }
+        # P. the head moves AFTER the settle time has already passed since gate
+        # start, onto a head with no checks yet: green only after the NEW head's
+        # own settle time (settle 2s from first seeing it, 0.5s polls), never on
+        # zero checks at once (#696 d2). SECONDS ticks on whole wall-clock
+        # seconds, so the boundary is poll-count, not time: head B is first seen
+        # at poll 7, and SECONDS - seen_at cannot reach 2 by poll 8 (polls are
+        # 0.5s apart), so the correct gate is never green before poll 9, while
+        # the settle-from-gate-start mutant is green at exactly poll 8.
+        d="$(scen p)"; : > "$d/runs.tsv"
+        local i; for i in 1 2 3 4 5 6; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
+        printf 'bbb2222\n' > "$d/head"
+        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=2 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=10 || rc=1
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 9 ] || { echo "a repaired head with no checks yet: green after $(cat "$d/polls") polls, before the new head's own settle time"; rc=1; }
+    }
+    run_all
+    return "$rc"
+}
+
+# enqueue_exec_check <cadence-template> — the enqueue step's guards.
+enqueue_exec_check() {
+    local f="$1" rc=0 d s="$WORK/enqueue-run.sh" url=https://github.com/o/r/pull/7 subj
+    subj="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CODEGEN")"
+    [ -n "$subj" ] || { echo "no CODEGEN_SUBJECT in the codegen template"; return 1; }
+    step_run "$f" "$ENQ_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice the enqueue step's run block (renamed?)"; return 1; fi
+    d="$(scen q1)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, green: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+    elif ! grep -qxF "pr merge --auto $url" "$d/gh.log" || [ "$(grep -c 'pr merge' "$d/gh.log")" != 1 ]; then
+        echo "enqueue, green: gh did not receive exactly one 'pr merge --auto <url>': $(grep 'pr merge' "$d/gh.log")"; rc=1
+    fi
+    d="$(scen q2)"; printf 'CLOSED\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, PR closed: the step failed, it should exit 0 with a notice"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, PR closed: ran gh pr merge"; rc=1; fi
+    d="$(scen q3)"; printf 'OPEN\n' > "$d/state"; printf 'fff9999\n' > "$d/prhead"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved: the step succeeded, it must fail so the move is not silent"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, head moved: ran gh pr merge on an ungated commit"; rc=1
+    elif ! grep -q '::error::' "$d/stdout"; then echo "enqueue, head moved: no ::error:: was logged"; rc=1; fi
+    d="$(scen q4)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    printf '**%s.** Review it.\n' "$HOLD_PHRASE" > "$d/comments"
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, codegen hold: the step failed, it should exit 0 with a notice"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, codegen hold: armed a PR the codegen workflow held for a human"; rc=1; fi
+    # f4: the hold fails closed. A substantive codegen commit with NO comment
+    # (the comment failed to post) is held; a non-substantive one (the trailer)
+    # arms; a PR with no codegen commit arms; commits that cannot be read hold.
+    d="$(scen q5)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    mk_commits "$d" "$subj" 'Regenerated by the repo codegen command.'
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, substantive codegen, no comment: the step failed, it should exit 0 with a notice"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, substantive codegen, no comment: armed unreviewed generated code"; rc=1; fi
+    d="$(scen q6)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    mk_commits "$d" "$subj" $'Regenerated by the repo codegen command.\n\nCodegen-Review: not-required'
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, non-substantive codegen: the step failed"; rc=1
+    elif ! grep -qxF "pr merge --auto $url" "$d/gh.log"; then echo "enqueue, non-substantive codegen: did not arm a PR whose codegen commit carries the trailer"; rc=1; fi
+    d="$(scen q7)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; : > "$d/commits.fail"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, unreadable commits: the step succeeded, it must fail"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, unreadable commits: armed without being able to rule out a codegen hold"; rc=1; fi
+    d="$(scen q8)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; printf '{"commits":[]}\n' > "$d/commits.json"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, empty commit list: the step succeeded, it must fail"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, empty commit list: armed"; rc=1; fi
+    return "$rc"
+}
+
+# comment_exec_check <template> — one comment per head SHA.
+comment_exec_check() {
+    local f="$1" rc=0 d s="$WORK/comment-run.sh" url=https://github.com/o/r/pull/7
+    step_run "$f" "$COMMENT_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice the comment step's run block (renamed?)"; return 1; fi
+    d="$(scen m1)"; printf '<!-- all-checks-gate sha=abc1234 -->\n**x: not enqueued.**\n' > "$d/tmp/all-checks-gate.md"
+    if ! run_step "$s" "$d" PR_URL="$url"; then echo "comment: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+    elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ] || ! grep -qF -- "--body-file $d/tmp/all-checks-gate.md" "$d/gh.log"; then
+        echo "comment: gh did not receive exactly one 'pr comment --body-file <body>': $(grep 'pr comment' "$d/gh.log")"; rc=1; fi
+    d="$(scen m2)"; printf '<!-- all-checks-gate sha=abc1234 -->\n**x: not enqueued.**\n' > "$d/tmp/all-checks-gate.md"
+    printf 'earlier\n<!-- all-checks-gate sha=abc1234 -->\n**x: not enqueued.**\n' > "$d/comments"
+    if ! run_step "$s" "$d" PR_URL="$url"; then echo "comment, repeat: the step failed"; rc=1
+    elif grep -q '^pr comment' "$d/gh.log"; then echo "comment, repeat: commented twice for the same head"; rc=1; fi
+    d="$(scen m3)"; printf '<!-- all-checks-gate sha=def5678 -->\n**x: not enqueued.**\n' > "$d/tmp/all-checks-gate.md"
+    printf '<!-- all-checks-gate sha=abc1234 -->\nold head\n' > "$d/comments"
+    if ! run_step "$s" "$d" PR_URL="$url"; then echo "comment, new head: the step failed"; rc=1
+    elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ]; then echo "comment, new head: a new head must get its own comment"; rc=1; fi
+    return "$rc"
+}
+
+# gate_static_check <template> <dep|cad> — ordering, tokens, permissions, guards.
+gate_static_check() {
+    local f="$1" which="$2" rc=0 gate_ln mint_ln pr_ln enq_ln txt n t green='steps.gate.outputs.result == '"'green'"
+    gate_ln="$(grep -nF "      - name: $GATE_STEP" "$f" | head -1 | cut -d: -f1)"
+    mint_ln="$(grep -nE 'actions/create-github-app-token@' "$f" | head -1 | cut -d: -f1)"
+    if [ -z "$gate_ln" ] || [ -z "$mint_ln" ]; then echo "$which: could not locate the gate and mint steps"; return 1; fi
+    txt="$(step_text "$f" "$GATE_STEP")"
+    grep -qE '^        id: gate$' <<<"$txt" || { echo "$which: the gate step has no 'id: gate'"; rc=1; }
+    if grep -qE 'app_token' <<<"$txt"; then echo "$which: the gate step reads the App token; it reads with the built-in token"; rc=1; fi
+    grep -qE '^          GH_TOKEN: \$\{\{ (secrets\.GITHUB_TOKEN|github\.token) \}\}$' <<<"$txt" \
+        || { echo "$which: the gate step's GH_TOKEN is not the built-in token"; rc=1; }
+    n="$(grep -oE 'GATE_TIMEOUT_SECS:-[0-9]+' <<<"$(step_run "$f" "$GATE_STEP")" | grep -oE '[0-9]+$')"
+    if [ -z "$n" ] || [ "$n" -ge 3300 ] || [ "$n" -lt 600 ]; then
+        echo "$which: the gate's default timeout (${n:-none}s) must be under the App token's one-hour life (and long enough to be useful)"; rc=1
+    fi
+    for t in 'checks: read' 'statuses: read'; do
+        grep -qF -- "$t" <<<"$(grep -vE '^[[:space:]]*#' "$f")" || { echo "$which: no '$t' permission for the gate"; rc=1; }
+    done
+    t="$(grep -E '^[[:space:]]*[a-z-]+:[[:space:]]*write' <<<"$(grep -vE '^[[:space:]]*#' "$f")" || true)"
+    if [ -n "$t" ]; then echo "$which: a permissions block grants write to the built-in token"; rc=1; fi
+    if [ "$which" = dep ]; then
+        [ "$gate_ln" -lt "$mint_ln" ] || { echo "dep: the App token is minted before the gate; a long wait would spend its hour"; rc=1; }
+        for t in "Enqueue minor/patch" "Auto-merge minor/patch once checks pass"; do
+            grep -qF -- "$green" <<<"$(step_text "$f" "$t")" || { echo "dep: step '$t' is not gated on $green"; rc=1; }
+        done
+        grep -qE '^    timeout-minutes: [0-9]+' "$f" || { echo "dep: the job has no timeout-minutes covering the gate's wait"; rc=1; }
+        # n2: the concurrency group is on the JOB (4-space indent), keyed on the PR
+        # number, cancelling superseded runs; never at workflow level.
+        grep -qE '^    concurrency:$' "$f" || { echo "dep: no job-level concurrency"; rc=1; }
+        grep -qF '      group: dependabot-auto-merge-${{ github.event.pull_request.number }}' "$f" || { echo "dep: the concurrency group is not keyed on the PR number"; rc=1; }
+        grep -qE '^      cancel-in-progress: true$' "$f" || { echo "dep: concurrency does not cancel superseded runs"; rc=1; }
+        grep -qE '^concurrency:' "$f" && { echo "dep: a workflow-level concurrency would let a skipped App-push run cancel the gating run"; rc=1; }
+    else
+        pr_ln="$(grep -nF "      - name: Open the refresh PR" "$f" | head -1 | cut -d: -f1)"
+        enq_ln="$(grep -nF "      - name: $ENQ_STEP" "$f" | head -1 | cut -d: -f1)"
+        if [ -z "$pr_ln" ] || [ -z "$enq_ln" ] || ! [ "$pr_ln" -lt "$gate_ln" ] || ! [ "$gate_ln" -lt "$enq_ln" ]; then
+            echo "cad: the steps are not ordered PR, gate, enqueue"; rc=1
+        fi
+        grep -qF -- "$green" <<<"$(step_text "$f" "$ENQ_STEP")" || { echo "cad: the enqueue step is not gated on $green"; rc=1; }
+        grep -qF -- "$HOLD_PHRASE" <<<"$(step_text "$f" "$ENQ_STEP")" || { echo "cad: the enqueue step does not look for the codegen human-review phrase"; rc=1; }
+        [ "$(grep -cF 'timeout-minutes: 60' "$f")" -ge 1 ] || { echo "cad: open-pr's timeout-minutes does not cover the gate's wait"; rc=1; }
+        [ "$(grep -cE 'gh pr merge' <<<"$(grep -vE '^[[:space:]]*#' "$f")")" -ge 1 ] || { echo "cad: no gh pr merge"; rc=1; }
+        # every code line that runs gh pr merge lives in the enqueue step or the
+        # gate's own comment text; no other step may enqueue.
+        local steps_with
+        steps_with="$(awk '/^      - name:/ { name = $0 } /^[[:space:]]*#/ { next } /gh pr merge/ { print name }' "$f" | sort -u)"
+        if [ "$(grep -vcF -e "      - name: $ENQ_STEP" -e "      - name: $GATE_STEP" <<<"$steps_with")" != 0 ]; then
+            echo "cad: a step other than the enqueue step mentions gh pr merge: $steps_with"; rc=1
+        fi
+    fi
+    return "$rc"
+}
+
+# phrase pin: the codegen workflow writes what the cadence enqueue step reads.
+codegen_phrase_check() {
+    local a b
+    a="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CODEGEN" | head -n1)"
+    b="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CADENCE" | head -n1)"
+    if [ -z "$a" ] || [ "$a" != "$b" ]; then
+        echo "the codegen subject differs between the templates (codegen '$a', impl '$b'); the enqueue step would not recognise codegen's commit"; return 1
+    fi
+    if ! grep -qF 'Codegen-Review: not-required' "$CODEGEN" || ! grep -qF 'Codegen-Review: not-required' "$CADENCE"; then
+        echo "the Codegen-Review: not-required trailer is not spelled in both templates"; return 1
+    fi
+    # the trailer is added only on the non-substantive path
+    if ! grep -qF '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' "$CODEGEN"; then
+        echo "the codegen commit does not add the trailer only when the change is not substantive"; return 1
+    fi
+    if [ "$(grep -cF -- "$HOLD_PHRASE" "$CODEGEN")" -lt 2 ]; then
+        echo "the codegen template does not write '$HOLD_PHRASE' in both its comment paths; the cadence enqueue step would arm a PR held for a human"; return 1
+    fi
+}
+
+echo "all-checks gate (executed):"
+for pair in "dep:$TEMPLATE" "cad:$CADENCE"; do
+    w="${pair%%:*}"; t="${pair#*:}"
+    for fn in gate_exec_check comment_exec_check; do
+        if out="$($fn "$t")"; then ok "$w: $fn"; else while IFS= read -r l; do bad "$w: $l"; done <<<"$out"; fi
+    done
+    if out="$(gate_static_check "$t" "$w")"; then ok "$w: static pins (order, built-in token, permissions, timeout, green condition)"
+    else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
+done
+if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
+if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
+
+# run_check <fn> <file> <dep|cad> — one check at the mutant timeout (4s).
+run_check() {
+    if [ "$1" = gate_static_check ]; then "$1" "$2" "$3" >/dev/null; else GATE_TEST_TIMEOUT=4 "$1" "$2" >/dev/null 2>&1; fi
+}
+# baseline_ok <dep|cad> <fn> — the check on the UNMODIFIED template at the mutant
+# timeout, once per template and check. A failing baseline is reported with `bad`
+# (once) and returns 1, so the caller scores none of that check's mutants: they
+# would all read as caught for a reason unrelated to them (#696 f9).
+baseline_ok() {
+    local f="$WORK/baseline-$1-$2" src="$TEMPLATE"
+    [ "$1" = cad ] && src="$CADENCE"
+    if [ ! -e "$f" ]; then
+        if run_check "$2" "$src" "$1"; then echo 0 > "$f"; else echo 1 > "$f"; bad "baseline ($1: $2) FAILS on the unmodified template at the mutant timeout; its mutants are not scored"; fi
+    fi
+    [ "$(cat "$f")" = 0 ]
+}
+# gmutate <name> <dep|cad> <from> <to> <check-fn> [check-arg] — LITERAL, first
+# occurrence only; the mutant must change the file and the check must fail.
+gmutate() {
+    # GATE_SKIP_MUTANTS=1 runs only the cases (to loop them for flakiness); CI never sets it.
+    [ -z "${GATE_SKIP_MUTANTS:-}" ] || return 0
+    local name="$1" which="$2" src="$TEMPLATE" m="$WORK/gmutant.yml" rc
+    [ "$which" = cad ] && src="$CADENCE"
+    FROM="$3" TO="$4" perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
+    if cmp -s "$m" "$src"; then
+        bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
+    fi
+    baseline_ok "$which" "$5" || return 0
+    run_check "$5" "$m" "$which"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
+    else ok "mutation ($which: $name) fails the check"; fi
+}
+for w in dep cad; do
+    gmutate "skipped not passing" $w '$3 == "success" || $3 == "skipped" || $3 == "neutral"' '$3 == "success" || $3 == "neutral"' gate_exec_check
+    gmutate "neutral not passing" $w '$3 == "success" || $3 == "skipped" || $3 == "neutral"' '$3 == "success" || $3 == "skipped"' gate_exec_check
+    gmutate "an error status passes" $w 'if ($2 == "success") v = "pass"' 'if ($2 == "success" || $2 == "error") v = "pass"' gate_exec_check
+    gmutate "a failing status passes" $w 'if ($2 == "success") v = "pass"' 'v = "pass"; if ($2 == "success") v = "pass"' gate_exec_check
+    gmutate "a pending status fails" $w 'else if ($2 == "pending") v = "pending"' 'else if ($2 == "pending") v = "fail"' gate_exec_check
+    gmutate "an unfinished run passes" $w 'if ($2 != "completed") v = "pending"' 'if ($2 != "completed") v = "pass"' gate_exec_check
+    gmutate "no two-identical-polls rule" $w '[ "$sig" = "$prev" ]' 'true' gate_exec_check
+    gmutate "no settle time" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' 'true' gate_exec_check
+    gmutate "settle measured from gate start" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' '[ "$SECONDS" -ge "$settle" ]' gate_exec_check
+    gmutate "no red grace" $w '[ $((SECONDS - red_since)) -ge "$red_grace" ]' 'false' gate_exec_check
+    gmutate "red grace ignores a running check" $w $'if [ -n "$pending" ]; then\n                  red_since=""' $'if false; then\n                  red_since=""' gate_exec_check
+    gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=green' gate_exec_check
+    gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=timeout' gate_exec_check
+    gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
+    gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
+    gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
+    gmutate "no re-arm line in the comment" $w '\`gh pr merge --auto ${PR_NUMBER}\`' 'it' gate_exec_check
+    gmutate "the head left out of the signature" $w 'sig="$head_sha"$'"'"'\n'"'"'"$rows"' 'sig="$rows"' gate_exec_check
+    gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
+done
+gmutate "the green condition dropped from a merge step" dep "&& steps.gate.outputs.result == 'green'" '' gate_static_check
+gmutate "enqueue ignores a closed PR" cad 'if [ "$pr_state" != OPEN ]; then' 'if false; then' enqueue_exec_check
+gmutate "enqueue ignores a moved head" cad 'if [ "$pr_head" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
+gmutate "enqueue ignores the codegen hold" cad "if grep -qF -- '$HOLD_PHRASE' <<<\"\$comments\"; then" 'if false; then' enqueue_exec_check
+gmutate "enqueue ignores a codegen commit without the trailer" cad 'if [ -n "$held" ]; then' 'if false; then' enqueue_exec_check
+gmutate "enqueue arms on an empty commit list" cad '|| [ -z "$commits" ]; then' '|| false; then' enqueue_exec_check
+gmutate "enqueue tolerates an unreadable commit list" cad $'not enqueuing."\n            exit 1\n          fi\n          held=' $'not enqueuing."\n            true\n          fi\n          held=' enqueue_exec_check
+gmutate "enqueue reads the trailer from the wrong key" cad 'Codegen-Review: not-required")) != null' 'Codegen-Review: required")) != null' enqueue_exec_check
+gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' }}" "if: \${{ always() }}" gate_static_check
+gmutate "gate reads with the App token" cad $'          GH_TOKEN: ${{ github.token }}\n          REPO:' $'          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          REPO:' gate_static_check
+gmutate "gate timeout past the token's hour" cad 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "concurrency does not cancel" dep '      cancel-in-progress: true' '      cancel-in-progress: false' gate_static_check
+gmutate "concurrency not keyed on the PR" dep 'group: dependabot-auto-merge-${{ github.event.pull_request.number }}' 'group: dependabot-auto-merge' gate_static_check
+gmutate "concurrency moved to the workflow" dep $'    concurrency:\n      group:' $'concurrency:\n      group:' gate_static_check
+gmutate "the gate step loses its id" dep $'        id: gate\n' '' gate_static_check
+# The mint moved ahead of the gate: cut the mint step and re-insert it before
+# the gate's leading comment.
+m="$WORK/gmutant.yml"
+perl -0777 -pe 'if (s/(      - name: Mint GitHub App token\n.*?private-key[^\n]*\n\n)//s) { $mint = $1; s/(      # Wait for EVERY check)/$mint$1/ }' "$TEMPLATE" > "$m"
+if cmp -s "$m" "$TEMPLATE"; then
+    bad "mutation (dep: App token minted before the gate) changed nothing, so it proves nothing"
+elif gate_static_check "$m" dep >/dev/null; then
+    bad "mutation (dep: App token minted before the gate) PASSED the check"
+else
+    ok "mutation (dep: App token minted before the gate) fails the check"
+fi
+
+# Self-check of the baseline guard (#696 f9). (1) A check that fails on the
+# unmodified template makes baseline_ok report `bad` and return 1, so its
+# mutants are never scored; `bad` is stubbed in a subshell so this proof does not
+# fail the suite. (2) A null mutant (a comment-word edit in the gate) passes
+# gate_exec_check at the 4s mutant timeout on both templates: were the baseline
+# not honest at that timeout, this would read as "caught".
+if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
+    always_fails() { return 1; }
+    out="$( bad() { echo BADCALLED; }; baseline_ok dep always_fails; echo "rc=$?" )"
+    if [[ "$out" == *BADCALLED* && "$out" == *rc=1 ]]; then ok "baseline guard: a failing baseline is reported and its mutants are skipped"
+    else bad "baseline guard did not fire on a failing baseline: $out"; fi
+    for w in dep cad; do
+        src="$TEMPLATE"; [ "$w" = cad ] && src="$CADENCE"
+        m="$WORK/nullmutant.yml"
+        FROM='path-filtered workflow' TO='path-filtered pipeline' perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
+        if cmp -s "$m" "$src"; then bad "null mutant ($w) changed nothing (comment reworded?)"
+        elif run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant timeout"
+        else bad "null mutant ($w) FAILED gate_exec_check at the mutant timeout: the baseline is not honest, so every mutant would read as caught"; fi
+    done
+fi
 
 exit "$fail"

@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 11
+# TEMPLATE: deps-cadence-impl · version 12
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -45,6 +45,24 @@
 #            the patch against paths re-derived from LANES, applies it with
 #            hooks off, and only then mints the App token, commits, pushes,
 #            opens the PR and enqueues it.
+# Version 12 (impl version, #696): open-pr no longer enqueues straight after
+# `gh pr create`. Auto-merge and the merge queue wait only for the repo's
+# REQUIRED checks, so a refresh PR could merge over a failing non-required
+# check. A gate step now waits (up to 45 minutes) for every check run and
+# commit status on the PR head to conclude, and the PR is enqueued only when
+# each is success, skipped or neutral. A failing check, or one still pending at
+# the timeout, enqueues nothing and the PR gets a comment naming it and saying
+# how to re-arm (`gh pr merge --auto <N>`). A red head is not final while a
+# check is still running: sibling workflows (codegen) run as checks on that head
+# and may push a repair, so the gate waits; once every check has completed, one
+# failed and the head stayed put for the 5 minute red grace, it reports red. The
+# settle time counts from when the current head was first seen, and the
+# deadline is fixed from the start of the step (a head move does not restart
+# it). The enqueue step fails closed on the codegen review hold
+# (the `Codegen-Review: not-required` trailer deps-cadence-codegen version 6
+# writes into its commit). The caller (deps-cadence.yml version 4) must grant
+# checks and statuses: read. A rendered copy keeps the old enqueue-immediately
+# behaviour until it is re-synced with setup-deps.
 # Version 11 (impl version, #669): open-pr's validate step checks what a patch
 # changes INSIDE each allowed file (see "The refresh's patch is UNTRUSTED"),
 # and a bun lane's allowed manifests are its workspace members, not any
@@ -73,7 +91,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 11
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 12
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -96,6 +114,9 @@
 #   - A failed refresh FAILS THE JOB. A skipped lane is a silent stale month.
 #   - Only the lanes' own manifest and lockfile paths are staged.
 #   - No --label: a label the repo lacks makes `gh pr create` fail.
+#   - EVERY check on the PR head must be green before enqueueing, not only the
+#     required ones (the gate step), and a failing or unfinished one is
+#     commented on the PR, never dropped silently.
 #   - Plain `gh pr merge --auto`, no method flag: the merge queue picks the
 #     method, and a method flag stops the PR entering the queue.
 #   - An EPHEMERAL GITHUB-HOSTED runner only. The secrets are referenced only
@@ -1049,9 +1070,14 @@ jobs:
     needs: [plan, refresh]
     if: ${{ needs.plan.outputs.skip != 'true' && needs.refresh.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
+    # checks and statuses: read are for the all-checks gate (version 12); the
+    # built-in token still grants no write.
     permissions:
       contents: read
+      pull-requests: read # the gate reads the PR's head (a private repo 404s without it)
+      checks: read
+      statuses: read
     env:
       LANES: "{{LANES}}"
     steps:
@@ -1552,7 +1578,8 @@ jobs:
           client-id: ${{ secrets.PLATFORM_WRITER_APP_CLIENT_ID }}
           private-key: ${{ secrets.PLATFORM_WRITER_APP_PRIVATE_KEY }}
 
-      - name: Open the refresh PR and enqueue it
+      - name: Open the refresh PR
+        id: pr
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           APP_SLUG: ${{ steps.app_token.outputs.app-slug }}
@@ -1600,8 +1627,226 @@ jobs:
           url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$BRANCH" \
             --title "$title" --body-file "$RUNNER_TEMP/body.md")"
           echo "Opened $url"
-          # Plain --auto: the merge queue runs the required checks and picks
-          # the method. A method flag or --delete-branch keeps it out of the
-          # queue.
-          gh pr merge --auto "$url"
-          echo "Enqueued: $url merges when the queue goes green."
+          # Enqueueing is the next steps' job, once every check is green.
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "number=${url##*/}" >> "$GITHUB_OUTPUT"
+
+      # Wait for EVERY check on the PR head, not just the required ones (version
+      # 12). Auto-merge and the merge queue gate only on the repo's REQUIRED
+      # checks, so a refresh PR could merge over a failing non-required check
+      # (an expensive, path-filtered or self-hosted mobile e2e suite). This step
+      # polls the head's check runs and commit statuses and decides green, red
+      # or timeout. It uses the built-in READ-ONLY token (checks: read,
+      # statuses: read on this job), never the App token, because an App's
+      # permissions need not include checks. The App token was minted before
+      # the push and lives one hour, so the wait is capped at 45 minutes; a
+      # check still pending then is not green. Not green enqueues nothing and
+      # the last step comments why.
+      - name: Wait for every check on the PR head
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          GATE_WHO: deps-cadence
+        run: |
+          set -euo pipefail
+          # Every check run and commit status on the PR head must be in a passing
+          # conclusion (success, skipped or neutral) before the caller arms auto-merge;
+          # auto-merge alone waits only for the repo's REQUIRED checks. Outputs: result
+          # (green, red or timeout) and sha. Not green writes the PR comment to
+          # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
+          # The head is re-read every poll: a push that moves it restarts the settle time
+          # and the two-stable-polls rule, but NOT the deadline, which runs from the start
+          # of this step (it must stay under the App token's hour and the job's timeout).
+          # The result at the deadline is final: `red` if the current head has a failed
+          # check, `timeout` if its checks are pending, unreadable, or all passing but
+          # not yet settled. A repair pushed after that is not gated and needs
+          # `gh pr merge --auto <N>`.
+          timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
+          interval="${GATE_INTERVAL_SECS:-30}"
+          settle="${GATE_SETTLE_SECS:-120}"
+          red_grace="${GATE_RED_GRACE_SECS:-300}"
+          ignore="${GATE_IGNORE:-}"
+          body="$RUNNER_TEMP/all-checks-gate.md"
+
+          # One read of the head's checks: sets head_sha and rows (name, verdict,
+          # conclusion). Any failed read returns 1: an unread check is not a green one.
+          snapshot() {
+            head_sha="" rows=""
+            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || return 1
+            runs="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+            stats="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/status?per_page=100" \
+              --jq '.statuses[] | [.context, .state] | @tsv')" || return 1
+            rows="$({
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 != "completed") v = "pending"
+                  else if ($3 == "success" || $3 == "skipped" || $3 == "neutral") v = "pass"
+                  print $1 "\t" v "\t" ($3 == "" ? $2 : $3)
+                }' <<<"$runs"
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 == "success") v = "pass"
+                  else if ($2 == "pending") v = "pending"
+                  print $1 "\t" v "\t" $2
+                }' <<<"$stats"
+            } | sort)"
+          }
+
+          SECONDS=0
+          prev="" result="" head_sha="" rows="" fails="" pending=""
+          seen_head="" seen_at=0 red_since=""
+          while :; do
+            fails="" pending=""
+            if snapshot; then
+              # The settle time runs from when THIS head was first seen, not from the
+              # start of the step: a repaired head whose checks have not registered yet
+              # must not read green on zero checks. The red grace runs from red_since,
+              # set once every check on the current head has completed and at least one
+              # failed, and cleared by a pending check, an all-passing read or a head move.
+              if [ "$head_sha" != "$seen_head" ]; then
+                seen_head="$head_sha"; seen_at="$SECONDS"; red_since=""; prev=""
+              fi
+              fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+              pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+              if [ -n "$fails" ]; then
+                # Red is not final while the head can still move: a sibling workflow
+                # (lockfile sync, codegen) repairs a red head by pushing a commit with
+                # the App token, and that push starts no new gate. Those workflows run
+                # as checks on this same head, so while any check is still running the
+                # head may yet be repaired and the wait goes on. Once EVERY check has
+                # completed, at least one failed and the head has stayed put for the red
+                # grace period, nobody is coming: report red now, not at the deadline.
+                prev=""
+                if [ -n "$pending" ]; then
+                  red_since=""
+                else
+                  [ -n "$red_since" ] || red_since="$SECONDS"
+                  if [ $((SECONDS - red_since)) -ge "$red_grace" ]; then
+                    result=red; break
+                  fi
+                fi
+              elif [ -n "$pending" ]; then
+                prev=""; red_since=""
+              else
+                # Concluded on two polls in a row with the same head and the same set of
+                # checks, after the settle time counted from when this head was first
+                # seen: a check that registers late (a chained or path-filtered workflow)
+                # breaks the match and restarts the wait.
+                red_since=""
+                sig="$head_sha"$'\n'"$rows"
+                if [ $((SECONDS - seen_at)) -ge "$settle" ] && [ "$sig" = "$prev" ]; then
+                  result=green; break
+                fi
+                prev="$sig"
+              fi
+            else
+              echo "::warning::Could not read the checks on PR #${PR_NUMBER}; retrying."
+              prev=""
+            fi
+            if [ "$SECONDS" -ge "$timeout_secs" ]; then
+              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              break
+            fi
+            sleep "$interval"
+          done
+
+          { echo "result=$result"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+          if [ "$result" = green ]; then
+            echo "Every check on ${head_sha} is passing, skipped or neutral."
+            exit 0
+          fi
+          {
+            echo "<!-- all-checks-gate sha=${head_sha} -->"
+            if [ "$result" = red ]; then
+              echo "**${GATE_WHO}: not enqueued, a check on \`${head_sha:0:7}\` failed.** Auto-merge only waits for the repo's required checks, so this workflow waits for every check on the PR head and enqueues only when none is failing."
+              echo
+              echo "$fails"
+            else
+              echo "**${GATE_WHO}: not enqueued, the checks on \`${head_sha:0:7}\` had not all finished after $((timeout_secs / 60)) minutes.** A check that has not concluded is treated as not green."
+              echo
+              if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
+            fi
+            echo
+            echo "Fix or re-run the check, then enqueue with \`gh pr merge --auto ${PR_NUMBER}\`."
+          } > "$body"
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
+
+      # Plain --auto: the merge queue runs the required checks and picks the
+      # method. A method flag or --delete-branch keeps it out of the queue.
+      # Skipped, with a notice, when the PR is no longer open, and refused (a
+      # failed step) when the head moved after the gate read it, so a commit
+      # nobody gated is never enqueued.
+      #
+      # The codegen human-review hold FAILS CLOSED here (#696). Under impl
+      # version 11 this workflow armed auto-merge at PR open and codegen
+      # disarmed it before pushing a substantive regeneration; that disarmed
+      # state was the hold. Now this step arms only after codegen has run, so
+      # the disarm holds nothing. Instead deps-cadence-codegen (version 6)
+      # writes its verdict INTO its commit: only a non-substantive regeneration
+      # carries the `Codegen-Review: not-required` trailer. This step reads the
+      # PR's commits and arms only if every commit with the codegen subject
+      # carries that trailer. A commit list it cannot read fails the step
+      # (never arms), and the review comment codegen posts is a second reason to
+      # hold. CODEGEN_SUBJECT below is spelled identically in the codegen
+      # template; scripts/test-auto-merge-policy.sh pins that. Everything is
+      # read before `gh pr merge` runs.
+      - name: Enqueue the PR now that every check is green
+        if: ${{ steps.gate.outputs.result == 'green' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+          CODEGEN_SUBJECT: "chore(codegen): regenerate for monthly lockfile refresh"
+        run: |
+          set -euo pipefail
+          read -r pr_state pr_head < <(gh pr view "$PR_URL" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"')
+          if [ "$pr_state" != OPEN ]; then
+            echo "::notice::$PR_URL is $pr_state; nothing to enqueue."
+            exit 0
+          fi
+          if [ "$pr_head" != "$GATE_SHA" ]; then
+            echo "::error::The head moved from $GATE_SHA to $pr_head after its checks were read; not enqueuing a commit nobody gated. Once its checks pass, enqueue with: gh pr merge --auto $PR_URL"
+            exit 1
+          fi
+          if ! commits="$(gh pr view "$PR_URL" --json commits \
+            --jq '.commits[] | [.messageHeadline, ((.messageBody | split("\n") | index("Codegen-Review: not-required")) != null)] | @tsv')" \
+            || [ -z "$commits" ]; then
+            echo "::error::Could not read the commits of $PR_URL, so a codegen review hold cannot be ruled out; not enqueuing."
+            exit 1
+          fi
+          held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$1 == s && $2 != "true"' <<<"$commits")"
+          if [ -n "$held" ]; then
+            echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and re-arms."
+            exit 0
+          fi
+          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
+          if grep -qF -- 'Regenerated code needs a human review before this PR is enqueued' <<<"$comments"; then
+            echo "::notice::$PR_URL carries a codegen human-review request; not enqueuing. A person re-arms it."
+            exit 0
+          fi
+          gh pr merge --auto "$PR_URL"
+          echo "Enqueued: $PR_URL merges when the queue goes green."
+
+      # Not green: say which check, and how to re-arm. One comment per head SHA
+      # (the body's first line is a marker), so a re-run does not repeat it.
+      - name: Comment why the PR was not enqueued
+        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          set -euo pipefail
+          marker="$(head -n1 "$RUNNER_TEMP/all-checks-gate.md")"
+          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
+          if grep -qF -- "$marker" <<<"$comments"; then
+            echo "Already commented for this head; nothing to add."
+            exit 0
+          fi
+          gh pr comment "$PR_URL" --body-file "$RUNNER_TEMP/all-checks-gate.md"

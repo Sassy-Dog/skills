@@ -1644,7 +1644,12 @@
 #      no self-hosted label) is a third property, and a fourth: the direct arm picks
 #      its merge method at run time (#628). Source-level, with mutation
 #      checks: the three regressions, the two runner mutants and the #628
-#      run-time merge-method mutants (listed in the script's header).
+#      run-time merge-method mutants (listed in the script's header). A fifth
+#      property (#696): the all-checks gate that this template and the
+#      deps-cadence impl run before arming auto-merge, executed against a fake gh
+#      (every check run and status on the head must be success, skipped or
+#      neutral; a failure or a timeout enqueues nothing and comments) with a
+#      mutant per guard.
 #  57. deps-cadence policy tests (scripts/test-deps-cadence-policy.sh) — the
 #      monthly lockfile-refresh templates (issue #509): one App-token credential
 #      with no GITHUB_TOKEN or PAT fallback, a failed refresh fails the job, no
@@ -2947,7 +2952,8 @@ fi
 
 # --- 56. auto-merge policy tests ------------------------------------------------
 # The auto-merge template merges only an explicit minor/patch and only on a
-# Dependabot-triggered run; everything else is held. Source-level, no network.
+# Dependabot-triggered run; everything else is held. Source-level, plus the
+# all-checks gate of both bot-merge templates executed against a fake gh. No network.
 if pg_gate scripts/test-auto-merge-policy.sh; then
     pass "auto-merge policy tests (scripts/test-auto-merge-policy.sh)"
 else

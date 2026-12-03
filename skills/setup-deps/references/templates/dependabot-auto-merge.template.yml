@@ -1,4 +1,4 @@
-# TEMPLATE: dependabot-auto-merge · version 7
+# TEMPLATE: dependabot-auto-merge · version 8
 # Rendered by sassy-dog:setup-deps.
 #   {{FACT}}              → replace with the detected/confirmed value
 #   # {{IF:FLAG}} ... # {{ENDIF}}
@@ -7,11 +7,24 @@
 #                           and every render is valid by construction.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 7
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 8
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
-# Policy: minor/patch merge automatically — the required checks are the gate.
+# Policy: minor/patch merge automatically once EVERY check on the PR head has
+# concluded passing (success, skipped or neutral), required or not (template
+# version 8). `--auto` and the merge queue wait only for REQUIRED checks, so
+# before version 8 a Dependabot PR could merge over a failing non-required
+# check. The gate step waits for all of them; a failing one, or one still
+# pending at the timeout, enqueues nothing and the PR gets a comment naming it
+# and saying how to re-arm. A red head is not final: the lockfile-sync workflows
+# repair it by pushing a commit with the App token, which starts no new gate here
+# (the actor is not dependabot). Those workflows run as checks on the red head,
+# so while any check is still running the gate keeps polling and gates the
+# repaired head; once every check has completed, one failed and the head stayed
+# put for a 5 minute red grace, it reports red. The settle time counts from when
+# the current head was first seen; the 45 minute deadline is fixed from the
+# start of the step. The required checks still gate the merge itself.
 # Semver-major is NEVER auto-merged; it gets a comment and waits for a human,
 # because a major is an API break that a green build does not disprove.
 #
@@ -58,11 +71,23 @@ on:
 permissions:
   contents: read
   pull-requests: read # fetch-metadata lists PR commits; a read-only token 403s without this
+  checks: read # the all-checks gate reads the head's check runs and statuses
+  statuses: read
 
 jobs:
   auto-merge:
     if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60 # the gate waits up to 45 minutes for the checks to conclude
+    # On the JOB, not the workflow (n2, #696): a newer run for the same PR
+    # (Dependabot rebased it) cancels the one still gating the old head, so
+    # superseded runs do not each hold a runner for up to 45 minutes or race
+    # the comment marker. A workflow-level group would also let the run an App
+    # push starts (whose job is skipped by the `if:` above) cancel the run that
+    # is gating.
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - name: Fetch Dependabot metadata
         id: meta
@@ -96,6 +121,154 @@ jobs:
           fi
           echo "App credentials present."
 
+      # Wait for EVERY check on the PR head, not just the required ones (template
+      # version 8). Auto-merge (`--auto`) and the merge queue gate only on the
+      # repo's REQUIRED checks, so a failing non-required check (an expensive,
+      # path-filtered or self-hosted suite) did not stop a bump from merging.
+      # This step polls the head's check runs and commit statuses and, with the
+      # built-in READ-ONLY token (checks: read, statuses: read), decides green,
+      # red or timeout. The App token is minted only after it, so a long wait
+      # never runs the one-hour token down. Its own job's check is ignored (it
+      # would wait on itself), and a check still pending at the timeout is not
+      # green. Not green enqueues nothing and the comment step below says why.
+      - name: Wait for every check on the PR head
+        id: gate
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GATE_WHO: dependabot-auto-merge
+          GATE_IGNORE: ${{ github.job }}
+        run: |
+          set -euo pipefail
+          # Every check run and commit status on the PR head must be in a passing
+          # conclusion (success, skipped or neutral) before the caller arms auto-merge;
+          # auto-merge alone waits only for the repo's REQUIRED checks. Outputs: result
+          # (green, red or timeout) and sha. Not green writes the PR comment to
+          # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
+          # The head is re-read every poll: a push that moves it restarts the settle time
+          # and the two-stable-polls rule, but NOT the deadline, which runs from the start
+          # of this step (it must stay under the App token's hour and the job's timeout).
+          # The result at the deadline is final: `red` if the current head has a failed
+          # check, `timeout` if its checks are pending, unreadable, or all passing but
+          # not yet settled. A repair pushed after that is not gated and needs
+          # `gh pr merge --auto <N>`.
+          timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
+          interval="${GATE_INTERVAL_SECS:-30}"
+          settle="${GATE_SETTLE_SECS:-120}"
+          red_grace="${GATE_RED_GRACE_SECS:-300}"
+          ignore="${GATE_IGNORE:-}"
+          body="$RUNNER_TEMP/all-checks-gate.md"
+
+          # One read of the head's checks: sets head_sha and rows (name, verdict,
+          # conclusion). Any failed read returns 1: an unread check is not a green one.
+          snapshot() {
+            head_sha="" rows=""
+            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || return 1
+            runs="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+            stats="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/status?per_page=100" \
+              --jq '.statuses[] | [.context, .state] | @tsv')" || return 1
+            rows="$({
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 != "completed") v = "pending"
+                  else if ($3 == "success" || $3 == "skipped" || $3 == "neutral") v = "pass"
+                  print $1 "\t" v "\t" ($3 == "" ? $2 : $3)
+                }' <<<"$runs"
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 == "success") v = "pass"
+                  else if ($2 == "pending") v = "pending"
+                  print $1 "\t" v "\t" $2
+                }' <<<"$stats"
+            } | sort)"
+          }
+
+          SECONDS=0
+          prev="" result="" head_sha="" rows="" fails="" pending=""
+          seen_head="" seen_at=0 red_since=""
+          while :; do
+            fails="" pending=""
+            if snapshot; then
+              # The settle time runs from when THIS head was first seen, not from the
+              # start of the step: a repaired head whose checks have not registered yet
+              # must not read green on zero checks. The red grace runs from red_since,
+              # set once every check on the current head has completed and at least one
+              # failed, and cleared by a pending check, an all-passing read or a head move.
+              if [ "$head_sha" != "$seen_head" ]; then
+                seen_head="$head_sha"; seen_at="$SECONDS"; red_since=""; prev=""
+              fi
+              fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+              pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+              if [ -n "$fails" ]; then
+                # Red is not final while the head can still move: a sibling workflow
+                # (lockfile sync, codegen) repairs a red head by pushing a commit with
+                # the App token, and that push starts no new gate. Those workflows run
+                # as checks on this same head, so while any check is still running the
+                # head may yet be repaired and the wait goes on. Once EVERY check has
+                # completed, at least one failed and the head has stayed put for the red
+                # grace period, nobody is coming: report red now, not at the deadline.
+                prev=""
+                if [ -n "$pending" ]; then
+                  red_since=""
+                else
+                  [ -n "$red_since" ] || red_since="$SECONDS"
+                  if [ $((SECONDS - red_since)) -ge "$red_grace" ]; then
+                    result=red; break
+                  fi
+                fi
+              elif [ -n "$pending" ]; then
+                prev=""; red_since=""
+              else
+                # Concluded on two polls in a row with the same head and the same set of
+                # checks, after the settle time counted from when this head was first
+                # seen: a check that registers late (a chained or path-filtered workflow)
+                # breaks the match and restarts the wait.
+                red_since=""
+                sig="$head_sha"$'\n'"$rows"
+                if [ $((SECONDS - seen_at)) -ge "$settle" ] && [ "$sig" = "$prev" ]; then
+                  result=green; break
+                fi
+                prev="$sig"
+              fi
+            else
+              echo "::warning::Could not read the checks on PR #${PR_NUMBER}; retrying."
+              prev=""
+            fi
+            if [ "$SECONDS" -ge "$timeout_secs" ]; then
+              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              break
+            fi
+            sleep "$interval"
+          done
+
+          { echo "result=$result"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+          if [ "$result" = green ]; then
+            echo "Every check on ${head_sha} is passing, skipped or neutral."
+            exit 0
+          fi
+          {
+            echo "<!-- all-checks-gate sha=${head_sha} -->"
+            if [ "$result" = red ]; then
+              echo "**${GATE_WHO}: not enqueued, a check on \`${head_sha:0:7}\` failed.** Auto-merge only waits for the repo's required checks, so this workflow waits for every check on the PR head and enqueues only when none is failing."
+              echo
+              echo "$fails"
+            else
+              echo "**${GATE_WHO}: not enqueued, the checks on \`${head_sha:0:7}\` had not all finished after $((timeout_secs / 60)) minutes.** A check that has not concluded is treated as not green."
+              echo
+              if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
+            fi
+            echo
+            echo "Fix or re-run the check, then enqueue with \`gh pr merge --auto ${PR_NUMBER}\`."
+          } > "$body"
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
+
       - name: Mint GitHub App token
         id: app_token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -109,7 +282,7 @@ jobs:
       # the required checks in the merge_group and ejects anything that goes red,
       # so nothing merges unverified.
       - name: Enqueue minor/patch
-        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch' }}
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -131,7 +304,7 @@ jobs:
       # to a default method. `gh repo view` reads repository metadata, which the
       # App installation token has (any read access to the repo suffices).
       - name: Auto-merge minor/patch once checks pass
-        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch' }}
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -162,6 +335,23 @@ jobs:
           fi
           gh pr merge --auto "$method" --delete-branch "$PR_URL"
 # {{ENDIF}}
+
+      # Not green: say which check, and how to re-arm. Posted once per head SHA
+      # (the body's first line is a marker), so a re-run does not repeat it.
+      - name: Comment why the PR was not enqueued
+        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          marker="$(head -n1 "$RUNNER_TEMP/all-checks-gate.md")"
+          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
+          if grep -qF -- "$marker" <<<"$comments"; then
+            echo "Already commented for this head; nothing to add."
+            exit 0
+          fi
+          gh pr comment "$PR_URL" --body-file "$RUNNER_TEMP/all-checks-gate.md"
 
       # The exact complement of the merge condition above, so every PR either
       # merges or is held with a reason — never silently neither.
