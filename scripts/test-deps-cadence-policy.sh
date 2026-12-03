@@ -31,8 +31,13 @@
 #      third-party `uses:` there would re-attribute the cron and it would stop
 #      firing silently. The impl carries no `schedule:` of its own.
 #   6. PLAIN `gh pr merge --auto`, NO METHOD FLAG (the merge-queue rule), and
-#      at least one such call exists. Executed: the fake gh must receive
-#      exactly `pr merge --auto <url>`.
+#      at least one such call exists. Since impl version 12 (#696) the open-pr
+#      step no longer enqueues (executed: it logs no `pr merge` and outputs the
+#      url and number); a gate step waits for every check on the PR head and a
+#      later step arms auto-merge. THOSE steps are executed by
+#      test-auto-merge-policy.sh, which sends a fake gh exactly `pr merge --auto
+#      <url>`. The built-in token may now appear in two steps, each a read-only
+#      GH_TOKEN: the plan step and the gate (it needs checks: read).
 #   7. Nothing moved: exit 0 with a notice and no PR. Executed.
 #   9. EPHEMERAL GITHUB-HOSTED RUNNER, LATE MINT, NO TOKEN IN ARGV (version 2,
 #      after a security review of #512). The job runs package-manager code and
@@ -429,7 +434,8 @@ REFRESH_STEP="Refresh each lane within its declared ranges"
 REPORT_STEP="Report exact pins (bun and npm lanes)"
 REPORT2_STEP="Report exact pins (pub and cargo lanes)"
 HOLDS_STEP="Report bare ignore holds"
-PR_STEP="Open the refresh PR and enqueue it"
+PR_STEP="Open the refresh PR"
+GATE_STEP="Wait for every check on the PR head"
 PACKAGE_STEP="Package the refresh as a patch"
 VALIDATE_STEP="Validate and apply the refresh patch"
 
@@ -623,10 +629,15 @@ check() {
     if grep -qE '(^|[;&|({[:space:]])(bun|bunx|npm|npx|yarn|pnpm|node|flutter|dart|cargo|rustup|pod|make|python3?|pip3?)([[:space:]]|$)' <<<"$jopen"; then
         echo "open-pr runs a package manager or interpreter: $(grep -E '(^|[;&|({[:space:]])(bun|bunx|npm|npx|yarn|pnpm|node|flutter|dart|cargo|rustup|pod|make|python3?|pip3?)([[:space:]]|$)' <<<"$jopen" | head -1 | tr -s ' ')"; rc=1
     fi
-    if [ "$(grep -cE 'github\.token' <<<"$c")" -gt 1 ] \
-        || ! grep -qE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "Plan this month's run")" \
-            && grep -qE 'github\.token' <<<"$c"; then
-        echo "the built-in token may appear only as the plan step's read-only GH_TOKEN"; rc=1
+    # Two steps may carry the built-in token, each as a read-only GH_TOKEN: the
+    # plan step and the all-checks gate (impl version 12, which reads check runs
+    # and statuses and needs checks: read; an App's own permissions need not
+    # include them). The token never writes: the permissions check above pins it.
+    local bt_plan bt_gate
+    bt_plan="$(grep -cE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "Plan this month's run")")"
+    bt_gate="$(grep -cE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "$GATE_STEP")")"
+    if [ "$bt_plan" != 1 ] || [ "$bt_gate" != 1 ] || [ "$(grep -cE 'github\.token' <<<"$c")" != 2 ]; then
+        echo "the built-in token may appear only as the plan step's and the all-checks gate's read-only GH_TOKEN (plan $bt_plan, gate $bt_gate, total $(grep -cE 'github\.token' <<<"$c"))"; rc=1
     fi
     if ! grep -qE '^          GH_TOKEN: \$\{\{ steps\.app_token\.outputs\.token \}\}$' <<<"$(step_block "$impl" "$PR_STEP")"; then
         echo "the PR step's GH_TOKEN is not exactly the minted App token"; rc=1
@@ -808,7 +819,7 @@ check() {
         # for both the clean URL and a token-bearing one, so a token-in-URL
         # mutant still pushes and is caught by the argv log, not by a network
         # failure.
-        if ! out="$(cd "$d" && gh_shell "$prstep" RUNNER_TEMP="${d%.b}.btmp" LANES="bun:/web cargo:/" GH_TOKEN="$SENTINEL" APP_SLUG=cadence-app \
+        if ! out="$(cd "$d" && gh_shell "$prstep" RUNNER_TEMP="${d%.b}.btmp" LANES="bun:/web cargo:/" GH_TOKEN="$SENTINEL" APP_SLUG=cadence-app GITHUB_OUTPUT="${d%.b}.pr.out" \
                 BRANCH=chore/deps-2026-10 MONTH=2026-10 DEFAULT_BRANCH=main GITHUB_REPOSITORY=o/r \
                 GIT_CONFIG_GLOBAL="${d%.b}.gitconfig" FAKE_GH_LOG="$d.ghlog" FAKE_GIT_LOG="$d.gitlog" \
                 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="url.${d%.b}.bare.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/o/r.git" \
@@ -820,8 +831,15 @@ check() {
             if [ "$committed" != "Cargo.lock web/bun.lock web/pkg/package.json " ]; then
                 echo "the pushed commit holds files beyond the lanes' manifests and lockfiles: ${committed:-<nothing pushed>}"; rc=1
             fi
-            if ! grep -qxF 'pr merge --auto https://github.com/o/r/pull/7' "$d.ghlog"; then
-                echo "gh did not receive exactly 'pr merge --auto <url>': $(grep 'pr merge' "$d.ghlog")"; rc=1
+            # Impl version 12: opening the PR no longer enqueues it. The gate
+            # and enqueue steps do, once every check is green (test-auto-merge-policy.sh
+            # executes them), and the PR step hands them the url and number.
+            if grep -q 'pr merge' "$d.ghlog"; then
+                echo "the PR step enqueued the PR itself, before any check was read: $(grep 'pr merge' "$d.ghlog")"; rc=1
+            fi
+            if ! grep -qxF 'url=https://github.com/o/r/pull/7' "${d%.b}.pr.out" 2>/dev/null \
+                || ! grep -qxF 'number=7' "${d%.b}.pr.out"; then
+                echo "the PR step did not output url and number for the gate: $(tr '\n' ' ' < "${d%.b}.pr.out" 2>/dev/null)"; rc=1
             fi
             local creates
             creates="$(grep '^pr create' "$d.ghlog")"
@@ -2172,7 +2190,7 @@ mutate_content "Cargo.lock dependency entries refused" impl '|\]| "[A-Za-z0-9_.-
 mutate "plain bun update on a workspace root" impl '(cd "./$rel" && bun update --recursive --ignore-scripts)' '(cd "./$rel" && bun update --ignore-scripts)'
 mutate "PR step on the built-in token" impl  "$APP" 'GH_TOKEN: ${{ github.token }}'
 mutate "built-in token granted write" impl   $'permissions:\n  contents: read\n\njobs:' $'permissions:\n  contents: write\n\njobs:'
-mutate "merge method flag"           impl    'gh pr merge --auto "$url"' 'gh pr merge --auto --squash "$url"'
+mutate "merge method flag"           impl    'gh pr merge --auto "$PR_URL"' 'gh pr merge --auto --squash "$PR_URL"'
 mutate "parser ignores U+2502"       impl    's/\x1b\[[0-9;]*m//g; s/\xe2\x94\x82/|/g' 's/\x1b\[[0-9;]*m//g'
 mutate "report waits on a change"    impl    $'      - name: Report exact pins (bun and npm lanes)\n' $'      - name: Report exact pins (bun and npm lanes)\n        if: ${{ steps.patch.outputs.changed == \'true\' }}\n'
 mutate "pub/cargo report waits on a change" impl $'      - name: Report exact pins (pub and cargo lanes)\n' $'      - name: Report exact pins (pub and cargo lanes)\n        if: ${{ steps.patch.outputs.changed == \'true\' }}\n'
