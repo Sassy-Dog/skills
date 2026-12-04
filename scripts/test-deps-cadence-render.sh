@@ -58,6 +58,19 @@
 #      hand-written file without the marker is not this case. Whitespace-only
 #      values and a repeated codegen flag refuse (exit 4), as do partial inputs.
 #
+#   8. The all-checks gate's deadline is a per-repo setting (#706):
+#      --gate-minutes N, a whole number of minutes from 5 to 300, default 45.
+#      A repo that never sets it renders exactly the 45 it always had (the
+#      impl's `GATE_MINUTES: "45"` and open-pr's `timeout-minutes: 60`); a set
+#      value renders as itself and as N + 15 for open-pr's timeout; the summary
+#      reports gate_minutes and its source. A re-sync keeps a set value: with
+#      --compare-to naming the committed impl and no flag, the committed
+#      `GATE_MINUTES:` is carried over (an impl from before version 13 has none,
+#      so it is the default); an explicit flag wins over the committed value; a
+#      repeated, non-numeric, zero-padded or out-of-range value is bad input
+#      (exit 1, nothing written), as is an unreadable committed value. Four
+#      renderer mutations each flip the case that pins them.
+#
 # Mutation-proof: the arms check must fail on a template with an arm removed,
 # and a template carrying an unknown token must fail the render.
 #
@@ -413,6 +426,45 @@ fi
 run_render mono --compare-to "$WORK/committed-subset.yml"
 expect_rc "compare-to, lanes added" 0 && ok "a re-render that only adds lanes passes --compare-to"
 
+# --- 8. the gate deadline (#706) --------------------------------------------------
+gate_of() { sed -n 's/^ *GATE_MINUTES: "\([^"]*\)"$/\1/p' "$OUTDIR/deps-cadence-impl.yml" | head -1; }
+job_timeout_of() { awk '/^  open-pr:/ { on = 1; next } on && /^    timeout-minutes:/ { print $2; exit }' "$OUTDIR/deps-cadence-impl.yml"; }
+run_render mono
+if expect_rc "gate default" 0; then
+    if [ "$(gate_of)" = 45 ] && [ "$(job_timeout_of)" = 60 ] && [ "$(jqv .gate_minutes)" = 45 ] && [ "$(jqv .gate_minutes_source)" = default ]; then
+        ok "no setting renders the 45-minute gate and open-pr's 60-minute timeout, as before"
+    else bad "default gate: GATE_MINUTES '$(gate_of)', timeout '$(job_timeout_of)', summary '$(jqv .gate_minutes)/$(jqv .gate_minutes_source)' (wanted 45, 60, 45/default)"; fi
+fi
+run_render mono --gate-minutes 90
+if expect_rc "gate set" 0; then
+    if [ "$(gate_of)" = 90 ] && [ "$(job_timeout_of)" = 105 ] && [ "$(jqv .gate_minutes)" = 90 ] && [ "$(jqv .gate_minutes_source)" = flag ]; then
+        ok "--gate-minutes 90 renders GATE_MINUTES 90 and open-pr's timeout-minutes 105 (deadline + 15)"
+    else bad "set gate: GATE_MINUTES '$(gate_of)', timeout '$(job_timeout_of)', summary '$(jqv .gate_minutes)/$(jqv .gate_minutes_source)' (wanted 90, 105, 90/flag)"; fi
+fi
+cp "$OUTDIR/deps-cadence-impl.yml" "$WORK/committed-90.yml"
+run_render mono --compare-to "$WORK/committed-90.yml"
+if expect_rc "gate carried over" 0; then
+    if [ "$(gate_of)" = 90 ] && [ "$(job_timeout_of)" = 105 ] && [ "$(jqv .gate_minutes_source)" = carried ]; then
+        ok "a re-sync with no flag keeps the committed 90 (read back from the rendered impl)"
+    else bad "carry-over: GATE_MINUTES '$(gate_of)', timeout '$(job_timeout_of)', source '$(jqv .gate_minutes_source)' (wanted 90, 105, carried)"; fi
+fi
+run_render mono --compare-to "$WORK/committed-90.yml" --gate-minutes 30
+if expect_rc "gate flag over committed" 0; then
+    [ "$(gate_of)" = 30 ] && [ "$(job_timeout_of)" = 45 ] && ok "an explicit --gate-minutes wins over the committed value"         || bad "flag over committed: GATE_MINUTES '$(gate_of)', timeout '$(job_timeout_of)' (wanted 30, 45)"
+fi
+run_render mono --compare-to "$WORK/committed-subset.yml"
+if expect_rc "gate, committed impl without a setting" 0; then
+    [ "$(gate_of)" = 45 ] && [ "$(jqv .gate_minutes_source)" = default ] && ok "a committed impl with no GATE_MINUTES (before version 13) re-syncs to the default 45"         || bad "no committed setting: GATE_MINUTES '$(gate_of)', source '$(jqv .gate_minutes_source)'"
+fi
+for v in 4 301 0 045 abc 4.5 ''; do
+    run_render mono --gate-minutes "$v"
+    expect_rc "gate-minutes '$v'" 1 && ok "--gate-minutes '$v' is bad input (exit 1, nothing written)"
+done
+run_render mono --gate-minutes 60 --gate-minutes 70
+expect_rc "gate-minutes twice" 1 && ok "a repeated --gate-minutes is bad input (exit 1)"
+printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: "forty"\n' > "$WORK/committed-bad.yml"
+run_render mono --compare-to "$WORK/committed-bad.yml"
+expect_rc "unreadable committed gate" 1 && ok "an unreadable committed GATE_MINUTES is bad input, not silently reset to 45"
 # --- mutation: a line-start-only pin reader must miss what2wear's shape ------------
 MUTPLUG="$WORK/mutplug/skills/setup-deps"
 mkdir -p "$MUTPLUG"; cp -R "$ROOT/skills/setup-deps/scripts" "$ROOT/skills/setup-deps/references" "$MUTPLUG/"
@@ -725,5 +777,15 @@ mutate_render "codegen toolchain flags leak into the impl" 'render "$IMPL_TPL" "
 case_awk_injection() { run_render mono; injected_awk_matches || RC=99; }
 mutate_render "ignore: parser injected unindented" 'printf '"'"'%s%s\n'"'"' "${line%%[![:space:]]*}" "$aline"' 'printf '"'"'%s\n'"'"' "$aline"' case_awk_injection 0
 mutate_render "ignore: parser not injected" "if [ \"\$trimmed\" = '{{IGNORE_RULES_AWK}}' ]; then" "if false; then" case_awk_injection 0
+
+# 8, mutations (#706)
+case_gate_set() { run_render mono --gate-minutes 90; { [ "$(gate_of)" = 90 ] && [ "$(job_timeout_of)" = 105 ]; } || RC=99; }
+case_gate_carry() { run_render mono --compare-to "$WORK/committed-90.yml"; [ "$(gate_of)" = 90 ] || RC=99; }
+case_gate_range() { run_render mono --gate-minutes 301; }
+mutate_render "gate setting ignored" 'GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag' 'GATE_MINUTES=45; GATE_SOURCE=flag' case_gate_set 0
+mutate_render "carry-over dropped" 'GATE_MINUTES="$carried"; GATE_SOURCE=carried' 'GATE_MINUTES=45; GATE_SOURCE=carried' case_gate_carry 0
+mutate_render "job timeout not deadline + 15" '$((GATE_MINUTES + 15))' '60' case_gate_set 0
+mutate_render "range check dropped" '[ "$1" -ge 5 ] && [ "$1" -le 300 ]' 'true' case_gate_range 1
+
 
 exit "$fail"
