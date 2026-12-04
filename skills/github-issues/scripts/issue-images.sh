@@ -31,8 +31,8 @@
 # NEVER SILENT. An image that is refused or fails to download is reported on stderr and makes the
 # exit non-zero, after the remaining images are still attempted.
 #
-# Exit: 0 every image fetched (or none present) · 3 an image was refused or failed to download ·
-#       10 the issue/comments could not be read · 64 usage.
+# Exit: 0 · 3 · 10 · 64 · anything else. What each means for the caller is defined once, in
+#       skills/github-issues/SKILL.md ("Issue images"); it is not restated here.
 # Needs: gh, curl, python3. Runs on bash 3.2.
 set -euo pipefail
 

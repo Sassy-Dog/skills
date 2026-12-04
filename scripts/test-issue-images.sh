@@ -10,7 +10,14 @@
 #     taken from the file's magic bytes, and `&amp;` is unescaped before the request;
 #   - a failed download exits 3, names the image by index and source, and still attempts the rest;
 #   - an <img> on any other host is refused and never fetched (curl is not called for it);
-#   - an unreadable issue exits 10; a body with no image exits 0; bad usage exits 64;
+#   - every guard kept around the signed URL has a fixture AND a mutant that deletes it: a signed-host URL
+#     with a quote or a space (exit 3, never requested), one holding a newline (exit 3, never requested),
+#     an empty download (exit 3), the allow-list's trailing `/` (a lookalike host is refused), and a body
+#     whose records are not JSON (exit 10, not "no images");
+#   - the curl invocation: the stub fails on `-L`, on a missing `--proto =https`, and on a URL that
+#     appears on argv instead of in the config read from stdin, each with its own mutant;
+#   - an unreadable issue exits 10; a body with no image exits 0, as does a body whose only attachment is
+#     a non-image `user-attachments` link (no fetch; the caller must treat that link as unread); bad usage exits 64;
 #   - no `jwt=` and no `private-user-images` string reaches stdout or stderr, on success or failure.
 # Each assertion that could pass vacuously is checked against a real mutant of the script.
 set -uo pipefail
@@ -36,6 +43,12 @@ evil = '<img src="https://evil.example/x.png?jwt=ZZZ"> <img src="%s/1/a.png?jwt=
 open(d + "/evil.jsonl", "w").write(json.dumps(["body", evil]) + "\n")
 file_body = '<p><a href="https://github.com/user-attachments/files/9/report.pdf">report.pdf</a></p>'
 open(d + "/file.jsonl", "w").write(json.dumps(["body", file_body]) + "\n")
+def rec(name, html):
+    open(d + "/" + name, "w").write(json.dumps(["body", html]) + "\n")
+rec("quote.jsonl", '<img src="%s/1/a.png?jwt=A&quot;B"> <img src="%s/1/b.png?jwt=A&#32;B">' % (h, h))
+rec("ctl.jsonl", '<img src="%s/1/a.png?jwt=A&#10;B">' % h)
+rec("lookalike.jsonl", '<img src="https://private-user-images.githubusercontent.com.evil.example/1/a.png?jwt=Q">')
+open(d + "/notjson.jsonl", "w").write("this is not json\n")
 open(d + "/none.jsonl", "w").write(json.dumps(["body", "<p>plain</p>"]) + "\n")
 PY
 
@@ -52,8 +65,17 @@ EOF
 # CURL_FAIL_ON=<substring> makes that URL fail.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out=""
-while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+out=""; proto=0; prev=""
+for a in "$@"; do
+  [ "$prev" = -o ] && out="$a"
+  case "$a" in
+    -L | --location) echo "stub: -L must not be passed" >&2; exit 2 ;;
+    http*) echo "stub: a URL on argv" >&2; exit 2 ;;
+    =https) [ "$prev" = --proto ] && proto=1 ;;
+  esac
+  prev="$a"
+done
+[ "$proto" = 1 ] || { echo "stub: --proto =https missing" >&2; exit 2; }
 cfg=$(cat)
 url=${cfg#url = \"}; url=${url%\"}
 echo "$url" >> "$CURL_LOG"
@@ -61,6 +83,7 @@ if [ -n "${CURL_FAIL_ON:-}" ] && [[ "$url" == *"$CURL_FAIL_ON"* ]]; then
   echo "curl: (22) The requested URL returned error: 403" >&2
   exit 22
 fi
+if [ "${CURL_EMPTY:-0}" = 1 ]; then : > "$out"; exit 0; fi
 case "$url" in
   *.png*) printf '\x89PNG\r\n\x1a\nxxxx' > "$out" ;;
   *.jpg*) printf '\xff\xd8\xffxxxxxxxx' > "$out" ;;
@@ -132,10 +155,35 @@ if [ "$rc" = 64 ]; then ok "non-numeric issue exits 64"; else bad "non-numeric r
 rc=$(run "$SCRIPT" 'o/r;x' 7)
 if [ "$rc" = 64 ]; then ok "hostile repo spelling exits 64"; else bad "repo validation rc=$rc"; fi
 
+# --- 6b. each guard around the signed URL ----------------------------------------------
+rm -rf "$T/o9"
+rc=$(FX_BODY="$T/fx/quote.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
+if [ "$rc" = 3 ] && grep -q "image 1 of body refused" "$T/err" && grep -q "image 2 of body refused" "$T/err" && [ ! -s "$T/curl.log" ]; then ok "signed-host URL with a quote or a space: exit 3, never requested"; else bad "unexpected characters (rc=$rc): $(cat "$T/err")"; fi
+rc=$(FX_BODY="$T/fx/ctl.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
+if [ "$rc" = 3 ] && [ ! -s "$T/curl.log" ]; then ok "URL holding a newline: exit 3, never requested"; else bad "newline URL (rc=$rc): $(cat "$T/err") / $(cat "$T/curl.log")"; fi
+rc=$(CURL_EMPTY=1 run "$SCRIPT" o/r 7 --out "$T/o9")
+if [ "$rc" = 3 ] && grep -q "downloaded empty" "$T/err"; then ok "empty download: exit 3"; else bad "empty download (rc=$rc): $(cat "$T/err")"; fi
+rc=$(FX_BODY="$T/fx/notjson.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
+if [ "$rc" = 10 ]; then ok "records that are not JSON: exit 10"; else bad "unparseable records (rc=$rc)"; fi
+rc=$(FX_BODY="$T/fx/lookalike.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
+if [ "$rc" = 3 ] && [ ! -s "$T/curl.log" ]; then ok "lookalike host refused, never requested"; else bad "lookalike host (rc=$rc)"; fi
+if leaks; then bad "guard cases leaked a URL"; else ok "no signed URL in guard-case output"; fi
+
 # --- 7. mutants: each assertion above is live ------------------------------------------
 mut() { # mut <name> <sed expr>
   sed "$2" "$SCRIPT" > "$T/mut.sh"
   if cmp -s "$SCRIPT" "$T/mut.sh"; then bad "mutant '$1' did not change the script"; return 1; fi
+}
+mutp() { # mutp <name> <old> <new>: replace one literal occurrence
+  python3 -I - "$SCRIPT" "$T/mut.sh" "$2" "$3" <<'PYM'
+import sys
+src, dst, old, new = sys.argv[1:5]
+t = open(src).read()
+if t.count(old) != 1:
+    sys.exit(1)
+open(dst, "w").write(t.replace(old, new))
+PYM
+  [ $? = 0 ] || { bad "mutant '$1': pattern not found exactly once"; return 1; }
 }
 if mut host 's#https://private-user-images.githubusercontent.com/\*) ;;#*) ;;#'; then
   rm -rf "$T/m1"; rc=$(FX_BODY="$T/fx/evil.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m1")
@@ -157,6 +205,39 @@ fi
 if mut anchor 's#<img\\b\[^>\]\*?\\bsrc=#<(?:img|a)\\b[^>]*?\\b(?:src|href)=#'; then
   rm -rf "$T/m5"; rc=$(FX_BODY="$T/fx/file.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m5")
   if [ "$rc" = 3 ]; then ok "mutant (links matched as images) is caught: file-only body no longer exits 0"; else bad "anchor mutant not caught (rc=$rc)"; fi
+fi
+
+if mutp slash 'https://private-user-images.githubusercontent.com/*) ;;' 'https://private-user-images.githubusercontent.com*) ;;'; then
+  rc=$(FX_BODY="$T/fx/lookalike.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m6")
+  if [ -s "$T/curl.log" ]; then ok "mutant (no trailing / in the allow-list) is caught"; else bad "slash mutant not caught"; fi
+fi
+if mutp chars '*[!A-Za-z0-9._~%/?=\&+:@-]*)' '__never__)'; then
+  rc=$(FX_BODY="$T/fx/quote.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m7")
+  if [ -s "$T/curl.log" ]; then ok "mutant (character guard dropped) is caught"; else bad "chars mutant not caught"; fi
+fi
+if mutp ctl 'if "\t" in url or "\n" in url or "\r" in url:' 'if False:'; then
+  rc=$(FX_BODY="$T/fx/ctl.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m8")
+  if [ -s "$T/curl.log" ]; then ok "mutant (control-character guard dropped) is caught"; else bad "ctl mutant not caught"; fi
+fi
+if mutp empty '[ ! -s "$tmpf" ]' 'false'; then
+  rc=$(CURL_EMPTY=1 run "$T/mut.sh" o/r 7 --out "$T/m9")
+  if [ "$rc" = 0 ]; then ok "mutant (empty download accepted) is caught"; else bad "empty mutant not caught (rc=$rc)"; fi
+fi
+if mutp parse '|| { echo "issue-images: could not parse the rendered body" >&2; exit 10; }' '|| true'; then
+  rc=$(FX_BODY="$T/fx/notjson.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m10")
+  if [ "$rc" = 0 ]; then ok "mutant (parse failure ignored) is caught"; else bad "parse mutant not caught (rc=$rc)"; fi
+fi
+if mutp follow '--fail --silent' '-L --fail --silent'; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m11")
+  if [ "$rc" = 3 ]; then ok "mutant (redirects followed) is caught by the curl stub"; else bad "-L mutant not caught (rc=$rc)"; fi
+fi
+if mutp proto "--proto '=https' " ''; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m12")
+  if [ "$rc" = 3 ]; then ok "mutant (--proto dropped) is caught by the curl stub"; else bad "proto mutant not caught (rc=$rc)"; fi
+fi
+if mutp argv 'curl -K - ' 'curl -K - "$url" '; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m13")
+  if [ "$rc" = 3 ]; then ok "mutant (URL on argv) is caught by the curl stub"; else bad "argv mutant not caught (rc=$rc)"; fi
 fi
 
 [ "$FAIL" = 0 ] && echo "test-issue-images: all passed" && exit 0
