@@ -248,10 +248,11 @@ A GitHub `user-attachments` link opens only with a browser session cookie, so a 
 follow it, and its signed replacement expires within minutes, which is why test 4 demands transcription
 rather than a link. The image itself is still readable now: run
 `bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-images.sh <owner/name> <N> --comments`
-(it reads the rendered body's signed URLs into the repo's git-ignored `tmp/issue-images/<N>/`), open each
-file with the image reader straight away, and write what it shows into the body. Never paste a signed
-URL into the body, a comment or a log. `parked: awaiting-user` applies only to an image the script
-could not fetch (exit `3`: expired or failed download, or no signed URL).
+(it writes into the repo's git-ignored `tmp/issue-images/<N>/`), open each file with the image reader
+straight away, and write what it shows into the body. Its exit codes are defined in `github-issues`
+("Issue images"), not restated here. `parked: awaiting-user` applies to any image or `user-attachments`
+link the script did not fetch and you cannot read another way (an exit `3`, a file or video it never
+turned into an image), and an exit `10` holds the issue; neither passes test 4.
 
 A dependency being open does NOT block Ready — dispatch-ready sequences at dispatch time. Only
 *unrecorded* dependencies block, because invisible ordering is how parallel agents collide.

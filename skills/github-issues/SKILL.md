@@ -138,10 +138,20 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-images.sh <owner/n
 It prints one `<path><TAB>body|comment <id>` line per file (default `./tmp/issue-images/<N>/`, the
 repo's git-ignored scratch directory; the images are the user's content and never go in a commit).
 Open each file with the image reader **at once** and write what it shows into the issue body: the
-URLs expire within minutes, so a worker dispatched later cannot repeat this step. Exit `3` means an
-image was refused (any host but the signed one) or failed to download, `10` that the issue could not
-be read; both are reported by index and source, never by URL, because a signed URL is a credential
-for its lifetime. Read-only against GitHub; pinned by `scripts/test-issue-images.sh`.
+URLs expire within minutes, so a worker dispatched later cannot repeat this step. Never put a signed
+URL in a body, comment or log; failures name an image by index and source only.
+
+Exit codes, and what each means for the caller:
+
+- `0` with files: those images were fetched. `0` with `no images`: the rendered HTML held no `<img>`
+  tag. It covers `<img>` images only, so it does not mean the issue has no attachments: a
+  `user-attachments` link the script did not turn into a downloaded image (a file, a video, anything
+  else) is **unread**, and the caller must read it another way or treat it as unread.
+- `3`: an image was refused (any host but the signed one) or failed to download (expired, or the
+  request failed); the rest were still attempted.
+- `10`: the issue or its comments could not be read. Hold or retry; never treat it as "no images".
+
+Read-only against GitHub; pinned by `scripts/test-issue-images.sh`.
 
 ### Gotcha check (config claims that rot)
 
