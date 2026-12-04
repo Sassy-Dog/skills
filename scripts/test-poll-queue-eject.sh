@@ -1516,7 +1516,8 @@ bl_c_unreadable() { # n4: an unreadable rollup is unknown, never green: no probe
     ms_expect "BLOCKED + unreadable checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
     # A half-read rollup (failures known, pending not) was #681's synthetic input for the `:-1` defaults on
     # `pend`/`fails`. Since #698 checks() rejects anything but three counts and advance() answers 11 on an
-    # empty total before the probe, so this case now pins that rejection and the defaults are defence in depth.
+    # empty total before the probe, so this case pins the exit-11 outcome that either guard produces (the shape
+    # check itself is pinned by rl_c_checks) and the defaults are defence in depth.
     MS_CHECKS="0" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
     ms_rc "BLOCKED + half-read checks: exit 11" 11
     ms_expect "BLOCKED + half-read checks: no enqueue attempt" "$(! ms_wrote; echo $?)"

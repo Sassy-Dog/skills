@@ -388,7 +388,7 @@ PROBE=0
 enqueue() {
   local prid enq_err enq_rc enq_why
   ENQ_CAUSE=""; ENQ_REFUSED=0
-  # Exit status AND a single-line node-id shape (#698): a rate-limited gh prints its error body on
+  # Exit status AND a node-id shape (#698): a rate-limited gh prints its error body on
   # stdout, and that body is not an id to send in a mutation.
   prid="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
