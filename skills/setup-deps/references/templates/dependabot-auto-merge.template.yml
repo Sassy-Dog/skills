@@ -280,13 +280,18 @@ jobs:
       # Merge-queue repos: plain `--auto`, NO method flag and NO --delete-branch.
       # Either one silently prevents queue entry or hard-errors. The queue runs
       # the required checks in the merge_group and ejects anything that goes red,
-      # so nothing merges unverified.
+      # so nothing merges unverified. The arm is bound to the head the gate judged
+      # (`--match-head-commit`, which takes no method flag), so a commit pushed
+      # after the gate is refused rather than armed.
       - name: Enqueue minor/patch
         if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto "$PR_URL"
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+        run: |
+          [ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }
+          gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
 # {{ENDIF}}
 # {{IF:DIRECT_MERGE}}
       # Direct-merge repos: `--auto` waits for the required checks, then merges.
@@ -301,7 +306,9 @@ jobs:
       # squash, merge, rebase (the order merge-shepherd.sh's merge_method() uses).
       # It FAILS CLOSED: if the settings cannot be read, or the repo allows no
       # method, it exits before `gh pr merge` and says why — it never falls back
-      # to a default method. `gh repo view` reads repository metadata, which the
+      # to a default method. The arm is bound to the head the gate judged
+      # (`--match-head-commit "$GATE_SHA"`): a head that moved is refused.
+      # `gh repo view` reads repository metadata, which the
       # App installation token has (any read access to the repo suffices).
       - name: Auto-merge minor/patch once checks pass
         if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
@@ -309,7 +316,9 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           REPO: ${{ github.repository }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
         run: |
+          [ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }
           if ! settings="$(gh repo view "$REPO" --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed \
             --jq '"\(.squashMergeAllowed) \(.mergeCommitAllowed) \(.rebaseMergeAllowed)"')"; then
             echo "::error::Could not read the merge methods allowed on $REPO; not merging."
@@ -333,7 +342,7 @@ jobs:
             echo "::error::$REPO allows no merge method (squash, merge and rebase are all disabled); enable one in the repo settings. Not merging."
             exit 1
           fi
-          gh pr merge --auto "$method" --delete-branch "$PR_URL"
+          gh pr merge --auto "$method" --delete-branch --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
 # {{ENDIF}}
 
       # Not green: say which check, and how to re-arm. Posted once per head SHA

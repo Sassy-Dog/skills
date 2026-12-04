@@ -39,15 +39,20 @@
 # method at run time. GitHub refuses a method the repo disallows, so the literal
 # `--squash` it used to carry failed every Dependabot PR in a squash-disabled
 # repo. Pinned source-level (no gh, no network): the direct arm's `gh pr merge`
-# line is exactly `gh pr merge --auto "$method" --delete-branch "$PR_URL"` (so no
-# literal method flag in any spelling, and "$method" is not dropped); the step reads
+# line is exactly `gh pr merge --auto "$method" --delete-branch --match-head-commit
+# "$GATE_SHA" "$PR_URL"` (the head binding is #700), so no literal method flag in
+# any spelling, and "$method" is not dropped; the step reads
 # squashMergeAllowed, mergeCommitAllowed and rebaseMergeAllowed; and it has an
 # `exit 1` for an unreadable read and another for "no method allowed", each
-# BEFORE the `gh pr merge` line. The merge-queue arm keeps plain `--auto`. These
-# pins read the text, not the behaviour; the shell logic is shellchecked and
-# actionlinted via test-template-actionlint.sh. The template's logic is NOT
-# executed here. It shares with merge-shepherd.sh's merge_method() (whose
-# behaviour test-poll-queue-eject.sh executes) the order squash, merge, rebase
+# BEFORE the `gh pr merge` line. The merge-queue arm keeps plain `--auto`
+# (`gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"`, no method
+# flag). These #628 pins read the text, not the behaviour; the shell logic is
+# linted by shellcheck and actionlint via test-template-actionlint.sh. The method
+# derivation is executed only on its squash-allowed path (by #700's
+# `arm_exec_check`, below, whose fake `gh` answers `repo view` with squash
+# allowed); its merge, rebase, no-method and unreadable paths are not executed
+# here. It shares with merge-shepherd.sh's merge_method() (whose behaviour
+# test-poll-queue-eject.sh executes) the order squash, merge, rebase
 # and failing closed on an unreadable or empty read. It does NOT share the
 # multi-line-output rejection: merge_method() rejects it, the template's `read -r`
 # takes the first line (`gh repo view` with that --jq always prints one line).
@@ -72,6 +77,20 @@
 # reads three tracked templates (this one, the deps-cadence impl, and the
 # codegen workflow for one phrase), runs their real step bodies against a fake
 # `gh`, and mutation-proves each guard. The earlier sections stay source-level.
+#
+# Version 8 also binds both Dependabot arm steps to the head the gate judged
+# (#700): each passes `--match-head-commit "$GATE_SHA"` (the gate's `sha` output),
+# and fails with an `::error::` when GitHub refuses it, so a commit pushed after
+# the gate is not armed. An EMPTY `GATE_SHA` fails before any `gh` call, because
+# an empty value could leave the arm unbound. The binding is checked at the source
+# level (the exact arm lines, `GATE_SHA` from the gate's output, the `||` error)
+# and executed by `arm_exec_check`, whose fake `gh` refuses a bound `pr merge`
+# whose head differs from the PR's, and accepts an unbound one whatever the head.
+# Six #700 mutants: the green condition, the head binding and the empty-head
+# guard, each dropped from each of the two steps (gmutate replaces the first
+# occurrence only, so the direct step's green mutant is anchored on the
+# multi-line env block ending in `REPO:`, which, of the two arm steps, only the
+# direct step carries).
 #
 # No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
@@ -147,20 +166,22 @@ check() {
 
 # method_check <file> — the direct arm picks its merge method at run time.
 method_check() {
-    local f="$1" rc=0 step lines mline lastexit k ctx
+    local f="$1" rc=0 step lines mline lastexit k ctx qstep qlines
     step="$(awk '/^      - name:/ { on = ($0 ~ /Auto-merge minor\/patch once checks pass/) } on' "$f")"
     if [ -z "$step" ]; then
         echo "no direct-merge step ('Auto-merge minor/patch once checks pass') found"; return 1
     fi
-    lines="$(grep -E '^[[:space:]]*gh pr merge' <<<"$step")"
+    lines="$(grep -E '^[[:space:]]*gh pr merge' <<<"$step" | sed 's/ || {.*$//')"
     if [ "$(grep -c . <<<"$lines")" != 1 ]; then
         echo "the direct-merge step must run exactly one gh pr merge"; rc=1
     fi
     # Pin the exact line. A regex over long flags alone let `-s` (short squash)
     # and a dropped "$method" (which refuses in a non-interactive run) through.
-    if [ "$(sed 's/^[[:space:]]*//' <<<"$lines")" != 'gh pr merge --auto "$method" --delete-branch "$PR_URL"' ]; then
-        echo "the direct-merge gh pr merge must be exactly: gh pr merge --auto \"\$method\" --delete-branch \"\$PR_URL\" (got: $lines)"; rc=1
+    if [ "$(sed 's/^[[:space:]]*//' <<<"$lines")" != 'gh pr merge --auto "$method" --delete-branch --match-head-commit "$GATE_SHA" "$PR_URL"' ]; then
+        echo "the direct-merge gh pr merge must be exactly: gh pr merge --auto \"\$method\" --delete-branch --match-head-commit \"\$GATE_SHA\" \"\$PR_URL\" (got: $lines)"; rc=1
     fi
+    grep -qF 'GATE_SHA: ${{ steps.gate.outputs.sha }}' <<<"$step" || { echo "the direct-merge step does not take GATE_SHA from the gate's sha output"; rc=1; }
+    grep -q '|| {.*::error::.*exit 1; }$' <<<"$(grep -E '^[[:space:]]*gh pr merge' <<<"$step")" || { echo "the direct-merge step does not say why a refused bound arm failed"; rc=1; }
     for k in squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed; do
         grep -q "$k" <<<"$step" || { echo "the direct-merge step does not read $k"; rc=1; }
     done
@@ -177,14 +198,18 @@ method_check() {
         echo "the no-method-allowed path does not exit 1"; rc=1
     fi
     mline="$(grep -nE '^[[:space:]]*gh pr merge' <<<"$step" | head -1 | cut -d: -f1)"
-    lastexit="$(grep -n 'exit 1' <<<"$step" | tail -1 | cut -d: -f1)"
+    lastexit="$(grep -n 'exit 1' <<<"$step" | grep -v 'gh pr merge' | tail -1 | cut -d: -f1)"
     if [ -z "$mline" ] || [ -z "$lastexit" ] || [ "$lastexit" -ge "$mline" ]; then
         echo "the direct-merge step's failure exits must all precede gh pr merge"; rc=1
     fi
     # The merge-queue arm keeps plain --auto with no method flag.
-    if ! grep -qE '^        run: gh pr merge --auto "\$PR_URL"$' "$f"; then
-        echo "the merge-queue arm must stay plain: gh pr merge --auto \"\$PR_URL\""; rc=1
+    qstep="$(awk '/^      - name:/ { on = ($0 ~ /Enqueue minor\/patch/) } on' "$f")"
+    qlines="$(grep -E '^[[:space:]]*gh pr merge' <<<"$qstep")"
+    if [ "$(grep -c . <<<"$qlines")" != 1 ] || [ "$(sed 's/^[[:space:]]*//; s/ || {.*$//' <<<"$qlines")" != 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' ]; then
+        echo "the merge-queue arm must be exactly: gh pr merge --auto --match-head-commit \"\$GATE_SHA\" \"\$PR_URL\" (plain --auto, no method flag; got: $qlines)"; rc=1
     fi
+    grep -qF 'GATE_SHA: ${{ steps.gate.outputs.sha }}' <<<"$qstep" || { echo "the merge-queue step does not take GATE_SHA from the gate's sha output"; rc=1; }
+    grep -q '|| {.*::error::.*exit 1; }$' <<<"$qlines" || { echo "the merge-queue step does not say why a refused bound arm failed"; rc=1; }
     return "$rc"
 }
 
@@ -227,11 +252,11 @@ mutate 'dropped "$method"' 'gh pr merge --auto "$method" --delete-branch' 'gh pr
 # Moving the merge above the settings read: delete the final merge line and
 # re-insert it before the read, so only the exit-before-merge pin can catch it.
 m="$WORK/mutant.yml"
-perl -0777 -pe 's/\n( *)gh pr merge --auto "\$method" --delete-branch "\$PR_URL"\n/\n/; s/( *)(if ! settings=)/$1gh pr merge --auto "\$method" --delete-branch "\$PR_URL"\n$1$2/' "$TEMPLATE" > "$m"
+perl -0777 -pe 'my ($l) = /\n( *gh pr merge --auto "\$method"[^\n]*)\n/; s/\n *gh pr merge --auto "\$method"[^\n]*\n/\n/; s/( *)(if ! settings=)/$l\n$1$2/' "$TEMPLATE" > "$m"
 # Both substitutions must have applied, or the mutant could pass for the wrong
 # reason (only the delete, or only the insert): the merge line must now occur
 # exactly once, and on an earlier line than the settings read.
-mline='gh pr merge --auto "$method" --delete-branch "$PR_URL"'
+mline='gh pr merge --auto "$method" --delete-branch --match-head-commit'
 mcount="$(grep -cF -- "$mline" "$m")"
 mfirst="$(grep -nF -- "$mline" "$m" | head -n1 | cut -d: -f1)"
 rfirst="$(grep -n 'if ! settings=' "$m" | head -n1 | cut -d: -f1)"
@@ -254,7 +279,7 @@ mutate "no-method path falls through" 'Not merging."
           gh pr merge' 'Not merging."
           fi
           gh pr merge'
-mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"' 'run: gh pr merge --auto --squash "$PR_URL"'
+mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-commit' 'gh pr merge --auto --squash --match-head-commit'
 
 # =============================================================================
 # The ALL-CHECKS GATE (#696: dependabot-auto-merge template version 8, the
@@ -269,7 +294,9 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # What is executed: the gate step's real `run:` body in each template against a
 # fake `gh` (one scenario directory per case: head sha, check-run rows, status
 # rows, per-poll overrides, a switch that fails the first N reads), plus the
-# comment step in each template and the cadence enqueue step. Cases: all green
+# comment step in each template, the cadence enqueue step, and (#700) both
+# Dependabot arm steps (head unmoved arms with the exact arguments, head moved
+# does not arm and says why, empty GATE_SHA fails closed). Cases: all green
 # (success, skipped, neutral and a success status), a failing run, cancelled,
 # timed_out and action_required runs, a failing and a pending status, pending
 # turning green, a check that registers late, no checks at all, a head that
@@ -333,8 +360,8 @@ mutate "merge-queue arm gains a method flag" 'run: gh pr merge --auto "$PR_URL"'
 # unreadable head tolerated, the job's own check not ignored, the re-arm line
 # gone from the comment, the head left out of the stability signature. And in
 # the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
-# once-per-head guards each removed, and each merge step losing its green
-# condition.
+# once-per-head guards each removed, and each Dependabot merge step losing its green
+# condition, its head binding (#700) or its empty-head guard (#700).
 # =============================================================================
 CADENCE="$ROOT/skills/setup-deps/references/templates/deps-cadence-impl.template.yml"
 CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.template.yml"
@@ -380,6 +407,13 @@ case "$*" in
     "api --paginate repos/o/r/commits/"*"/status"*)
         cat "$d/stats.tsv" 2>/dev/null; exit 0 ;;
     "pr view "*"--json state,headRefOid"*) echo "$(cat "$d/state") $(cat "$d/prhead")" ;;
+    "pr merge "*)
+        # Models GitHub: a bound arm (--match-head-commit X) is refused when the PR's
+        # head ($d/prhead) is not X; an unbound arm is accepted whatever the head.
+        want=""; prev=""; for a in "$@"; do [ "$prev" = --match-head-commit ] && want="$a"; prev="$a"; done
+        if [ -n "$want" ] && [ "$want" != "$(cat "$d/prhead")" ]; then echo "gh: Head branch was modified" >&2; exit 1; fi
+        exit 0 ;;
+    "repo view "*) echo "true false false"; exit 0 ;;
     "pr view "*"--json comments"*) cat "$d/comments" 2>/dev/null; exit 0 ;;
     "pr view "*"--json commits"*)
         # The one answer that is real GitHub-shaped JSON: the step's own --jq
@@ -608,6 +642,32 @@ enqueue_exec_check() {
     return "$rc"
 }
 
+# arm_exec_check <dependabot template> — both arm steps, executed with the fake
+# gh (which refuses a bound arm whose head is not the PR's). The head the gate
+# judged is passed as GATE_SHA; a head that moved after it must not arm, and
+# must say why. No waits: the steps poll nothing.
+arm_exec_check() {
+    local f="$1" rc=0 d s step url=https://github.com/o/r/pull/7 want
+    for step in "Enqueue minor/patch" "Auto-merge minor/patch once checks pass"; do
+        s="$WORK/arm-run.sh"
+        step_run "$f" "$step" > "$s"
+        if [ ! -s "$s" ]; then echo "could not slice the '$step' run block (renamed?)"; rc=1; continue; fi
+        if [ "$step" = "Enqueue minor/patch" ]; then want="pr merge --auto --match-head-commit abc1234 $url"
+        else want="pr merge --auto --squash --delete-branch --match-head-commit abc1234 $url"; fi
+        d="$(scen a1)"; printf 'abc1234\n' > "$d/prhead"
+        if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "$step, head unmoved: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+        elif [ "$(grep -c '^pr merge' "$d/gh.log")" != 1 ] || ! grep -qxF "$want" "$d/gh.log"; then
+            echo "$step, head unmoved: gh did not receive exactly '$want': $(grep '^pr merge' "$d/gh.log")"; rc=1; fi
+        d="$(scen a2)"; printf 'fff9999\n' > "$d/prhead"
+        if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "$step, head moved after the gate: the step succeeded, it must not arm"; rc=1
+        elif ! grep -q '::error::Not armed' "$d/stdout"; then echo "$step, head moved after the gate: no ::error:: saying why"; rc=1; fi
+        d="$(scen a3)"; printf 'abc1234\n' > "$d/prhead"
+        if run_step "$s" "$d" PR_URL="$url" GATE_SHA=; then echo "$step, empty GATE_SHA: the step succeeded, it must fail closed"; rc=1
+        elif grep -q '^pr merge' "$d/gh.log"; then echo "$step, empty GATE_SHA: ran gh pr merge unbound"; rc=1; fi
+    done
+    return "$rc"
+}
+
 # comment_exec_check <template> — one comment per head SHA.
 comment_exec_check() {
     local f="$1" rc=0 d s="$WORK/comment-run.sh" url=https://github.com/o/r/pull/7
@@ -710,6 +770,7 @@ for pair in "dep:$TEMPLATE" "cad:$CADENCE"; do
     if out="$(gate_static_check "$t" "$w")"; then ok "$w: static pins (order, built-in token, permissions, timeout, green condition)"
     else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 done
+if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound to the gated head (executed)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
 
@@ -767,7 +828,15 @@ for w in dep cad; do
     gmutate "the head left out of the signature" $w 'sig="$head_sha"$'"'"'\n'"'"'"$rows"' 'sig="$rows"' gate_exec_check
     gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
 done
-gmutate "the green condition dropped from a merge step" dep "&& steps.gate.outputs.result == 'green'" '' gate_static_check
+# One mutant per merge step (gmutate replaces the FIRST occurrence only, so the
+# direct-merge step's is anchored on the multi-line env block ending in `REPO:`,
+# which, of the two arm steps, only the direct step carries).
+gmutate "the green condition dropped from the queue merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' gate_static_check
+gmutate "the green condition dropped from the direct merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' gate_static_check
+gmutate "the head binding dropped from the queue merge step" dep 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' 'gh pr merge --auto "$PR_URL"' arm_exec_check
+gmutate "the head binding dropped from the direct merge step" dep '--delete-branch --match-head-commit "$GATE_SHA" "$PR_URL"' '--delete-branch "$PR_URL"' arm_exec_check
+gmutate "the empty-head guard dropped from the queue merge step" dep $'[ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }\n          gh pr merge --auto --match' $'gh pr merge --auto --match' arm_exec_check
+gmutate "the empty-head guard dropped from the direct merge step" dep $'[ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }\n          if ! settings' $'if ! settings' arm_exec_check
 gmutate "enqueue ignores a closed PR" cad 'if [ "$pr_state" != OPEN ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores a moved head" cad 'if [ "$pr_head" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores the codegen hold" cad "if grep -qF -- '$HOLD_PHRASE' <<<\"\$comments\"; then" 'if false; then' enqueue_exec_check

@@ -903,7 +903,14 @@ carries a job-level concurrency group keyed on the PR number that cancels a supe
 cadence job mints before the push, which is why its wait is capped under an hour. The cadence
 enqueue step also fails closed on the codegen review hold: it arms only if every commit with the
 codegen subject carries the `Codegen-Review: not-required` trailer (a commit list it cannot read
-fails the step), and it still refuses a PR carrying codegen's review comment. The gate is pinned and executed by `scripts/test-auto-merge-policy.sh`; a repo
+fails the step), and it still refuses a PR carrying codegen's review comment. The cadence enqueue
+step re-reads `headRefOid` and refuses a head that is not the gated one. The dependabot job's two
+arm steps (queue `Enqueue minor/patch`, direct-merge `Auto-merge minor/patch once checks pass`)
+bind the arm to the gated head instead: both pass `--match-head-commit "$GATE_SHA"` (the gate's
+`sha` output), so GitHub refuses to arm a head that moved after the gate judged it, and the step
+fails with an `::error::` saying so (an empty `GATE_SHA` fails before any `gh` call, because an
+empty value would leave the arm unbound). The queue path still passes plain `--auto` with no
+method flag. The gate is pinned and executed by `scripts/test-auto-merge-policy.sh`; a repo
 picks it up by re-running `setup-deps`.
 
 **Re-render and ownership.** Both files carry the `generated-by:` marker, and each has its own
