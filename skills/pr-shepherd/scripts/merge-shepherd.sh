@@ -209,7 +209,7 @@
 # "not confirmed". Shapes this still cannot classify, which keep the `WAITING` line
 # or exit 11: --direct mode (no enqueue to ask; the merge is not attempted on a
 # BLOCKED PR); a BLOCKED PR whose enqueue attempt ends without a refusal; a PR with
-# a pending or failing check; unreadable checks; and any status other than BLOCKED
+# a pending or failing check; and any status other than BLOCKED
 # (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any refusal text: the cause
 # carries GitHub's words and this script does not parse them.
 #
@@ -388,11 +388,14 @@ PROBE=0
 enqueue() {
   local prid enq_err enq_rc enq_why
   ENQ_CAUSE=""; ENQ_REFUSED=0
+  # Exit status AND a single-line node-id shape (#698): a rate-limited gh prints its error body on
+  # stdout, and that body is not an id to send in a mutation.
   prid="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
         repository(owner:$owner,name:$name){ pullRequest(number:$pr){ id }}}' \
     -f owner="$OWNER" -f name="$NAME" -F pr="$PR" \
-    --jq '.data.repository.pullRequest.id' 2>/dev/null)"
+    --jq '.data.repository.pullRequest.id' 2>/dev/null)" || prid=""
+  grep -Eq '^[A-Za-z0-9_=-]+$' <<<"$prid" || prid=""
   if [ -n "$prid" ]; then
     if [ "$EXPECTED_HEAD_SET" = 1 ]; then
       # expectedHeadOid makes GitHub itself refuse the enqueue if the head moved
@@ -767,8 +770,9 @@ advance() { # one idempotent step against live state
     fi
   fi
   # An unreadable rollup is unknown, not "no checks": without this an outage that
-  # empties checks() reaches the NO CHECKS gate below and exits 21 (#698).
-  if [ -z "${total:-}" ] && [ "$ms" != BLOCKED ]; then
+  # empties checks() reaches the NO CHECKS gate below and exits 21 (#698). Unconditional on
+  # mergeStateStatus: a BLOCKED PR reaches the NO CHECKS gate too unless --allow-no-checks is set.
+  if [ -z "${total:-}" ]; then
     echo "checks unreadable (transient) — not merging this pass"; return 11
   fi
   # Stack gate BEFORE the red gate: on a blocked upper layer, "merge the layer
