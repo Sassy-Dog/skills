@@ -462,6 +462,20 @@ for v in 4 301 0 045 abc 4.5 ''; do
 done
 run_render mono --gate-minutes 60 --gate-minutes 70
 expect_rc "gate-minutes twice" 1 && ok "a repeated --gate-minutes is bad input (exit 1)"
+for form in '90' "'90'" '"90" # slow e2e' '90 # slow e2e'; do
+    printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: %s\n' "$form" > "$WORK/committed-form.yml"
+    run_render mono --compare-to "$WORK/committed-form.yml"
+    if expect_rc "gate carried, form $form" 0; then
+        [ "$(gate_of)" = 90 ] && [ "$(job_timeout_of)" = 105 ] && [ "$(jqv .gate_minutes_source)" = carried ] \
+            && ok "a committed GATE_MINUTES written as $form carries 90 over" \
+            || bad "form $form: GATE_MINUTES '$(gate_of)', timeout '$(job_timeout_of)', source '$(jqv .gate_minutes_source)' (wanted 90, 105, carried)"
+    fi
+done
+for form in forty "'forty'" '"90" extra' ''; do
+    printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: %s\n' "$form" > "$WORK/committed-form.yml"
+    run_render mono --compare-to "$WORK/committed-form.yml"
+    expect_rc "gate committed bad form '$form'" 1 && ok "a committed GATE_MINUTES of '$form' is bad input, never reset to 45"
+done
 printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: "forty"\n' > "$WORK/committed-bad.yml"
 run_render mono --compare-to "$WORK/committed-bad.yml"
 expect_rc "unreadable committed gate" 1 && ok "an unreadable committed GATE_MINUTES is bad input, not silently reset to 45"
@@ -781,10 +795,12 @@ mutate_render "ignore: parser not injected" "if [ \"\$trimmed\" = '{{IGNORE_RULE
 # 8, mutations (#706)
 case_gate_set() { run_render mono --gate-minutes 90; { [ "$(gate_of)" = 90 ] && [ "$(job_timeout_of)" = 105 ]; } || RC=99; }
 case_gate_carry() { run_render mono --compare-to "$WORK/committed-90.yml"; [ "$(gate_of)" = 90 ] || RC=99; }
+case_gate_bad() { printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: forty\n' > "$WORK/committed-form.yml"; run_render mono --compare-to "$WORK/committed-form.yml"; grep -q 'carries a GATE_MINUTES line' <<<"$ERR" || RC=99; }
 case_gate_range() { run_render mono --gate-minutes 301; }
 mutate_render "gate setting ignored" 'GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag' 'GATE_MINUTES=45; GATE_SOURCE=flag' case_gate_set 0
 mutate_render "carry-over dropped" 'GATE_MINUTES="$carried"; GATE_SOURCE=carried' 'GATE_MINUTES=45; GATE_SOURCE=carried' case_gate_carry 0
 mutate_render "job timeout not deadline + 15" '$((GATE_MINUTES + 15))' '60' case_gate_set 0
+mutate_render "unparseable committed value tolerated" '|| die "--compare-to '"'"'$COMPARE_TO'"'"' carries a GATE_MINUTES line' '|| GATE_MINUTES=45; true || die "--compare-to '"'"'$COMPARE_TO'"'"' carries a GATE_MINUTES line' case_gate_bad 1
 mutate_render "range check dropped" '[ "$1" -ge 5 ] && [ "$1" -le 300 ]' 'true' case_gate_range 1
 
 

@@ -678,9 +678,13 @@ GATE_SOURCE=default
 if [ "$GATE_N" -eq 1 ]; then
     GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag
 elif [ -n "$COMPARE_TO" ] && [ -r "$COMPARE_TO" ]; then
-    carried="$(sed -n 's/^[[:space:]]*GATE_MINUTES:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$COMPARE_TO" | head -1)"
-    if [ -n "$carried" ]; then
-        gate_minutes_ok "$carried" || die "--compare-to '$COMPARE_TO' carries GATE_MINUTES '$carried', which is not a whole number of minutes from 5 to 300; fix it or pass --gate-minutes"
+    gm_lines="$(grep -E '^[[:space:]]*GATE_MINUTES:' "$COMPARE_TO" || true)"
+    if [ -n "$gm_lines" ]; then
+        # Any GATE_MINUTES: line is a set value: double-quoted, single-quoted or
+        # unquoted, with an optional trailing comment. One that does not validate
+        # is bad input, never a silent reset to 45.
+        carried="$(printf '%s\n' "$gm_lines" | head -1 | sed -E 's/^[[:space:]]*GATE_MINUTES:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')"
+        gate_minutes_ok "$carried" || die "--compare-to '$COMPARE_TO' carries a GATE_MINUTES line whose value '$carried' is not a whole number of minutes from 5 to 300; fix it or pass --gate-minutes"
         GATE_MINUTES="$carried"; GATE_SOURCE=carried
     fi
 fi

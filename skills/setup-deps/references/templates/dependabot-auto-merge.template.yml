@@ -165,7 +165,7 @@ jobs:
           # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
           # The head is re-read every poll: a push that moves it restarts the settle time
           # and the two-stable-polls rule, but NOT the deadline, which runs from the start
-          # of this step (it must stay under the App token's hour and the job's timeout).
+          # of this step (it must stay under the job's timeout; the App token is minted after it).
           # The gate follows a moved head without asking who pushed it: the pusher step
           # after it refuses a head GitHub does not attribute to an allowed pusher.
           # The result at the deadline is final: `red` if the current head has a failed

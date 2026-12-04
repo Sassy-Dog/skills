@@ -1595,8 +1595,10 @@ jobs:
           fi
 
       # Minted only now: after the patch is validated and applied, on a VM that
-      # never ran a package manager. The token lives one hour, far longer than
-      # this job's timeout.
+      # never ran a package manager. This token serves only the steps before the
+      # gate (commit, push, open the PR). The steps after the gate use `arm_token`,
+      # minted after it (impl version 13), so the gate's wait, which can run
+      # as long as the job's timeout, never ages a token.
       - name: Mint GitHub App token
         id: app_token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

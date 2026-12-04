@@ -954,8 +954,10 @@ renders as `GATE_MINUTES: "N"` in `open-pr`), and `open-pr`'s `timeout-minutes` 
 gives the 60 it always had). A repo that does not set it renders exactly as before. A re-sync
 keeps a set value: pass `--compare-to .github/workflows/deps-cadence-impl.yml` as for any
 re-render and, with no `--gate-minutes`, the committed `GATE_MINUTES` is read back (an impl from
-before version 13 has none, so it is 45); an explicit flag wins; a committed value that is not a
-valid number is bad input, never silently reset. The summary reports `gate_minutes` and
+before version 13 has no `GATE_MINUTES` line, so it is 45); an explicit flag wins. Any
+`GATE_MINUTES:` line in that file counts as a set value, whether the value is double-quoted,
+single-quoted or bare and with or without a trailing `# comment`; a value that is not a whole
+number of minutes from 5 to 300 is bad input (exit 1), never silently reset to 45. The summary reports `gate_minutes` and
 `gate_minutes_source` (`default`, `flag` or `carried`): show it in the plan, and raise it only
 for a repo whose own slow checks (a non-required end-to-end run, say) need more than 45 minutes.
 `dependabot-auto-merge`'s 45-minute deadline is fixed. Pinned by
