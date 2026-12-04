@@ -125,6 +125,24 @@ can see it.
 It resolves references; it does not read code. An issue proposing a helper that
 duplicates a shipped one under another name passes clean.
 
+### Issue images (screenshots in a body or comment)
+
+A pasted image is a `github.com/user-attachments/assets/<id>` link, which opens only with a browser
+session cookie. The same image is readable from the rendered body, whose `<img>` tags carry signed
+`private-user-images.githubusercontent.com` URLs that download without auth for a few minutes:
+
+```bash
+bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-images.sh <owner/name> <N> [--comments] [--out DIR]
+```
+
+It prints one `<path><TAB>body|comment <id>` line per file (default `./tmp/issue-images/<N>/`, the
+repo's git-ignored scratch directory; the images are the user's content and never go in a commit).
+Open each file with the image reader **at once** and write what it shows into the issue body: the
+URLs expire within minutes, so a worker dispatched later cannot repeat this step. Exit `3` means an
+image was refused (any host but the signed one) or failed to download, `10` that the issue could not
+be read; both are reported by index and source, never by URL, because a signed URL is a credential
+for its lifetime. Read-only against GitHub; pinned by `scripts/test-issue-images.sh`.
+
 ### Gotcha check (config claims that rot)
 
 Resolves a `groom-backlog` config's `gotcha_summary` against real issue state,

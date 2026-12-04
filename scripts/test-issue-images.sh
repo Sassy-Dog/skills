@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# test-issue-images.sh — pins skills/github-issues/scripts/issue-images.sh (issue #705).
+#
+# The script turns a rendered issue body into downloaded screenshots, and its wrong answers are quiet
+# in two directions: an image that is skipped looks like an issue with fewer images, and a signed URL
+# that reaches a log is a credential in a place anyone can read. So this gate asserts, offline, with
+# `gh` and `curl` stubbed on a scratch PATH inside its own mktemp -d (no network, no write in the
+# checkout, safe beside every other gate):
+#   - every image of the body AND of each comment is fetched, named by index/source with an extension
+#     taken from the file's magic bytes, and `&amp;` is unescaped before the request;
+#   - a failed download exits 3, names the image by index and source, and still attempts the rest;
+#   - an <img> on any other host is refused and never fetched (curl is not called for it);
+#   - an unreadable issue exits 10; a body with no image exits 0; bad usage exits 64;
+#   - no `jwt=` and no `private-user-images` string reaches stdout or stderr, on success or failure.
+# Each assertion that could pass vacuously is checked against a real mutant of the script.
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="$REPO_ROOT/skills/github-issues/scripts/issue-images.sh"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+FAIL=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; FAIL=1; }
+
+mkdir -p "$T/bin" "$T/fx"
+H='https://private-user-images.githubusercontent.com'
+# Fixtures (what gh returns, one JSON array per line).
+python3 -I - "$T/fx" "$H" <<'PY'
+import json, sys
+d, h = sys.argv[1:3]
+body = '<p><a href="https://github.com/user-attachments/assets/aaa"><img src="%s/1/a.png?jwt=AAA.BBB&amp;x=1" alt="s"></a> <img src="%s/1/b.jpg?jwt=CCC.DDD"></p>' % (h, h)
+open(d + "/body.jsonl", "w").write(json.dumps(["body", body]) + "\n")
+open(d + "/comments.jsonl", "w").write(json.dumps([501, '<img src="%s/2/c.webp?jwt=EEE.FFF">' % h]) + "\n")
+evil = '<img src="https://evil.example/x.png?jwt=ZZZ"> <img src="%s/1/a.png?jwt=AAA.BBB">' % h
+open(d + "/evil.jsonl", "w").write(json.dumps(["body", evil]) + "\n")
+open(d + "/none.jsonl", "w").write(json.dumps(["body", "<p>plain</p>"]) + "\n")
+PY
+
+# gh stub: serves fixture $FX_BODY for the issue and $FX_COMMENTS for comments; GH_FAIL=1 fails.
+cat > "$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "${GH_FAIL:-0}" = 1 ] && { echo "HTTP 404: Not Found" >&2; exit 1; }
+case "$*" in
+  *"/comments"*) cat "$FX_COMMENTS" ;;
+  *) cat "$FX_BODY" ;;
+esac
+EOF
+# curl stub: reads `url = "..."` from stdin, records it, writes magic bytes by path suffix.
+# CURL_FAIL_ON=<substring> makes that URL fail.
+cat > "$T/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+out=""
+while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+cfg=$(cat)
+url=${cfg#url = \"}; url=${url%\"}
+echo "$url" >> "$CURL_LOG"
+if [ -n "${CURL_FAIL_ON:-}" ] && [[ "$url" == *"$CURL_FAIL_ON"* ]]; then
+  echo "curl: (22) The requested URL returned error: 403" >&2
+  exit 22
+fi
+case "$url" in
+  *.png*) printf '\x89PNG\r\n\x1a\nxxxx' > "$out" ;;
+  *.jpg*) printf '\xff\xd8\xffxxxxxxxx' > "$out" ;;
+  *.webp*) printf 'RIFF\x01\x02\x03\x04WEBPxxxx' > "$out" ;;
+  *) printf 'whatever' > "$out" ;;
+esac
+EOF
+chmod +x "$T/bin/gh" "$T/bin/curl"
+
+run() { # run <label> <script> [env assignments via exported vars] -- args...
+  local s="$1"; shift
+  : > "$T/curl.log"
+  ( cd "$T" && PATH="$T/bin:$PATH" CURL_LOG="$T/curl.log" bash "$s" "$@" ) > "$T/out" 2> "$T/err"
+  echo $?
+}
+export FX_BODY="$T/fx/body.jsonl" FX_COMMENTS="$T/fx/comments.jsonl"
+
+leaks() { grep -qE 'jwt=|private-user-images' "$T/out" "$T/err"; }
+
+# --- 1. body + comments fetched -----------------------------------------------------------
+rm -rf "$T/o1"
+rc=$(run "$SCRIPT" o/r 7 --comments --out "$T/o1")
+if [ "$rc" = 0 ] && [ "$(wc -l < "$T/out" | tr -d ' ')" = 3 ] \
+   && [ -s "$T/o1/body-1.png" ] && [ -s "$T/o1/body-2.jpg" ] && [ -s "$T/o1/comment-501-1.webp" ] \
+   && grep -q "comment 501" "$T/out" && grep -q "^$T/o1/body-1.png"$'\t'"body$" "$T/out"; then
+  ok "body and comment images fetched, named by index/source, extension from magic bytes"
+else bad "fetch (rc=$rc): $(cat "$T/out" "$T/err")"; fi
+if grep -q 'jwt=AAA.BBB&x=1' "$T/curl.log"; then ok "&amp; unescaped before the request"; else bad "&amp; not unescaped: $(cat "$T/curl.log")"; fi
+if leaks; then bad "success output leaked a signed URL"; else ok "no signed URL on stdout/stderr (success)"; fi
+
+# --- 2. without --comments, comments are not read ----------------------------------------
+rm -rf "$T/o2"
+rc=$(run "$SCRIPT" o/r 7 --out "$T/o2")
+if [ "$rc" = 0 ] && [ ! -e "$T/o2/comment-501-1.webp" ] && [ -s "$T/o2/body-1.png" ]; then ok "comments only with --comments"; else bad "comments read without the flag (rc=$rc)"; fi
+
+# --- 3. default --out is ./tmp/issue-images/<n>/ -----------------------------------------
+rc=$(run "$SCRIPT" o/r 9)
+if [ "$rc" = 0 ] && [ -s "$T/tmp/issue-images/9/body-1.png" ]; then ok "default out dir is ./tmp/issue-images/<n>/"; else bad "default out dir (rc=$rc): $(cat "$T/err")"; fi
+
+# --- 4. a failed download: exit 3, named by index/source, the rest still attempted -------
+rm -rf "$T/o4"
+export CURL_FAIL_ON="a.png"
+rc=$(run "$SCRIPT" o/r 7 --comments --out "$T/o4")
+unset CURL_FAIL_ON
+if [ "$rc" = 3 ] && grep -q "image 1 of body failed" "$T/err" && [ -s "$T/o4/body-2.jpg" ] && [ -s "$T/o4/comment-501-1.webp" ]; then
+  ok "failed download exits 3, names index and source, still fetches the rest"
+else bad "failed download (rc=$rc): $(cat "$T/out" "$T/err")"; fi
+if leaks; then bad "failure output leaked a signed URL or host"; else ok "no signed URL on stdout/stderr (failure)"; fi
+
+# --- 5. another host is refused and never fetched ---------------------------------------
+rm -rf "$T/o5"
+rc=$(FX_BODY="$T/fx/evil.jsonl" run "$SCRIPT" o/r 7 --out "$T/o5")
+if [ "$rc" = 3 ] && grep -q "image 1 of body refused" "$T/err" && ! grep -q evil "$T/curl.log" && [ -s "$T/o5/body-2.png" ]; then
+  ok "image on another host refused, never requested, exit 3"
+else bad "foreign host (rc=$rc): $(cat "$T/err") / $(cat "$T/curl.log")"; fi
+if grep -qE 'evil|jwt=' "$T/out" "$T/err"; then bad "refusal printed the URL"; else ok "refusal does not print the URL"; fi
+
+# --- 6. unreadable issue -> 10; no images -> 0; usage -> 64 -----------------------------
+rc=$(GH_FAIL=1 run "$SCRIPT" o/r 7 --out "$T/o6")
+if [ "$rc" = 10 ]; then ok "unreadable issue exits 10"; else bad "unreadable issue rc=$rc"; fi
+rc=$(FX_BODY="$T/fx/none.jsonl" run "$SCRIPT" o/r 7 --out "$T/o7")
+if [ "$rc" = 0 ] && grep -q "no images" "$T/err" && [ ! -s "$T/out" ]; then ok "no images exits 0 and says so"; else bad "no images rc=$rc"; fi
+rc=$(run "$SCRIPT" o/r)
+if [ "$rc" = 64 ]; then ok "missing issue number exits 64"; else bad "usage rc=$rc"; fi
+rc=$(run "$SCRIPT" o/r 12x)
+if [ "$rc" = 64 ]; then ok "non-numeric issue exits 64"; else bad "non-numeric rc=$rc"; fi
+rc=$(run "$SCRIPT" 'o/r;x' 7)
+if [ "$rc" = 64 ]; then ok "hostile repo spelling exits 64"; else bad "repo validation rc=$rc"; fi
+
+# --- 7. mutants: each assertion above is live ------------------------------------------
+mut() { # mut <name> <sed expr>
+  sed "$2" "$SCRIPT" > "$T/mut.sh"
+  if cmp -s "$SCRIPT" "$T/mut.sh"; then bad "mutant '$1' did not change the script"; return 1; fi
+}
+if mut host 's#https://private-user-images.githubusercontent.com/\*) ;;#*) ;;#'; then
+  rm -rf "$T/m1"; rc=$(FX_BODY="$T/fx/evil.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m1")
+  if grep -q evil "$T/curl.log"; then ok "mutant (host allow-list dropped) is caught: evil host fetched"; else bad "host mutant not caught"; fi
+fi
+if mut silent 's#FAILED=1#:#'; then
+  rm -rf "$T/m2"; export CURL_FAIL_ON="a.png"; rc=$(run "$T/mut.sh" o/r 7 --out "$T/m2"); unset CURL_FAIL_ON
+  if [ "$rc" = 0 ]; then ok "mutant (failure not recorded) is caught: exit 0 on a failed download"; else bad "silent mutant not caught"; fi
+fi
+if mut leak 's#failed to download (expired, or the request failed)#failed to download $url#'; then
+  rm -rf "$T/m3"; export CURL_FAIL_ON="a.png"; rc=$(run "$T/mut.sh" o/r 7 --out "$T/m3"); unset CURL_FAIL_ON
+  if leaks; then ok "mutant (URL in the error) is caught by the leak check"; else bad "leak mutant not caught"; fi
+fi
+if mut unescape 's#url = html.unescape(m.group(1))#url = m.group(1)#'; then
+  rm -rf "$T/m4"; rc=$(run "$T/mut.sh" o/r 7 --out "$T/m4")
+  if grep -q 'jwt=AAA.BBB&x=1' "$T/curl.log"; then bad "unescape mutant not caught"; else ok "mutant (no unescape) is caught"; fi
+fi
+
+[ "$FAIL" = 0 ] && echo "test-issue-images: all passed" && exit 0
+echo "test-issue-images: FAILURES"; exit 1
