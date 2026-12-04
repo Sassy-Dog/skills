@@ -39,14 +39,18 @@
 # method at run time. GitHub refuses a method the repo disallows, so the literal
 # `--squash` it used to carry failed every Dependabot PR in a squash-disabled
 # repo. Pinned source-level (no gh, no network): the direct arm's `gh pr merge`
-# line is exactly `gh pr merge --auto "$method" --delete-branch "$PR_URL"` (so no
-# literal method flag in any spelling, and "$method" is not dropped); the step reads
+# line is exactly `gh pr merge --auto "$method" --delete-branch --match-head-commit
+# "$GATE_SHA" "$PR_URL"` (the binding is #700; so no literal method flag in any
+# spelling, and "$method" is not dropped); the step reads
 # squashMergeAllowed, mergeCommitAllowed and rebaseMergeAllowed; and it has an
 # `exit 1` for an unreadable read and another for "no method allowed", each
-# BEFORE the `gh pr merge` line. The merge-queue arm keeps plain `--auto`. These
-# pins read the text, not the behaviour; the shell logic is shellchecked and
-# actionlinted via test-template-actionlint.sh. The template's logic is NOT
-# executed here. It shares with merge-shepherd.sh's merge_method() (whose
+# BEFORE the `gh pr merge` line. The merge-queue arm keeps plain `--auto`
+# (`gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"`, no method
+# flag). These #628 pins read the text, not the behaviour; the shell logic is
+# linted by shellcheck and actionlint via test-template-actionlint.sh. The method
+# derivation is NOT executed here (the `arm_exec_check` of #700, below, executes
+# both arm steps but only for the head binding, against a fake `gh` that answers
+# `repo view` with squash allowed). It shares with merge-shepherd.sh's merge_method() (whose
 # behaviour test-poll-queue-eject.sh executes) the order squash, merge, rebase
 # and failing closed on an unreadable or empty read. It does NOT share the
 # multi-line-output rejection: merge_method() rejects it, the template's `read -r`
@@ -72,6 +76,19 @@
 # reads three tracked templates (this one, the deps-cadence impl, and the
 # codegen workflow for one phrase), runs their real step bodies against a fake
 # `gh`, and mutation-proves each guard. The earlier sections stay source-level.
+#
+# Version 8 also binds both Dependabot arm steps to the head the gate judged
+# (#700): each passes `--match-head-commit "$GATE_SHA"` (the gate's `sha` output),
+# and fails with an `::error::` when GitHub refuses it, so a commit pushed after
+# the gate is not armed. An EMPTY `GATE_SHA` fails before any `gh` call, because
+# an empty value could leave the arm unbound. The binding is checked at the source
+# level (the exact arm lines, `GATE_SHA` from the gate's output, the `||` error)
+# and executed by `arm_exec_check`, whose fake `gh` refuses a bound `pr merge`
+# whose head differs from the PR's, and accepts an unbound one whatever the head.
+# Six #700 mutants: the green condition, the head binding and the empty-head
+# guard, each dropped from each of the two steps (gmutate replaces the first
+# occurrence only, so the direct step's green mutant is anchored on its `REPO:`
+# env line, which only it carries).
 #
 # No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
@@ -275,7 +292,9 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # What is executed: the gate step's real `run:` body in each template against a
 # fake `gh` (one scenario directory per case: head sha, check-run rows, status
 # rows, per-poll overrides, a switch that fails the first N reads), plus the
-# comment step in each template and the cadence enqueue step. Cases: all green
+# comment step in each template, the cadence enqueue step, and (#700) both
+# Dependabot arm steps (head unmoved arms with the exact arguments, head moved
+# does not arm and says why, empty GATE_SHA fails closed). Cases: all green
 # (success, skipped, neutral and a success status), a failing run, cancelled,
 # timed_out and action_required runs, a failing and a pending status, pending
 # turning green, a check that registers late, no checks at all, a head that
@@ -339,8 +358,8 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # unreadable head tolerated, the job's own check not ignored, the re-arm line
 # gone from the comment, the head left out of the stability signature. And in
 # the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
-# once-per-head guards each removed, and each merge step losing its green
-# condition.
+# once-per-head guards each removed, and each Dependabot merge step losing its green
+# condition, its head binding (#700) or its empty-head guard (#700).
 # =============================================================================
 CADENCE="$ROOT/skills/setup-deps/references/templates/deps-cadence-impl.template.yml"
 CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.template.yml"
