@@ -23,6 +23,7 @@
 # --expected-head cases, #585, against a second stubbed `gh` beside this one; part 8
 # adds merge-shepherd.sh's primary-checkout teardown cases, #615, #618 and #621, run against real scratch
 # git repos; part 9 adds merge-shepherd.sh's --direct merge method, against part 7's stub):
+# Part 11 adds the rate-limited-read cases (#698): a GraphQL error body on stdout is unreadable state (exit 11), never 25 or 21.
 # Part 10 adds the BLOCKED-with-green-checks cases (#678): poll-queue.sh's `not-enqueued` result
 # (case 4 below, plus its source guards) and merge-shepherd.sh's `BLOCKED BY GITHUB` line, exit 26.
 # Parts 7 and 8's mutant helpers report a mutated copy that does not parse (`bash -n`, plus
@@ -303,6 +304,34 @@ cat >"$MSBIN/gh" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$MS_CALLS"
 all="$*"
+# MS_RATELIMIT=1 (#698): every state/head/rollup READ answers gh's rate-limit error body on STDOUT and exits
+# MS_RATELIMIT_RC (default 1; 0 models a body arriving with a success status). MS_HEAD_BODY does the same for
+# the head read alone, exiting MS_HEAD_BODY_RC.
+RLBODY='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
+if [ -n "${MS_HEAD_BODY:-}" ]; then
+    case "$all" in *headRefOid*) printf '%s' "$RLBODY"; exit "${MS_HEAD_BODY_RC:-1}" ;; esac
+fi
+# MS_FAILSTATUS=state|head|checks|node: that read answers a well-shaped value but exits 1 (a failing status
+# alone, so only the exit-status guard can refuse it). MS_NODE_BODY: the node-id read answers the error body.
+if [ -n "${MS_FAILSTATUS:-}" ]; then
+    case "$MS_FAILSTATUS:$all" in
+        state:*isInMergeQueue*) cat "$MS_STATE"; exit 1 ;;
+        head:*headRefOid*) echo "$MS_HEAD"; exit 1 ;;
+        checks:*statusCheckRollup*) echo "${MS_CHECKS:-0 0 1}"; exit 1 ;;
+        node:*"pullRequest(number:\$pr){ id }"*) echo "PR_node_1"; exit 1 ;;
+    esac
+fi
+if [ -n "${MS_NODE_BODY:-}" ]; then
+    case "$all" in *"pullRequest(number:\$pr){ id }"*) printf '%s' "$RLBODY"; exit "${MS_NODE_BODY_RC:-1}" ;; esac
+fi
+if [ -n "${MS_STATE_BODY:-}" ]; then
+    case "$all" in *isInMergeQueue*) printf '%s' "$RLBODY"; exit "${MS_STATE_BODY_RC:-1}" ;; esac
+fi
+if [ -n "${MS_RATELIMIT:-}" ]; then
+    case "$all" in
+        *isInMergeQueue*|*headRefOid*|*statusCheckRollup*) printf '%s' "$RLBODY"; exit "${MS_RATELIMIT_RC:-1}" ;;
+    esac
+fi
 case "$1" in
     api)
         case "$all" in
@@ -1485,9 +1514,10 @@ bl_c_unreadable() { # n4: an unreadable rollup is unknown, never green: no probe
     MS_CHECKS_RC=1 MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
     ms_rc "BLOCKED + unreadable checks: exit 11" 11
     ms_expect "BLOCKED + unreadable checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
-    # SYNTHETIC input (#681): a half-read rollup (failures known, pending not) cannot occur today,
-    # because checks() prints all three counts or none. It guards the defensive `:-1` default on
-    # `pend` against a future change to checks(); it is not a path reachable today.
+    # A half-read rollup (failures known, pending not) was #681's synthetic input for the `:-1` defaults on
+    # `pend`/`fails`. Since #698 checks() rejects anything but three counts and advance() answers 11 on an
+    # empty total before the probe, so this case pins the exit-11 outcome that either guard produces (the shape
+    # check itself is pinned by rl_c_checks) and the defaults are defence in depth.
     MS_CHECKS="0" MS_INIT_STATE="OPEN BLOCKED false" MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON="$BL_JSON" MS_ENQUEUE_ERR="$BL_REASON" ms_run "$1" "$H1" --allow-no-checks
     ms_rc "BLOCKED + half-read checks: exit 11" 11
     ms_expect "BLOCKED + half-read checks: no enqueue attempt" "$(! ms_wrote; echo $?)"
@@ -1561,12 +1591,9 @@ bl_mutant rerun-rule-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BL
 bl_mutant pending-clause-dropped pending '&& [ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '&& [ "${fails:-1}" -eq 0 ]; then'
 # The `fails` clause has no mutant: a failing check with nothing pending on a BLOCKED PR already
 # returned RED (20) above the probe (case `fails`), so the clause is defence in depth, not reachable alone.
-# SYNTHETIC mutant (#681): killed only by the half-read case above, an input checks() cannot produce
-# today. It guards the defensive `:-1` default against a future change to checks().
-bl_mutant pending-default-zero unreadable '[ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '[ "${pend:-0}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then'
-# A fails-only default mutant is unkillable: the rollup read yields both counts or neither, so an empty fails
-# with a known zero pending cannot be produced; the both-defaults mutant is the reachable one.
-bl_mutant both-defaults-zero unreadable '[ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '[ "${pend:-0}" -eq 0 ] && [ "${fails:-0}" -eq 0 ]; then'
+# The `pend` and `fails` defaults have no mutant since #698: checks() rejects a rollup that is not three
+# counts and advance() answers 11 on an empty total ahead of the probe (BLOCKED included), so no input reaches
+# the probe with either count empty; the `:-1` defaults stay as defence in depth.
 bl_mutant head-moved-branch-dropped moved 'PROBE=1; enqueue; erc=$?; PROBE=0
     if [ "$erc" -eq 25 ]; then' 'PROBE=1; enqueue; erc=$?; PROBE=0
     if false; then'
@@ -1576,6 +1603,153 @@ bl_mutant accepted-branch-dropped accepted 'if [ "$erc" -eq 0 ]; then
 bl_mutant review-gate-dropped review 'REVIEW_REQUIRED|CHANGES_REQUESTED)' 'NEVER_MATCHES)'
 bl_mutant review-only-one-value review 'REVIEW_REQUIRED|CHANGES_REQUESTED)' 'REVIEW_REQUIRED)'
 bl_mutant review-unreadable-probes reviewunread 'echo "BLOCKED — reviewDecision unreadable (transient) — no enqueue attempt this pass; re-run"; return 11' 'rdec=""'
+
+# --- 11. merge-shepherd.sh: a rate-limited GraphQL read is not live state (issue #698) --
+# Under a GraphQL rate limit gh prints the error body on STDOUT. pr_state() split it into three
+# non-empty words (an OPEN, unqueued PR) and pr_head() returned it as the head, so a bound run
+# printed HEAD MOVED and exited 25 for a head that never moved; the empty rollup an unbound run
+# got exited 21. Every read must be unreadable (exit 11), whether the body arrives with a failing
+# exit status or with a success status (the shape check alone). Reuses part 7's stub.
+# A "remaining points" pre-check is no substitute: the incident reported 3,831/5,000 left while every query was refused.
+echo "11. a rate-limited read exits 11, never 25 or 21 (#698)" >&2
+rl_c_status() { # every read answers the error body with a failing status
+    MS_RATELIMIT=1 ms_run "$1" "$H1"
+    ms_rc "rate limited, unbound: exit 11 (not 21)" 11
+    ms_expect "rate limited, unbound: no write" "$(! ms_wrote; echo $?)"
+    MS_RATELIMIT=1 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "rate limited, bound: exit 11 (not 25)" 11
+    ms_expect "rate limited, bound: no HEAD MOVED line" "$(! grep -q 'HEAD MOVED' <<<"$MS_OUT"; echo $?)"
+    ms_expect "rate limited, bound: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_shape() { # every read answers the error body with exit 0 (the shape check alone)
+    MS_RATELIMIT=1 MS_RATELIMIT_RC=0 ms_run "$1" "$H1"
+    ms_rc "error body with exit 0, unbound: exit 11" 11
+    ms_expect "error body with exit 0, unbound: no write" "$(! ms_wrote; echo $?)"
+    MS_RATELIMIT=1 MS_RATELIMIT_RC=0 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "error body with exit 0, bound: exit 11" 11
+    ms_expect "error body with exit 0, bound: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_state() { # head and rollup readable, only the state read is refused
+    # Without the shape check the body reads as an OPEN, unqueued PR and the run falls through to WAITING (also 11),
+    # so the exit status alone cannot tell the two apart: the unreadable-state line is what proves the read was refused.
+    MS_STATE_BODY=1 MS_STATE_BODY_RC=0 ms_run "$1" "$H1"
+    ms_rc "state read returns an error body (exit 0), unbound: exit 11" 11
+    ms_expect "state error body (exit 0), unbound: reported as unavailable, not read as an OPEN PR" "$(grep -q 'state unavailable' <<<"$MS_OUT"; echo $?)"
+    MS_STATE_BODY=1 MS_STATE_BODY_RC=0 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "state read returns an error body (exit 0), bound: exit 11" 11
+    ms_expect "state error body (exit 0), bound: reported as unavailable" "$(grep -q 'state unavailable' <<<"$MS_OUT"; echo $?)"
+    ms_expect "state error body: no write" "$(! ms_wrote; echo $?)"
+    MS_STATE_BODY=1 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "state read returns an error body (exit 1), bound: exit 11" 11
+}
+rl_c_head() { # state readable, only the head read is refused (the observed PR 1530 shape)
+    MS_HEAD_BODY=1 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "head read returns an error body (exit 1): exit 11 (not 25)" 11
+    MS_HEAD_BODY=1 MS_HEAD_BODY_RC=0 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "head read returns an error body (exit 0): exit 11 (not 25)" 11
+    ms_expect "head error body: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_checks() { # state and head readable, only the rollup read is refused
+    MS_CHECKS='{"errors":[{"type":"RATE_LIMIT","message":"API rate limit already exceeded"}]}' ms_run "$1" "$H1"
+    ms_rc "rollup returns an error body, unbound: exit 11 (not 21)" 11
+    ms_expect "rollup error body: reported unreadable (a body read as counts would not say so)" "$(grep -q 'checks unreadable' <<<"$MS_OUT"; echo $?)"
+    MS_CHECKS_RC=1 ms_run "$1" "$H1"
+    ms_rc "rollup read fails, unbound: exit 11 (not 21)" 11
+    ms_expect "rollup unreadable: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_blocked() { # a BLOCKED PR with an unreadable rollup: unknown, never "no checks" (the guard has no BLOCKED exemption)
+    local a
+    for a in "" "--expected-head $H1"; do
+        MS_INIT_STATE="OPEN BLOCKED false" MS_CHECKS_RC=1 ms_run "$1" "$H1" $a
+        ms_rc "BLOCKED, rollup read fails (${a:-unbound}): exit 11 (not 21)" 11
+        ms_expect "BLOCKED, rollup read fails (${a:-unbound}): no NO CHECKS line" "$(! grep -q 'NO CHECKS' <<<"$MS_OUT"; echo $?)"
+        ms_expect "BLOCKED, rollup read fails (${a:-unbound}): no write" "$(! ms_wrote; echo $?)"
+        MS_INIT_STATE="OPEN BLOCKED false" MS_CHECKS='{"errors":[{"type":"RATE_LIMIT","message":"API rate limit already exceeded"}]}' ms_run "$1" "$H1" $a
+        ms_rc "BLOCKED, rollup returns an error body (${a:-unbound}): exit 11 (not 21)" 11
+        ms_expect "BLOCKED, rollup error body (${a:-unbound}): no NO CHECKS line" "$(! grep -q 'NO CHECKS' <<<"$MS_OUT"; echo $?)"
+        ms_expect "BLOCKED, rollup error body (${a:-unbound}): no write" "$(! ms_wrote; echo $?)"
+    done
+}
+rl_node_unresolved() { # <label> — a bound CLEAN run whose node-id read was refused: the existing unresolved branch, no mutation
+    ms_rc "$1: exit 11" 11
+    ms_expect "$1: reports the node id did not resolve" "$(grep -q 'the PR node id did not resolve' <<<"$MS_OUT"; echo $?)"
+    ms_expect "$1: no enqueue mutation was sent" "$(! grep -q 'enqueuePullRequest' "$MS_CALLS"; echo $?)"
+}
+rl_c_nodestatus() { # node-id read: well-shaped id with a failing status
+    MS_FAILSTATUS="node" ms_run "$1" "$H1" --expected-head "$H1"
+    rl_node_unresolved "node-id read exits 1 with an id"
+}
+rl_c_nodeshape() { # node-id read: the error body, with a failing and with a success status
+    MS_NODE_BODY=1 ms_run "$1" "$H1" --expected-head "$H1"
+    rl_node_unresolved "node-id read returns an error body (exit 1)"
+    MS_NODE_BODY=1 MS_NODE_BODY_RC=0 ms_run "$1" "$H1" --expected-head "$H1"
+    rl_node_unresolved "node-id read returns an error body (exit 0)"
+}
+rl_c_statusstate() { # state read: well-shaped value, failing status
+    MS_FAILSTATUS="state" ms_run "$1" "$H1"
+    ms_rc "state read exits 1 with a value: exit 11" 11
+    ms_expect "state read exits 1 with a value: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_statushead() { # head read: well-shaped id, failing status
+    MS_FAILSTATUS="head" ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "head read exits 1 with an id: exit 11" 11
+    ms_expect "head read exits 1 with an id: no write" "$(! ms_wrote; echo $?)"
+}
+rl_c_statuschecks() { # rollup read: well-shaped counts, failing status
+    MS_FAILSTATUS="checks" ms_run "$1" "$H1"
+    ms_rc "rollup read exits 1 with counts: exit 11" 11
+    ms_expect "rollup read exits 1 with counts: no write" "$(! ms_wrote; echo $?)"
+}
+RL_CASES="status shape state head checks blocked nodestatus nodeshape statusstate statushead statuschecks"
+rl_suite() { # <script> [case …]
+    local sc="$1" c cases; shift
+    cases="${*:-$RL_CASES}"
+    MS_FAILED=""
+    for c in $cases; do "rl_c_$c" "$sc"; done
+}
+rl_suite "$MS_SRC/merge-shepherd.sh"
+if [ -z "$MS_FAILED" ]; then ok "rate-limited-read cases all hold"; else bad "rate-limited-read cases failed:${MS_FAILED//|/
+    - }"; fi
+rl_mutant() { # <label> <case> <old text> <new text> — the mutated copy must fail the case that targets it
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
+    local label="$1" kill="$2" d="$MUT/rl-$1"
+    rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
+    if ! python3 -I -c '
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+' "$d/merge-shepherd.sh" "$3" "$4"; then
+        bad "rate-limit mutant '$label' did not apply (its anchor moved)"; return
+    fi
+    if ! bash -n "$d/merge-shepherd.sh" 2>/dev/null; then
+        bad "rate-limit mutant '$label' did not apply (the mutated copy does not parse)"; return
+    fi
+    rl_suite "$d/merge-shepherd.sh" $kill
+    if [ -n "$MS_FAILED" ]; then ok "rate-limit mutant '$label' fails case(s) $kill"
+    else bad "rate-limit mutant '$label' passes case(s) $kill — its case is vacuous"; fi
+}
+# Each exit-status guard has its own mutant, killed by a stub that answers a well-shaped value and exits 1
+# (MS_FAILSTATUS): the shape check cannot refuse that, so only the status check can.
+rl_mutant state-status-dropped statusstate "isInMergeQueue)\"' 2>/dev/null)\" || return 1" "isInMergeQueue)\"' 2>/dev/null)\" || true"
+rl_mutant head-status-dropped statushead "headRefOid' 2>/dev/null)\" || return 1" "headRefOid' 2>/dev/null)\" || true"
+rl_mutant checks-status-dropped statuschecks "|length)\"' 2>/dev/null)\" || return 1" "|length)\"' 2>/dev/null)\" || true"
+rl_mutant node-status-dropped nodestatus "pullRequest.id' 2>/dev/null)\" || prid=\"\"" "pullRequest.id' 2>/dev/null)\""
+rl_mutant node-shape-dropped nodeshape "  grep -Eq '^[A-Za-z0-9_=-]+\$' <<<\"\$prid\" || prid=\"\"" '  true'
+rl_mutant blocked-exemption-restored blocked '  if [ -z "${total:-}" ]; then' '  if [ -z "${total:-}" ] && [ "$ms" != BLOCKED ]; then'
+rl_mutant state-shape-dropped state '  [ -z "$extra" ] || return 1
+  case "$st" in OPEN|CLOSED|MERGED) ;; *) return 1 ;; esac
+  case "$inq" in true|false) ;; *) return 1 ;; esac
+  case "$ms" in
+    BEHIND|BLOCKED|CLEAN|DIRTY|DRAFT|HAS_HOOKS|UNKNOWN|UNSTABLE|CONFLICTING) ;;
+    *) return 1 ;;
+  esac
+' ''
+rl_mutant head-shape-dropped head "  grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})\$' <<<\"\$out\" || return 1" '  true'
+rl_mutant checks-shape-dropped checks "  grep -Eq '^[0-9]+ [0-9]+ [0-9]+\$' <<<\"\$out\" || return 1" '  true'
+rl_mutant checks-guard-dropped "checks blocked" '  if [ -z "${total:-}" ]; then' '  if false; then'
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

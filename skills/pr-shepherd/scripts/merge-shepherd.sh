@@ -29,7 +29,8 @@
 #   --direct: for repos WITHOUT a merge queue — merge + --delete-branch instead
 #   of enqueueing, by the method the repo allows (MERGE METHOD below). Default
 #   is queue mode (GraphQL enqueuePullRequest;
-#   `gh pr merge --auto` only as a fallback when the mutation errors, and never
+#   `gh pr merge --auto` only as a fallback when the mutation errors or the PR
+#   node id does not resolve, and never
 #   under --expected-head, #587).
 #   --allow-no-checks: merge even when the PR reports ZERO checks in a repo that
 #   demonstrably runs CI on pull requests (see the empty-rollup trap below).
@@ -122,7 +123,8 @@
 # confirm reads false, and every pass exits 11 forever. The mutation sidesteps
 # the flag matrix entirely (schema-verified: EnqueuePullRequestInput's only
 # required field is pullRequestId). `gh pr merge --auto` (NO method flag) is
-# retained only as a fallback when the mutation itself errors, and never under
+# retained only as a fallback when the mutation itself errors or the PR node id
+# does not resolve, and never under
 # --expected-head (#587). The stateless
 # eject re-enqueue path (see the queue-ejects note below) reuses the same
 # primitive.
@@ -209,7 +211,7 @@
 # "not confirmed". Shapes this still cannot classify, which keep the `WAITING` line
 # or exit 11: --direct mode (no enqueue to ask; the merge is not attempted on a
 # BLOCKED PR); a BLOCKED PR whose enqueue attempt ends without a refusal; a PR with
-# a pending or failing check; unreadable checks; and any status other than BLOCKED
+# a pending or failing check; and any status other than BLOCKED
 # (BEHIND, UNSTABLE, DRAFT, HAS_HOOKS). Exit 26 covers any refusal text: the cause
 # carries GitHub's words and this script does not parse them.
 #
@@ -310,13 +312,29 @@ git_retry() {
 
 # isInMergeQueue is GraphQL-only (`gh pr view --json isInMergeQueue` fails
 # with `Unknown JSON field`) — same query as poll-queue.sh.
+#
+# Prints the triple only when the read succeeded AND every word has the shape of
+# its field, and prints NOTHING (returning 1) otherwise (#698). Under a GraphQL
+# rate limit gh writes the error body to STDOUT, so "the capture is non-empty"
+# proves nothing: that body splits into three non-empty words and used to read
+# as an OPEN PR that is not queued. Callers treat empty as unreadable (exit 11).
 pr_state() { # -> "STATE MERGESTATE INQUEUE"
-  gh api graphql \
+  local out st ms inq extra
+  out="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
         repository(owner:$owner,name:$name){
             pullRequest(number:$pr){ state mergeStateStatus isInMergeQueue }}}' \
     -f owner="$OWNER" -f name="$NAME" -F pr="$PR" \
-    --jq '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.isInMergeQueue)"' 2>/dev/null
+    --jq '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.isInMergeQueue)"' 2>/dev/null)" || return 1
+  read -r st ms inq extra <<<"$out"
+  [ -z "$extra" ] || return 1
+  case "$st" in OPEN|CLOSED|MERGED) ;; *) return 1 ;; esac
+  case "$inq" in true|false) ;; *) return 1 ;; esac
+  case "$ms" in
+    BEHIND|BLOCKED|CLEAN|DIRTY|DRAFT|HAS_HOOKS|UNKNOWN|UNSTABLE|CONFLICTING) ;;
+    *) return 1 ;;
+  esac
+  echo "$st $ms $inq"
 }
 
 # One line saying why a gh-retry-wrapped call failed, from its exit status and
@@ -372,11 +390,14 @@ PROBE=0
 enqueue() {
   local prid enq_err enq_rc enq_why
   ENQ_CAUSE=""; ENQ_REFUSED=0
+  # Exit status AND a node-id shape (#698): a rate-limited gh prints its error body on
+  # stdout, and that body is not an id to send in a mutation.
   prid="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
         repository(owner:$owner,name:$name){ pullRequest(number:$pr){ id }}}' \
     -f owner="$OWNER" -f name="$NAME" -F pr="$PR" \
-    --jq '.data.repository.pullRequest.id' 2>/dev/null)"
+    --jq '.data.repository.pullRequest.id' 2>/dev/null)" || prid=""
+  grep -Eq '^[A-Za-z0-9_=-]+$' <<<"$prid" || prid=""
   if [ -n "$prid" ]; then
     if [ "$EXPECTED_HEAD_SET" = 1 ]; then
       # expectedHeadOid makes GitHub itself refuse the enqueue if the head moved
@@ -445,13 +466,18 @@ head_moved() {
 }
 
 # The live head, for the --expected-head gate. Prints the id, or NOTHING when
-# the read failed (the caller treats that as "unknown -> re-run", never a merge).
+# the read failed or did not return a commit id (the caller treats that as
+# "unknown -> re-run", never a merge). A rate-limited gh prints its error body on
+# stdout, so the exit status and the id's shape are both checked (#698).
 pr_head() {
-  gh api graphql \
+  local out
+  out="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$pr){headRefOid}}}' \
     -f owner="$OWNER" -f name="$NAME" -F pr="$PR" \
-    --jq '.data.repository.pullRequest.headRefOid' 2>/dev/null
+    --jq '.data.repository.pullRequest.headRefOid' 2>/dev/null)" || return 1
+  grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})$' <<<"$out" || return 1
+  printf '%s\n' "$out"
 }
 
 checks() { # -> "FAILS PENDING TOTAL"
@@ -460,8 +486,12 @@ checks() { # -> "FAILS PENDING TOTAL"
   # `.conclusion==null` would count every StatusContext as forever-pending and
   # silently block the merge). EXPECTED counts as pending, matching
   # poll-prs.sh's PENDING_FILTER.
-  gh pr view "$PR" --repo "$REPO" --json statusCheckRollup --jq \
-    '"\([.statusCheckRollup[]?|select((.conclusion=="FAILURE"or .conclusion=="CANCELLED"or .conclusion=="TIMED_OUT") or (.state=="FAILURE"or .state=="ERROR"))]|length) \([.statusCheckRollup[]?|select((.status!=null and .status!="COMPLETED") or .state=="PENDING" or .state=="EXPECTED")]|length) \([.statusCheckRollup[]?]|length)"' 2>/dev/null
+  local out
+  out="$(gh pr view "$PR" --repo "$REPO" --json statusCheckRollup --jq \
+    '"\([.statusCheckRollup[]?|select((.conclusion=="FAILURE"or .conclusion=="CANCELLED"or .conclusion=="TIMED_OUT") or (.state=="FAILURE"or .state=="ERROR"))]|length) \([.statusCheckRollup[]?|select((.status!=null and .status!="COMPLETED") or .state=="PENDING" or .state=="EXPECTED")]|length) \([.statusCheckRollup[]?]|length)"' 2>/dev/null)" || return 1
+  # Three counts or nothing: an error body on stdout is not a rollup (#698).
+  grep -Eq '^[0-9]+ [0-9]+ [0-9]+$' <<<"$out" || return 1
+  printf '%s\n' "$out"
 }
 
 # The PR's reviewDecision for the BLOCKED probe (#678). Prints it (empty when no
@@ -740,6 +770,12 @@ advance() { # one idempotent step against live state
       echo "HEAD MOVED — reviewed $EXPECTED_HEAD, PR head is now $live_head (re-review, then re-run with the new head)"
       return 25
     fi
+  fi
+  # An unreadable rollup is unknown, not "no checks": without this an outage that
+  # empties checks() reaches the NO CHECKS gate below and exits 21 (#698). Unconditional on
+  # mergeStateStatus: a BLOCKED PR reaches the NO CHECKS gate too unless --allow-no-checks is set.
+  if [ -z "${total:-}" ]; then
+    echo "checks unreadable (transient) — not merging this pass"; return 11
   fi
   # Stack gate BEFORE the red gate: on a blocked upper layer, "merge the layer
   # below first" is the actionable report, and its checks re-run on the
