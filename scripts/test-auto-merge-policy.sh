@@ -40,18 +40,19 @@
 # `--squash` it used to carry failed every Dependabot PR in a squash-disabled
 # repo. Pinned source-level (no gh, no network): the direct arm's `gh pr merge`
 # line is exactly `gh pr merge --auto "$method" --delete-branch --match-head-commit
-# "$GATE_SHA" "$PR_URL"` (the binding is #700; so no literal method flag in any
-# spelling, and "$method" is not dropped); the step reads
+# "$GATE_SHA" "$PR_URL"` (the head binding is #700), so no literal method flag in
+# any spelling, and "$method" is not dropped; the step reads
 # squashMergeAllowed, mergeCommitAllowed and rebaseMergeAllowed; and it has an
 # `exit 1` for an unreadable read and another for "no method allowed", each
 # BEFORE the `gh pr merge` line. The merge-queue arm keeps plain `--auto`
 # (`gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"`, no method
 # flag). These #628 pins read the text, not the behaviour; the shell logic is
 # linted by shellcheck and actionlint via test-template-actionlint.sh. The method
-# derivation is NOT executed here (the `arm_exec_check` of #700, below, executes
-# both arm steps but only for the head binding, against a fake `gh` that answers
-# `repo view` with squash allowed). It shares with merge-shepherd.sh's merge_method() (whose
-# behaviour test-poll-queue-eject.sh executes) the order squash, merge, rebase
+# derivation is executed only on its squash-allowed path (by #700's
+# `arm_exec_check`, below, whose fake `gh` answers `repo view` with squash
+# allowed); its merge, rebase, no-method and unreadable paths are not executed
+# here. It shares with merge-shepherd.sh's merge_method() (whose behaviour
+# test-poll-queue-eject.sh executes) the order squash, merge, rebase
 # and failing closed on an unreadable or empty read. It does NOT share the
 # multi-line-output rejection: merge_method() rejects it, the template's `read -r`
 # takes the first line (`gh repo view` with that --jq always prints one line).
@@ -87,8 +88,9 @@
 # whose head differs from the PR's, and accepts an unbound one whatever the head.
 # Six #700 mutants: the green condition, the head binding and the empty-head
 # guard, each dropped from each of the two steps (gmutate replaces the first
-# occurrence only, so the direct step's green mutant is anchored on its `REPO:`
-# env line, which only it carries).
+# occurrence only, so the direct step's green mutant is anchored on the
+# multi-line env block ending in `REPO:`, which, of the two arm steps, only the
+# direct step carries).
 #
 # No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
@@ -827,7 +829,8 @@ for w in dep cad; do
     gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
 done
 # One mutant per merge step (gmutate replaces the FIRST occurrence only, so the
-# direct-merge step's is anchored on the REPO env line that only it carries).
+# direct-merge step's is anchored on the multi-line env block ending in `REPO:`,
+# which, of the two arm steps, only the direct step carries).
 gmutate "the green condition dropped from the queue merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' gate_static_check
 gmutate "the green condition dropped from the direct merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' gate_static_check
 gmutate "the head binding dropped from the queue merge step" dep 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' 'gh pr merge --auto "$PR_URL"' arm_exec_check
