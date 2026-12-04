@@ -322,8 +322,9 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 #
 # Fail-fast (#699): a mutant need only be shown to fail, so gmutate sets
 # GATE_FAIL_FAST=1 and gate_exec_check stops after the first case group that
-# failed (the time-dependent cases N, O, P and Q run last and are reached only by
-# a mutant every earlier case passed). The baseline and the null mutant never set
+# failed (the slowest real-time cases run last, in the order N, O, Q, P, so only a
+# mutant every earlier case passed reaches them; G2 and I wait about 2s each on a
+# real deadline and run earlier). The baseline and the null mutant never set
 # it, so the unmodified template still runs every case at the mutant timeout.
 #
 # Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
