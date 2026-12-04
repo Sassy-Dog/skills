@@ -29,7 +29,8 @@
 #   --direct: for repos WITHOUT a merge queue — merge + --delete-branch instead
 #   of enqueueing, by the method the repo allows (MERGE METHOD below). Default
 #   is queue mode (GraphQL enqueuePullRequest;
-#   `gh pr merge --auto` only as a fallback when the mutation errors, and never
+#   `gh pr merge --auto` only as a fallback when the mutation errors or the PR
+#   node id does not resolve, and never
 #   under --expected-head, #587).
 #   --allow-no-checks: merge even when the PR reports ZERO checks in a repo that
 #   demonstrably runs CI on pull requests (see the empty-rollup trap below).
@@ -122,7 +123,8 @@
 # confirm reads false, and every pass exits 11 forever. The mutation sidesteps
 # the flag matrix entirely (schema-verified: EnqueuePullRequestInput's only
 # required field is pullRequestId). `gh pr merge --auto` (NO method flag) is
-# retained only as a fallback when the mutation itself errors, and never under
+# retained only as a fallback when the mutation itself errors or the PR node id
+# does not resolve, and never under
 # --expected-head (#587). The stateless
 # eject re-enqueue path (see the queue-ejects note below) reuses the same
 # primitive.
