@@ -147,9 +147,13 @@ Exit codes, and what each means for the caller:
   tag. It covers `<img>` images only, so it does not mean the issue has no attachments: a
   `user-attachments` link the script did not turn into a downloaded image (a file, a video, anything
   else) is **unread**, and the caller must read it another way or treat it as unread.
-- `3`: an image was refused (any host but the signed one) or failed to download (expired, or the
-  request failed); the rest were still attempted.
-- `10`: the issue or its comments could not be read. Hold or retry; never treat it as "no images".
+- `3`: an image was not fetched, and the rest were still attempted: refused (any host but the signed
+  one, a signed-host URL with unexpected characters, or a URL holding a tab or newline), the download
+  failed (expired, or the request failed), or the download was empty.
+- `10`: the issue or its comments could not be read, the scratch directory could not be made, or the
+  rendered HTML could not be parsed. Hold or retry; never treat it as "no images".
+- Any other non-zero exit (`64` usage error; `1` when creating the output directory, moving a file or
+  reading its first bytes failed): nothing reliable was read, so hold the issue.
 
 Read-only against GitHub; pinned by `scripts/test-issue-images.sh`.
 

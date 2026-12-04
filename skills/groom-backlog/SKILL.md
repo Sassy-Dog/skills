@@ -237,7 +237,7 @@ An issue is **Ready** only if ALL of these hold:
 | 1 | Problem + desired outcome stated in the body | Refine (§4) |
 | 2 | Scope names real touchpoints (files/components/services), or enough pointers that a cold agent finds them in one recon pass | Refine (§4) — recon the codebase yourself, write the map in |
 | 3 | Acceptance criteria checklist present | Refine (§4) |
-| 4 | Self-contained: screenshots/attachments transcribed into prose, referenced docs committed on the default branch | Refine (§4); fetch the issue's (and comments') images with `github-issues`' `issue-images.sh` (see below), read each at once and transcribe it into the body; only for an image that recipe cannot fetch, ask the user to paste it — until they do, the verdict is **parked: awaiting-user** |
+| 4 | Self-contained: screenshots/attachments transcribed into prose, referenced docs committed on the default branch | Refine (§4); fetch the issue's (and comments') images with `github-issues`' `issue-images.sh`, read each at once and transcribe it into the body; any image or `user-attachments` link it did not fetch parks the issue, per the paragraph below the table |
 | 5 | No open product decisions: no `(decision)` markers, no `## Open questions`, no "TBD" | Surface the decision with a recommended default; issue stays unpromoted until resolved |
 | 6 | Right-sized: one coherent PR per issue | Epic → split (§5) |
 | 7 | Dependencies recorded as literal `Depends on #N` lines, one per line | Add them — dispatch-ready enforces ordering from these lines |

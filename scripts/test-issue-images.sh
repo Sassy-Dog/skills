@@ -34,6 +34,8 @@ open(d + "/body.jsonl", "w").write(json.dumps(["body", body]) + "\n")
 open(d + "/comments.jsonl", "w").write(json.dumps([501, '<img src="%s/2/c.webp?jwt=EEE.FFF">' % h]) + "\n")
 evil = '<img src="https://evil.example/x.png?jwt=ZZZ"> <img src="%s/1/a.png?jwt=AAA.BBB">' % h
 open(d + "/evil.jsonl", "w").write(json.dumps(["body", evil]) + "\n")
+file_body = '<p><a href="https://github.com/user-attachments/files/9/report.pdf">report.pdf</a></p>'
+open(d + "/file.jsonl", "w").write(json.dumps(["body", file_body]) + "\n")
 open(d + "/none.jsonl", "w").write(json.dumps(["body", "<p>plain</p>"]) + "\n")
 PY
 
@@ -121,6 +123,8 @@ rc=$(GH_FAIL=1 run "$SCRIPT" o/r 7 --out "$T/o6")
 if [ "$rc" = 10 ]; then ok "unreadable issue exits 10"; else bad "unreadable issue rc=$rc"; fi
 rc=$(FX_BODY="$T/fx/none.jsonl" run "$SCRIPT" o/r 7 --out "$T/o7")
 if [ "$rc" = 0 ] && grep -q "no images" "$T/err" && [ ! -s "$T/out" ]; then ok "no images exits 0 and says so"; else bad "no images rc=$rc"; fi
+rc=$(FX_BODY="$T/fx/file.jsonl" run "$SCRIPT" o/r 7 --out "$T/o8")
+if [ "$rc" = 0 ] && grep -q "no images" "$T/err" && [ ! -s "$T/out" ] && [ ! -s "$T/curl.log" ]; then ok "a body whose only attachment is a non-image user-attachments link: exit 0, no images, no fetch (unread by the caller)"; else bad "file-only body rc=$rc: $(cat "$T/out" "$T/err")"; fi
 rc=$(run "$SCRIPT" o/r)
 if [ "$rc" = 64 ]; then ok "missing issue number exits 64"; else bad "usage rc=$rc"; fi
 rc=$(run "$SCRIPT" o/r 12x)
@@ -148,6 +152,11 @@ fi
 if mut unescape 's#url = html.unescape(m.group(1))#url = m.group(1)#'; then
   rm -rf "$T/m4"; rc=$(run "$T/mut.sh" o/r 7 --out "$T/m4")
   if grep -q 'jwt=AAA.BBB&x=1' "$T/curl.log"; then bad "unescape mutant not caught"; else ok "mutant (no unescape) is caught"; fi
+fi
+
+if mut anchor 's#<img\\b\[^>\]\*?\\bsrc=#<(?:img|a)\\b[^>]*?\\b(?:src|href)=#'; then
+  rm -rf "$T/m5"; rc=$(FX_BODY="$T/fx/file.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m5")
+  if [ "$rc" = 3 ]; then ok "mutant (links matched as images) is caught: file-only body no longer exits 0"; else bad "anchor mutant not caught (rc=$rc)"; fi
 fi
 
 [ "$FAIL" = 0 ] && echo "test-issue-images: all passed" && exit 0
