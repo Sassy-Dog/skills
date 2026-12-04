@@ -320,6 +320,13 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # (the self-check below proves the guard fires, and that a null mutant, a
 # comment-word edit, is reported as passing the check).
 #
+# Fail-fast (#699): a mutant need only be shown to fail, so gmutate sets
+# GATE_FAIL_FAST=1 and gate_exec_check stops after the first case group that
+# failed (the slowest real-time cases run last, in the order N, O, Q, P, so only a
+# mutant every earlier case passed reaches them; G2 and I wait about 2s each on a
+# real deadline and run earlier). The baseline and the null mutant never set
+# it, so the unmodified template still runs every case at the mutant timeout.
+#
 # Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
 # sibling repair workflow is still running) reports red once the red grace
 # (GATE_RED_GRACE_SECS, 300s default) has passed with the head unmoved, long
@@ -493,6 +500,10 @@ gate_exec_check() {
     GATE_SH="$WORK/gate-run.sh"
     step_run "$f" "$GATE_STEP" > "$GATE_SH"
     if [ ! -s "$GATE_SH" ]; then echo "could not slice the gate step's run block (renamed?)"; return 1; fi
+    # Fail-fast (#699): a mutant need only be shown to fail, so under GATE_FAIL_FAST
+    # the cases stop at the first group that failed; the baseline and the null
+    # mutant never set it and run every case.
+    gate_ff() { [ "$rc" -ne 0 ] && [ -n "${GATE_FAIL_FAST:-}" ]; }
     run_all() {
         # A. green: success, skipped and neutral runs and a success status.
         d="$(scen a)"
@@ -500,17 +511,20 @@ gate_exec_check() {
         printf 'ci/legacy\tsuccess\n' > "$d/stats.tsv"
         g_case "all green" "$d" green 2 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = abc1234def5678 ] || { echo "all green: the sha output is not the head"; rc=1; }
+        gate_ff && return 0
         # B. a failing run among passing ones: red on the first poll, named.
         d="$(scen b)"
         printf 'lint\tcompleted\tsuccess\nmaestro-e2e / Maestro e2e (iOS simulator)\tcompleted\tfailure\nunit\tin_progress\t\n' > "$d/runs.tsv"
         g_case "a failing run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
         g_body "a failing run" "$d" 'all-checks-gate sha=abc1234def5678' 'maestro-e2e / Maestro e2e (iOS simulator)' '(failure)' 'gh pr merge --auto 7' 'abc1234' || rc=1
+        gate_ff && return 0
         # C. every other non-passing conclusion is red.
         local c
         for c in cancelled timed_out action_required stale startup_failure; do
             d="$(scen c-$c)"; printf 'x\tcompleted\t%s\n' "$c" > "$d/runs.tsv"
             g_case "a $c run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
         done
+        gate_ff && return 0
         # D. a failing status is red; an error status is red; a pending one waits.
         d="$(scen d1)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tfailure\n' > "$d/stats.tsv"
         g_case "a failing status" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1; g_body "a failing status" "$d" 'ci/legacy' || rc=1
@@ -519,43 +533,52 @@ gate_exec_check() {
         d="$(scen d3)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"; printf 'ci/legacy\tpending\n' > "$d/stats.tsv"
         g_case "a pending status at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
         g_body "a pending status at the timeout" "$d" 'ci/legacy' 'not all finished' 'treated as not green' || rc=1
+        gate_ff && return 0
         # E. pending turns green: three polls (pending, then two identical).
         d="$(scen e)"
         printf 'unit\tin_progress\t\n' > "$d/runs.1.tsv"
         printf 'unit\tcompleted\tsuccess\n' > "$d/runs.tsv"
         g_case "pending turning green" "$d" green 3 || rc=1
+        gate_ff && return 0
         # F. a check that registers late restarts the stability wait.
         d="$(scen f)"
         printf 'a\tcompleted\tsuccess\n' > "$d/runs.1.tsv"
         printf 'a\tcompleted\tsuccess\nb\tcompleted\tsuccess\n' > "$d/runs.tsv"; cp "$d/runs.tsv" "$d/runs.2.tsv"
         g_case "a late-registering check" "$d" green 3 || rc=1
+        gate_ff && return 0
         # G. no checks at all: green after the settle time (vacuous), but not
         # before it (the checks may simply not have registered yet).
         d="$(scen g1)"; g_case "no checks after the settle time" "$d" green 2 || rc=1
         d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 GATE_TIMEOUT_SECS=2 || rc=1
+        gate_ff && return 0
         # H. pending at the timeout: not green, named in the comment.
         d="$(scen h)"; printf 'lint\tcompleted\tsuccess\nslow-e2e\tqueued\t\n' > "$d/runs.tsv"
         g_case "pending at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
         g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto 7' || rc=1
+        gate_ff && return 0
         # I. the checks cannot be read at all: timeout, never green.
         d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
         g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
         g_body "unreadable checks" "$d" 'could not be read' || rc=1
+        gate_ff && return 0
         # J. one failed read, then recovery: the failed poll does not count
         # toward the two identical polls (fail, ok, ok).
         d="$(scen j)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
         g_case "a read that fails once" "$d" green 3 FAKE_FAIL_POLLS=1 || rc=1
+        gate_ff && return 0
         # K. the job's own check is ignored; without the ignore it is waited on.
         d="$(scen k1)"; printf 'lint\tcompleted\tsuccess\nauto-merge\tin_progress\t\n' > "$d/runs.tsv"
         g_case "own check ignored" "$d" green 2 GATE_IGNORE=auto-merge || rc=1
         d="$(scen k2)"; printf 'lint\tcompleted\tsuccess\nauto-merge\tin_progress\t\n' > "$d/runs.tsv"
         g_case "own check not ignored" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
+        gate_ff && return 0
         # L. the head moves between polls: the wait restarts on the new head,
         # and the sha output is the head that was gated.
         d="$(scen l)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
         printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
         g_case "a head that moves" "$d" green 3 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a head that moves: the sha output is not the final head"; rc=1; }
+        gate_ff && return 0
         # M. a red head that a sibling workflow repairs by pushing a commit: the
         # wait goes on, and the repaired head is gated and arms (#696 f3).
         d="$(scen m)"; printf 'lint\tcompleted\tfailure\n' > "$d/runs.1.tsv"
@@ -563,12 +586,14 @@ gate_exec_check() {
         printf 'aaa1111\n' > "$d/head.1"; printf 'bbb2222\n' > "$d/head"
         g_case "a red head repaired by a push" "$d" green 3 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a red head repaired by a push: the sha output is not the repaired head"; rc=1; }
+        gate_ff && return 0
         # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline, after more
         # than one poll, with the comment naming the check.
         d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
         g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
         [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head that stays put: gave up after $(cat "$d/polls") poll(s) instead of waiting for the head to move"; rc=1; }
         g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
+        gate_ff && return 0
         # O. a red head with every check completed and no repair coming: red
         # after the red grace (1s here), long before the 8s deadline (#696 d1).
         d="$(scen o)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
@@ -576,11 +601,13 @@ gate_exec_check() {
         g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=8 || rc=1
         [ $((SECONDS - t0)) -le 5 ] || { echo "a red head with every check completed: took $((SECONDS - t0))s, so red waited for the deadline instead of the red grace"; rc=1; }
         [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head with every check completed: reported red on the first poll, with no grace"; rc=1; }
+        gate_ff && return 0
         # Q. a failed check beside one still running: a sibling repair workflow
         # may yet push, so even a zero grace does not end the wait (d1).
         d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
         g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=2 || rc=1
         [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 3 ] || { echo "a red head with a check still running: gave up after $(cat "$d/polls") poll(s) while a check was still running"; rc=1; }
+        gate_ff && return 0
         # P. the head moves AFTER the settle time has already passed since gate
         # start, onto a head with no checks yet: green only after the NEW head's
         # own settle time (settle 2s from first seeing it, 0.5s polls), never on
@@ -802,7 +829,7 @@ gmutate() {
         bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
     fi
     baseline_ok "$which" "$5" || return 0
-    run_check "$5" "$m" "$which"
+    GATE_FAIL_FAST=1 run_check "$5" "$m" "$which"
     rc=$?
     if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
     else ok "mutation ($which: $name) fails the check"; fi
