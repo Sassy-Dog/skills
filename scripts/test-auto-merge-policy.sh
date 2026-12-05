@@ -347,7 +347,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # both templates, and the dependabot job's job-level concurrency group. Default
 # gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at MUTANT_DEADLINE, below); any
 # case whose correct path can outlast the mutant deadline (red and timeout cases,
-# and green case P, which needs about 7s) sets its own GATE_TIMEOUT_SECS, so no
+# and green case P, which needs about 9s) sets its own GATE_TIMEOUT_SECS, so no
 # green case races whole-second SECONDS ticks. Structural guard (#696 f9): before
 # scoring a check's mutants, gmutate runs that check once on the UNMODIFIED
 # template at the mutant deadline and, if it fails, reports `bad` and scores none
@@ -372,28 +372,37 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # and the derived value always clamped to its ceiling. Only a mutant that ends in a
 # timeout waits the longer deadline, so the cost is small.
 #
-# Load-independent timing (#709): the fake gh stamps each head read in the case's own
-# scratch directory (polltimes), and the cases whose subject is a time (N, O, Q, P)
-# assert on the span between those stamps instead of on how many polls fit in a
-# deadline, because a slow poll makes the whole-second clock reach a deadline or
-# settle time in fewer polls. N: a red head that does not move waits for the deadline
-# (the span exceeds one second of the 2s deadline). Q: a failed check beside a running
-# one waits for the deadline (3s deadline, span at least 1.8s). O: red after the red
-# grace ends the wait well before the 10s deadline (span under 6s). P: green only once
-# the new head's own settle time (3s) has passed since it was first served (span from
-# that stamp at least 1.8s). The mutants for them are the existing "red ends the wait
-# at once", "red grace ignores a running check", "no red grace", "no settle time" and
-# "settle measured from gate start". O also keeps a lower bound that a correct gate
-# meets at any speed: at least two polls, so the grace was waited for.
+# Whole-second bars (#709): the cases whose subject is a time (N, Q, P, O) no longer
+# count how many polls fit in a deadline, because a slow poll reaches a deadline in
+# fewer polls. N, Q and P count whole clock seconds the way the gate does. The gate
+# sets SECONDS to 0 and leaves its wait at `SECONDS >= deadline`, and bash counts
+# from the second in which SECONDS was assigned, so a correct gate can leave after
+# just over (deadline - 1) real seconds. The suite reads its own SECONDS before the
+# gate starts and again after it returns, so its count covers a wider interval than
+# the gate's own and cannot be smaller: load cannot fail a correct gate on these bars.
+# N: a red head that never moves is back after at least 2 whole seconds (its 2s
+# deadline). Q: a failed check beside a running one is back after at least 3 (its 3s
+# deadline). P: the fake gh stamps each head read in the case's own scratch directory
+# (polltimes), the whole second by truncation; green must come at least GATE_SETTLE_SECS
+# (4) whole seconds after the poll that first served the new head, whose stamp precedes
+# the gate's own read of that head, with the closing reading after the settle test.
+# The case fails when that poll has no stamp. O is the exception: it is an upper
+# bound, red under 6s of poll stamps against a 10s deadline, and a single poll of about
+# 5s would break it. O also asserts at least two polls, which a correct gate needs for
+# the grace to pass, barring a clock tick falling between two reads on its first poll.
+# Missing stamps fail the check rather than reading as a span of zero.
 #
-# What this covers and what it does not. A correct gate is never failed by load,
-# because slow polls only lengthen the spans. A mutant is caught by these cases only
-# if it ends sooner than the span they require, so one poll that takes over a second
-# lets the N, P or Q mutant survive, and the run then fails with `PASSED the check`.
-# That fails loudly and is not scored as caught. Still open: under extreme load a case
-# can reach MUTANT_DEADLINE (or its own 2s and 3s deadlines, which are real time too)
-# and time out, so a mutant that should survive can be read as caught for that
-# reason. The 10s is headroom, not a guarantee, and nothing detects it.
+# Which mutant each bar decides, under fail-fast: O catches "no red grace", Q catches
+# "red grace ignores a running check", P catches "settle measured from gate start".
+# "red ends the wait at once" is stopped earlier, by case M, and "no settle time" by
+# G2. No mutant is decided at N's bar; N only guards the unmodified gate.
+#
+# What this does not cover. Any case can still fail by reaching MUTANT_DEADLINE or P's
+# own 30s deadline under extreme load, and a mutant that should survive can then be
+# read as caught for that reason; nothing detects it. A mutant survives, loudly (the
+# run fails with `PASSED the check`), when the rest of its run crosses a bar: P's
+# "settle measured from gate start" does so when its polls are slow enough that 4 whole
+# seconds pass between the new head and green.
 #
 # Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
 # sibling repair workflow is still running) reports red once the red grace
@@ -471,13 +480,13 @@ cat > "$FBIN/gh" <<'SH'
 # A scenario directory ($FAKE_DIR) holds the answers: head (and head.N for the
 # Nth poll), runs.tsv / stats.tsv (and runs.N.tsv), state and prhead for
 # `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads. Each head
-# read appends its time (seconds, 3 decimals) to polltimes.
+# read appends its time (seconds, 3 decimals) and its whole second to polltimes.
 d="$FAKE_DIR"
 printf '%s\n' "$*" >> "$d/gh.log"
 case "$*" in
     "api repos/o/r/pulls/7 "*)
         n=$(( $(cat "$d/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/polls"
-        perl -MTime::HiRes=time -e 'printf "%.3f\n", time' >> "$d/polltimes"
+        perl -MTime::HiRes=time -e '$t = time; printf "%.3f %d\n", $t, int($t)' >> "$d/polltimes"
         if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
         if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
     "api --paginate -X GET repos/o/r/activity "*)
@@ -580,18 +589,19 @@ g_case() {
     fi
     return 0
 }
-# poll_span <dir> [from-poll] — seconds from that poll's head read (default the first)
-# to the last one, from the stamps the fake gh wrote.
-poll_span() { awk -v f="${2:-1}" 'NR == f { a = $1 } { b = $1 } END { printf "%.3f", b - a }' "$1/polltimes" 2>/dev/null || echo 0; }
-# span_ge <label> <dir> <min-seconds> <what> [from-poll] — fails unless the span is long enough.
-span_ge() {
-    local s; s="$(poll_span "$2" "${5:-1}")"
-    awk -v x="${s:-0}" -v y="$3" 'BEGIN { exit !(x >= y) }' || { echo "$1: the gate waited ${s}s, under ${3}s: $4"; return 1; }
+# poll_span <dir> — seconds from the first head read to the last, from the stamps the
+# fake gh wrote; fails when there are none.
+poll_span() { awk 'NR == 1 { a = $1 } { b = $1 } END { if (NR < 1) exit 1; printf "%.3f", b - a }' "$1/polltimes" 2>/dev/null; }
+# secs_since_poll <dir> <poll> — whole clock seconds from the second in which the fake gh
+# served that poll's head read to now; fails when that poll never happened.
+secs_since_poll() {
+    local s; s="$(awk -v f="$2" 'NR == f { print $2; ok = 1 } END { exit !ok }' "$1/polltimes" 2>/dev/null)" || return 1
+    echo $(( $(date +%s) - s ))
 }
 # span_lt <label> <dir> <max-seconds> <what> — fails unless the span is short enough.
 span_lt() {
-    local s; s="$(poll_span "$2")"
-    awk -v x="${s:-0}" -v y="$3" 'BEGIN { exit !(x < y) }' || { echo "$1: the gate waited ${s}s, not under ${3}s: $4"; return 1; }
+    local s; s="$(poll_span "$2")" || { echo "$1: no poll stamps were written, so the wait cannot be measured"; return 1; }
+    awk -v x="$s" -v y="$3" 'BEGIN { exit !(x < y) }' || { echo "$1: the gate waited ${s}s, not under ${3}s: $4"; return 1; }
 }
 # g_body <label> <dir> <fixed-string>… — the comment body names each string.
 g_body() {
@@ -694,11 +704,12 @@ gate_exec_check() {
         g_case "a red head repaired by a push" "$d" green 3 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a red head repaired by a push: the sha output is not the repaired head"; rc=1; }
         gate_ff && return 0
-        # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline, after more
-        # than one poll, with the comment naming the check.
+        # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline,
+        # not before it (2 whole clock seconds, counted the way the gate does), with the comment naming the check.
         d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        local t0=$SECONDS
         g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
-        span_ge "a red head that stays put" "$d" 0.8 "it gave up instead of waiting for the head to move" || rc=1
+        [ $((SECONDS - t0)) -ge 2 ] || { echo "a red head that stays put: back after $((SECONDS - t0)) clock second(s), before its 2s deadline: it gave up instead of waiting for the head to move"; rc=1; }
         g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
         gate_ff && return 0
         # O. a red head with every check completed and no repair coming: red
@@ -711,23 +722,26 @@ gate_exec_check() {
         # Q. a failed check beside one still running: a sibling repair workflow
         # may yet push, so even a zero grace does not end the wait (d1).
         d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
+        t0=$SECONDS
         g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=3 || rc=1
-        span_ge "a red head with a check still running" "$d" 1.8 "it gave up while a check was still running" || rc=1
+        [ $((SECONDS - t0)) -ge 3 ] || { echo "a red head with a check still running: back after $((SECONDS - t0)) clock second(s), before its 3s deadline: it gave up while a check was still running"; rc=1; }
         gate_ff && return 0
         # P. the head moves AFTER the settle time has already passed since gate
         # start, onto a head with no checks yet: green only after the NEW head's
-        # own settle time (3s from first seeing it), never on zero checks at once
-        # (#696 d2). The fake gh serves head A for polls 1-8 (about 4s, past the
-        # 3s settle) and head B from poll 9. SECONDS floors, so a correct gate has
-        # waited more than 2s of real time after first seeing B; the stamps give
-        # that as a span from poll 9 (asserted at 1.8s, slack for the stamp coming
-        # before the gate's own clock read). The settle-from-gate-start mutant is
-        # green two polls after B appears, in about 0.5s.
+        # own settle time (4s from first seeing it), never on zero checks at once
+        # (#696 d2). The fake gh serves head A for polls 1-9 (about 4.5s, past the
+        # 4s settle) and head B from poll 10. Green must come at least 4 whole clock
+        # seconds after the second in which poll 10 was served: that stamp is taken
+        # before the gate's seen_at read and the closing reading after its settle test,
+        # so a correct gate cannot fall short. The settle-from-gate-start mutant is
+        # green two polls after B appears, in about 0.5s alone.
         d="$(scen p)"; : > "$d/runs.tsv"
-        local i; for i in 1 2 3 4 5 6 7 8; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
+        local i w; for i in 1 2 3 4 5 6 7 8 9; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
         printf 'bbb2222\n' > "$d/head"
-        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=3 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=20 || rc=1
-        span_ge "a repaired head with no checks yet" "$d" 1.8 "green before the new head's own settle time" 9 || rc=1
+        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=4 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=30 || rc=1
+        if w="$(secs_since_poll "$d" 10)"; then
+            [ "$w" -ge 4 ] || { echo "a repaired head with no checks yet: green $w clock second(s) after the new head was first served, before its own 4s settle time"; rc=1; }
+        else echo "a repaired head with no checks yet: the gate finished before the new head was ever served"; rc=1; fi
     }
     run_all
     return "$rc"
@@ -1180,7 +1194,7 @@ fi
 # mutants are never scored; `bad` is stubbed in a subshell so this proof does not
 # fail the suite. (2) A null mutant (a comment-word edit in the gate) passes
 # gate_exec_check at the mutant deadline on both templates: were the baseline
-# not honest at that timeout, this would read as "caught".
+# not honest at that deadline, this would read as "caught".
 if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
     always_fails() { return 1; }
     out="$( bad() { echo BADCALLED; }; baseline_ok dep always_fails; echo "rc=$?" )"
@@ -1191,8 +1205,8 @@ if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
         m="$WORK/nullmutant.yml"
         FROM='path-filtered workflow' TO='path-filtered pipeline' perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
         if cmp -s "$m" "$src"; then bad "null mutant ($w) changed nothing (comment reworded?)"
-        elif run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant timeout"
-        else bad "null mutant ($w) FAILED gate_exec_check at the mutant timeout: the baseline is not honest, so every mutant would read as caught"; fi
+        elif run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant deadline"
+        else bad "null mutant ($w) FAILED gate_exec_check at the mutant deadline: the baseline is not honest, so every mutant would read as caught"; fi
     done
 fi
 
