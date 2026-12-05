@@ -24,7 +24,8 @@
 #
 # EVERY URL IS UNTRUSTED. The HTML is user-authored. Only `https://private-user-images.githubusercontent.com/`
 # is downloaded; any other `<img src>` is REFUSED (reported, never fetched), redirects are not followed
-# (so a signed host cannot bounce the request elsewhere), and output file names are built here
+# (so a signed host cannot bounce the request elsewhere), curl reads no user config file (`-q`), and
+# output file names are built here
 # (`body-<i>.<ext>`, `comment-<id>-<i>.<ext>`), the extension taken from the file's magic bytes, never
 # from the URL.
 #
@@ -143,7 +144,9 @@ while IFS="$(printf '\t')" read -r src idx url; do
   tmpf="$WORK/dl"
   rm -f "$tmpf"
   # The URL goes in on stdin (curl -K -), never on a command line. No -L: a redirect is not followed.
-  if ! printf 'url = "%s"\n' "$url" | curl -K - --proto '=https' --fail --silent --show-error --max-time 60 -o "$tmpf" 2> "$WORK/curlerr"; then
+  # -q is the FIRST argument (curl reads ~/.curlrc unless it is): a user config file cannot add
+  # `location` or `write-out`, so neither a redirect nor a printed URL can come from outside this script.
+  if ! printf 'url = "%s"\n' "$url" | curl -q -K - --proto '=https' --fail --silent --show-error --max-time 60 -o "$tmpf" 2> "$WORK/curlerr"; then
     echo "issue-images: image $idx of $label failed to download (expired, or the request failed)" >&2
     FAILED=1
     continue

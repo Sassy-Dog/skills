@@ -18,7 +18,10 @@
 #   - the curl invocation: the stub fails on `-L`, on a missing `--proto =https`, and on a URL that
 #     appears on argv instead of in the config read from stdin, and it fails a download with exit 22 only
 #     when `--fail` is on argv (otherwise it writes an error body and exits 0, as real curl does on a 403),
-#     each with its own mutant, including one that deletes `--fail`. The stub matches only the exact words
+#     each with its own mutant, including one that deletes `--fail`. It also fails unless `-q` is the
+#     very first argument (curl reads ~/.curlrc otherwise) and unless the stdin config is exactly one
+#     `url = "..."` line, with a mutant that deletes `-q`, one that moves it off first place, and one
+#     that adds a second config line. The stub matches only the exact words
 #     `-L` and `--location`; a bundled short flag (`-SL`) or `--location-trusted` is not caught;
 #   - an unreadable issue exits 10; a body with no image exits 0, as does a body whose only attachment is
 #     a non-image `user-attachments` link (no fetch; the caller must treat that link as unread); bad usage exits 64;
@@ -74,6 +77,7 @@ EOF
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 out=""; proto=0; fail=0; prev=""
+[ "${1:-}" = -q ] || { echo "stub: -q must be the first argument" >&2; exit 2; }
 for a in "$@"; do
   [ "$prev" = -o ] && out="$a"
   case "$a" in
@@ -86,6 +90,11 @@ for a in "$@"; do
 done
 [ "$proto" = 1 ] || { echo "stub: --proto =https missing" >&2; exit 2; }
 cfg=$(cat)
+case "$cfg" in
+  *$'\n'*) echo "stub: the config must be exactly one line" >&2; exit 2 ;;
+  'url = "'*'"') ;;
+  *) echo "stub: the config must be one url line" >&2; exit 2 ;;
+esac
 url=${cfg#url = \"}; url=${url%\"}
 echo "$url" >> "$CURL_LOG"
 if [ -n "${CURL_FAIL_ON:-}" ] && [[ "$url" == *"$CURL_FAIL_ON"* ]]; then
@@ -267,6 +276,18 @@ if mutp parse '|| { echo "issue-images: could not parse the rendered body" >&2; 
   rc=$(FX_BODY="$T/fx/notjson.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m10")
   if [ "$rc" = 0 ]; then ok "mutant (parse failure ignored) is caught"; else bad "parse mutant not caught (rc=$rc)"; fi
 fi
+if mutp noq 'curl -q -K - ' 'curl -K - '; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m18")
+  if [ "$rc" = 3 ]; then ok "mutant (-q deleted) is caught by the curl stub"; else bad "noq mutant not caught (rc=$rc)"; fi
+fi
+if mutp qlate 'curl -q -K - --proto' 'curl -K - -q --proto'; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m19")
+  if [ "$rc" = 3 ]; then ok "mutant (-q not first) is caught by the curl stub"; else bad "qlate mutant not caught (rc=$rc)"; fi
+fi
+if mutp cfg2 "printf 'url = \"%s\"\\n' \"\$url\"" "printf 'url = \"%s\"\\nlocation\\n' \"\$url\""; then
+  rc=$(run "$T/mut.sh" o/r 7 --out "$T/m20")
+  if [ "$rc" = 3 ]; then ok "mutant (extra config line) is caught by the curl stub"; else bad "cfg2 mutant not caught (rc=$rc)"; fi
+fi
 if mutp follow '--max-time 60' '-L --max-time 60'; then
   rc=$(run "$T/mut.sh" o/r 7 --out "$T/m11")
   if [ "$rc" = 3 ]; then ok "mutant (redirects followed) is caught by the curl stub"; else bad "-L mutant not caught (rc=$rc)"; fi
@@ -275,7 +296,7 @@ if mutp proto "--proto '=https' " ''; then
   rc=$(run "$T/mut.sh" o/r 7 --out "$T/m12")
   if [ "$rc" = 3 ]; then ok "mutant (--proto dropped) is caught by the curl stub"; else bad "proto mutant not caught (rc=$rc)"; fi
 fi
-if mutp argv 'curl -K - ' 'curl -K - "$url" '; then
+if mutp argv 'curl -q -K - ' 'curl -q -K - "$url" '; then
   rc=$(run "$T/mut.sh" o/r 7 --out "$T/m13")
   if [ "$rc" = 3 ]; then ok "mutant (URL on argv) is caught by the curl stub"; else bad "argv mutant not caught (rc=$rc)"; fi
 fi
