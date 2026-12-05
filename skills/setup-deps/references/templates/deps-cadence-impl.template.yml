@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 12
+# TEMPLATE: deps-cadence-impl · version 13
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -18,6 +18,10 @@
 #   {{FLUTTER_PIN_FILE}}  .fvmrc, .fvm/fvm_config.json or a pubspec.yaml with
 #                         an exact environment.flutter; read at run time.
 #   {{RUST_PIN_FILE}}     rust-toolchain(.toml); read at run time.
+#   {{GATE_MINUTES}}      the all-checks gate's deadline in minutes (default 45, set
+#                         per repo with render-cadence.sh --gate-minutes; a re-sync
+#                         carries the committed value over).
+#   {{GATE_JOB_MINUTES}}  open-pr's timeout-minutes: GATE_MINUTES + 15.
 #   {{IGNORE_RULES_AWK}}  the awk program of extract_ignore_rules (lib-ecosystems.sh),
 #                         written at this token's indent: the single source the
 #                         bare ignore: report parses .github/dependabot.yml with.
@@ -45,10 +49,26 @@
 #            the patch against paths re-derived from LANES, applies it with
 #            hooks off, and only then mints the App token, commits, pushes,
 #            opens the PR and enqueues it.
+# Version 13 (impl version, #706): three gaps in version 12's gate. (1) The gate
+# followed ANY head pushed while it waited, so a person with write access who
+# pushed to the refresh branch had their commit armed; a step between the gate
+# and the enqueue now refuses a head GitHub does not attribute to the App's bot
+# (the refresh branch's only legitimate pusher: this job opens it, codegen
+# pushes onto it with the same App). It reads the repository activity API, never
+# the commit author. A head so refused ends with the result `refused`, not red
+# or timeout, and the PR gets a comment. (2) The enqueue is bound to the gated
+# head: `gh pr merge --auto --match-head-commit "$GATE_SHA"`, still with no
+# method flag, and the codegen-hold read is refused unless the commit list it
+# read ends at GATE_SHA. (3) The deadline is a per-repo setting (GATE_MINUTES,
+# default 45), open-pr's timeout-minutes is that plus 15, and the token that
+# enqueues and comments is minted AFTER the gate (the one minted before the push
+# lives an hour and used to cap the wait). The caller (deps-cadence.yml) is
+# unchanged: the activity read needs only `contents: read`. A rendered copy keeps
+# version 12's behaviour until it is re-synced with setup-deps.
 # Version 12 (impl version, #696): open-pr no longer enqueues straight after
 # `gh pr create`. Auto-merge and the merge queue wait only for the repo's
 # REQUIRED checks, so a refresh PR could merge over a failing non-required
-# check. A gate step now waits (up to 45 minutes) for every check run and
+# check. A gate step now waits (up to 45 minutes, a setting since version 13) for every check run and
 # commit status on the PR head to conclude, and the PR is enqueued only when
 # each is success, skipped or neutral. A failing check, or one still pending at
 # the timeout, enqueues nothing and the PR gets a comment naming it and saying
@@ -91,7 +111,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 12
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 13
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -117,11 +137,14 @@
 #   - EVERY check on the PR head must be green before enqueueing, not only the
 #     required ones (the gate step), and a failing or unfinished one is
 #     commented on the PR, never dropped silently.
-#   - Plain `gh pr merge --auto`, no method flag: the merge queue picks the
-#     method, and a method flag stops the PR entering the queue.
+#   - Plain `gh pr merge --auto --match-head-commit "$GATE_SHA"`, no method
+#     flag: the merge queue picks the method, and a method flag stops the PR
+#     entering the queue. The bound head is the one the gate judged and whose
+#     pusher the pusher step attributed (version 13).
 #   - An EPHEMERAL GITHUB-HOSTED runner only. The secrets are referenced only
 #     in the plan job's presence check and in open-pr, and the App token is
-#     minted in open-pr, after the untrusted patch is validated and applied.
+#     minted in open-pr, after the untrusted patch is validated and applied
+#     (and minted again after the gate for the enqueue and comment steps).
 #     The package managers run in a job that never sees a secret.
 #   - The refresh's patch is UNTRUSTED: open-pr rejects any path outside the
 #     lanes' manifests, workspace members and lockfiles (a bun lane's members
@@ -1070,9 +1093,11 @@ jobs:
     needs: [plan, refresh]
     if: ${{ needs.plan.outputs.skip != 'true' && needs.refresh.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The gate's deadline plus 15 minutes for everything around it (version 13).
+    timeout-minutes: {{GATE_JOB_MINUTES}}
     # checks and statuses: read are for the all-checks gate (version 12); the
-    # built-in token still grants no write.
+    # built-in token still grants no write. contents: read also covers the
+    # pusher step's repository activity read (version 13).
     permissions:
       contents: read
       pull-requests: read # the gate reads the PR's head (a private repo 404s without it)
@@ -1080,6 +1105,7 @@ jobs:
       statuses: read
     env:
       LANES: "{{LANES}}"
+      GATE_MINUTES: "{{GATE_MINUTES}}"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1569,8 +1595,10 @@ jobs:
           fi
 
       # Minted only now: after the patch is validated and applied, on a VM that
-      # never ran a package manager. The token lives one hour, far longer than
-      # this job's timeout.
+      # never ran a package manager. This token serves only the steps before the
+      # gate (commit, push, open the PR). The steps after the gate use `arm_token`,
+      # minted after it (impl version 13), so the gate's wait, which can run
+      # as long as the job's timeout, never ages a token.
       - name: Mint GitHub App token
         id: app_token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -1628,8 +1656,13 @@ jobs:
             --title "$title" --body-file "$RUNNER_TEMP/body.md")"
           echo "Opened $url"
           # Enqueueing is the next steps' job, once every check is green.
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "number=${url##*/}" >> "$GITHUB_OUTPUT"
+          # head is the commit this job pushed: the one head the pusher step trusts
+          # without a push record (version 13).
+          {
+            echo "url=$url"
+            echo "number=${url##*/}"
+            echo "head=$(git "${nohooks[@]}" rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
 
       # Wait for EVERY check on the PR head, not just the required ones (version
       # 12). Auto-merge and the merge queue gate only on the repo's REQUIRED
@@ -1638,10 +1671,12 @@ jobs:
       # polls the head's check runs and commit statuses and decides green, red
       # or timeout. It uses the built-in READ-ONLY token (checks: read,
       # statuses: read on this job), never the App token, because an App's
-      # permissions need not include checks. The App token was minted before
-      # the push and lives one hour, so the wait is capped at 45 minutes; a
-      # check still pending then is not green. Not green enqueues nothing and
-      # the last step comments why.
+      # permissions need not include checks. The deadline is GATE_MINUTES (a
+      # per-repo render setting, default 45). The App token minted before the
+      # push is not used after this step: the enqueue and comment steps use a
+      # token minted after it (version 13), so a long wait never runs a token's
+      # hour down. A check still pending at the deadline is not green. Not green
+      # enqueues nothing and the last step comments why.
       - name: Wait for every check on the PR head
         id: gate
         env:
@@ -1658,12 +1693,14 @@ jobs:
           # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
           # The head is re-read every poll: a push that moves it restarts the settle time
           # and the two-stable-polls rule, but NOT the deadline, which runs from the start
-          # of this step (it must stay under the App token's hour and the job's timeout).
+          # of this step (GATE_MINUTES, which open-pr's timeout-minutes covers). The gate
+          # follows a moved head without asking who pushed it: the pusher step after it
+          # refuses a head GitHub does not attribute to the App's bot.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
           # not yet settled. A repair pushed after that is not gated and needs
           # `gh pr merge --auto <N>`.
-          timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
+          timeout_secs="${GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
           red_grace="${GATE_RED_GRACE_SECS:-300}"
@@ -1778,11 +1815,98 @@ jobs:
           } > "$body"
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
 
+      # Refuse a head nobody trusted pushed (version 13, #706). The gate above
+      # follows a head that moves while it waits (a codegen push onto the refresh
+      # PR is how a repair gets gated), so this runs after it and before any arm
+      # call. The head the gate judged must be the commit this job pushed
+      # (steps.pr.outputs.head) or be reachable from it through pushes GitHub
+      # attributes to the App's bot, the only legitimate pusher to the refresh
+      # branch. It reads `GET /repos/{owner}/{repo}/activity?ref=refs/heads/<branch>`,
+      # one entry per push with its `before`, `after` and `actor`, walking back
+      # from the judged head one push at a time. The commit author is never
+      # consulted: a person can set the same git config the App's workflows use.
+      # A head with no entry, a pusher outside the list or a failed read arms
+      # nothing. The endpoint needs only repository Contents: read, which this
+      # job's `contents: read` grants (GitHub's "Permissions required for GitHub
+      # Apps" reference lists GET /repos/{owner}/{repo}/activity under Contents,
+      # read; the endpoint's own page is the REST "List repository activities").
+      - name: Refuse a head nobody trusted pushed
+        id: pusher
+        if: ${{ steps.gate.outputs.result == 'green' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          TRUSTED_SHA: ${{ steps.pr.outputs.head }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+          GATE_WHO: deps-cadence
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          ALLOWED_PUSHERS: ${{ steps.app_token.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/all-checks-gate.md"
+          zeros=0000000000000000000000000000000000000000
+          verdict=ok why="" pusher="" cur="$GATE_SHA" hops=0
+          if [ -z "$GATE_SHA" ] || [ -z "$TRUSTED_SHA" ]; then
+            verdict=refused; why="the gate or the PR step recorded no head"
+          elif [ "$GATE_SHA" != "$TRUSTED_SHA" ]; then
+            if acts="$(gh api --paginate -X GET "repos/${REPO}/activity" -f ref="refs/heads/${BRANCH}" -F per_page=100 \
+                --jq '.[] | [.after, .before, (.actor.login // "-"), .activity_type] | @tsv')"; then
+              while [ "$cur" != "$TRUSTED_SHA" ]; do
+                hops=$((hops + 1))
+                if [ "$hops" -gt 50 ]; then verdict=refused; why="more than 50 pushes separate it from the commit this job pushed"; break; fi
+                row="$(awk -F'\t' -v c="$cur" '$1 == c { print; exit }' <<<"$acts")"
+                if [ -z "$row" ]; then verdict=refused; why="GitHub records no push of \`${cur:0:7}\` to the branch"; break; fi
+                IFS=$'\t' read -r _ before actor _ <<<"$row"
+                pusher="$actor"
+                if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then verdict=refused; why="\`${cur:0:7}\` was pushed by an account outside the allowed pushers"; break; fi
+                [ "$before" != "$zeros" ] || break
+                cur="$before"
+              done
+            else
+              verdict=refused; why="the branch's push activity could not be read, so the head cannot be attributed"
+            fi
+          fi
+          [ "$pusher" != "-" ] || pusher=""
+          { echo "result=$verdict"; echo "pusher=$pusher"; } >> "$GITHUB_OUTPUT"
+          if [ "$verdict" = ok ]; then
+            echo "Every push to ${GATE_SHA} since this job opened the PR is by the App's bot."
+            exit 0
+          fi
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          {
+            echo "<!-- all-checks-gate sha=${GATE_SHA} refused -->"
+            echo "**${GATE_WHO}: not enqueued, the head \`${GATE_SHA:0:7}\` was not pushed by an allowed pusher.** This workflow arms the commit it pushed, or one pushed by the lockfile refresh's own App (codegen); any other push is treated as unreviewed."
+            echo
+            echo "- head: \`${GATE_SHA}\`"
+            if [ -n "$pusher" ]; then echo "- pusher: \`${pusher}\`"; else echo "- pusher: unknown"; fi
+            echo "- why: ${why}"
+            echo
+            echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\`."
+          } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
+
+      # Minted AFTER the gate (version 13), for the enqueue and comment steps. The
+      # token minted before the push lives one hour, so a long wait used to cap
+      # the deadline; this one starts its hour here. The gate and the pusher step
+      # read with the built-in token, never an App token.
+      - name: Mint GitHub App token for the enqueue
+        id: arm_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PLATFORM_WRITER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PLATFORM_WRITER_APP_PRIVATE_KEY }}
+
       # Plain --auto: the merge queue runs the required checks and picks the
       # method. A method flag or --delete-branch keeps it out of the queue.
       # Skipped, with a notice, when the PR is no longer open, and refused (a
       # failed step) when the head moved after the gate read it, so a commit
-      # nobody gated is never enqueued.
+      # nobody gated is never enqueued. The arm itself is bound to the gated
+      # head (`--match-head-commit "$GATE_SHA"`, which takes no method flag), so a
+      # push that lands between the re-read below and the arm call is refused by
+      # GitHub rather than armed ungated (version 13, #706; #700 did the same for
+      # the Dependabot arms).
       #
       # The codegen human-review hold FAILS CLOSED here (#696). Under impl
       # version 11 this workflow armed auto-merge at PR open and codegen
@@ -1798,9 +1922,9 @@ jobs:
       # template; scripts/test-auto-merge-policy.sh pins that. Everything is
       # read before `gh pr merge` runs.
       - name: Enqueue the PR now that every check is green
-        if: ${{ steps.gate.outputs.result == 'green' }}
+        if: ${{ steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
         env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}
           GATE_SHA: ${{ steps.gate.outputs.sha }}
           CODEGEN_SUBJECT: "chore(codegen): regenerate for monthly lockfile refresh"
@@ -1816,12 +1940,20 @@ jobs:
             exit 1
           fi
           if ! commits="$(gh pr view "$PR_URL" --json commits \
-            --jq '.commits[] | [.messageHeadline, ((.messageBody | split("\n") | index("Codegen-Review: not-required")) != null)] | @tsv')" \
+            --jq '.commits[] | [.oid, .messageHeadline, ((.messageBody | split("\n") | index("Codegen-Review: not-required")) != null)] | @tsv')" \
             || [ -z "$commits" ]; then
             echo "::error::Could not read the commits of $PR_URL, so a codegen review hold cannot be ruled out; not enqueuing."
             exit 1
           fi
-          held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$1 == s && $2 != "true"' <<<"$commits")"
+          # The list is read from the live PR, so it is only evidence about the gated
+          # head if it ends at it: a push after the gate would otherwise be judged
+          # against a commit list the gate never saw.
+          last_oid="$(awk -F'\t' 'END { print $1 }' <<<"$commits")"
+          if [ "$last_oid" != "$GATE_SHA" ]; then
+            echo "::error::The commit list of $PR_URL ends at $last_oid, not at $GATE_SHA, the head the checks were read on; not enqueuing."
+            exit 1
+          fi
+          held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$2 == s && $3 != "true"' <<<"$commits")"
           if [ -n "$held" ]; then
             echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and re-arms."
             exit 0
@@ -1831,15 +1963,16 @@ jobs:
             echo "::notice::$PR_URL carries a codegen human-review request; not enqueuing. A person re-arms it."
             exit 0
           fi
-          gh pr merge --auto "$PR_URL"
+          gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
           echo "Enqueued: $PR_URL merges when the queue goes green."
 
-      # Not green: say which check, and how to re-arm. One comment per head SHA
-      # (the body's first line is a marker), so a re-run does not repeat it.
+      # Not green, or refused by the pusher step: say which check, or which head
+      # and pusher, and how to re-arm. One comment per head SHA and kind (the
+      # body's first line is a marker), so a re-run does not repeat it.
       - name: Comment why the PR was not enqueued
-        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' }}
+        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' }}
         env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}
         run: |
           set -euo pipefail

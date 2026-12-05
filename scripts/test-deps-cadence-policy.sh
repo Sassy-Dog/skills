@@ -36,8 +36,15 @@
 #      url and number); a gate step waits for every check on the PR head and a
 #      later step arms auto-merge. THOSE steps are executed by
 #      test-auto-merge-policy.sh, which sends a fake gh exactly `pr merge --auto
-#      <url>`. The built-in token may now appear in two steps, each a read-only
-#      GH_TOKEN: the plan step and the gate (it needs checks: read).
+#      <url>`. The built-in token may now appear in three steps, each a read-only
+#      GH_TOKEN: the plan step, the gate (it needs checks: read) and, since impl
+#      version 13 (#706), the pusher step (it reads the repository activity
+#      API, which needs only contents: read). Since version 13 the enqueue arm is
+#      `gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"`: the head
+#      binding is the only flag besides --auto, and it takes no method flag.
+#      The App token is minted TWICE, both times in open-pr: before the push
+#      (the PR step) and after the gate (id arm_token, for the enqueue and comment
+#      steps), so a long wait never runs a token's hour down.
 #   7. Nothing moved: exit 0 with a notice and no PR. Executed.
 #   9. EPHEMERAL GITHUB-HOSTED RUNNER, LATE MINT, NO TOKEN IN ARGV (version 2,
 #      after a security review of #512). The job runs package-manager code and
@@ -436,6 +443,7 @@ REPORT2_STEP="Report exact pins (pub and cargo lanes)"
 HOLDS_STEP="Report bare ignore holds"
 PR_STEP="Open the refresh PR"
 GATE_STEP="Wait for every check on the PR head"
+PUSHER_STEP="Refuse a head nobody trusted pushed"
 PACKAGE_STEP="Package the refresh as a patch"
 VALIDATE_STEP="Validate and apply the refresh patch"
 
@@ -615,8 +623,8 @@ check() {
     if [ "$(grep -cE 'secrets\.' <<<"$jplan")" -ne "$(grep -cE 'secrets\.' <<<"$(step_block "$impl" "Require the app credentials")")" ]; then
         echo "the plan job references a secret outside its presence check"; rc=1
     fi
-    if [ "$(grep -cE 'actions/create-github-app-token@' <<<"$c")" -ne 1 ] || ! grep -qE 'actions/create-github-app-token@' <<<"$jopen"; then
-        echo "the App token must be minted exactly once, in open-pr"; rc=1
+    if [ "$(grep -cE 'actions/create-github-app-token@' <<<"$c")" -ne 2 ] || [ "$(grep -cE 'actions/create-github-app-token@' <<<"$jopen")" -ne 2 ]; then
+        echo "the App token must be minted exactly twice, both in open-pr (before the push, and after the all-checks gate for the enqueue)"; rc=1
     fi
     local u
     while IFS= read -r u; do
@@ -629,15 +637,18 @@ check() {
     if grep -qE '(^|[;&|({[:space:]])(bun|bunx|npm|npx|yarn|pnpm|node|flutter|dart|cargo|rustup|pod|make|python3?|pip3?)([[:space:]]|$)' <<<"$jopen"; then
         echo "open-pr runs a package manager or interpreter: $(grep -E '(^|[;&|({[:space:]])(bun|bunx|npm|npx|yarn|pnpm|node|flutter|dart|cargo|rustup|pod|make|python3?|pip3?)([[:space:]]|$)' <<<"$jopen" | head -1 | tr -s ' ')"; rc=1
     fi
-    # Two steps may carry the built-in token, each as a read-only GH_TOKEN: the
-    # plan step and the all-checks gate (impl version 12, which reads check runs
+    # Three steps may carry the built-in token, each as a read-only GH_TOKEN: the
+    # plan step, the all-checks gate (impl version 12, which reads check runs
     # and statuses and needs checks: read; an App's own permissions need not
-    # include them). The token never writes: the permissions check above pins it.
-    local bt_plan bt_gate
+    # include them) and the pusher step (version 13, which reads the repository
+    # activity API with contents: read). The token never writes: the permissions
+    # check above pins it.
+    local bt_plan bt_gate bt_pusher
     bt_plan="$(grep -cE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "Plan this month's run")")"
     bt_gate="$(grep -cE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "$GATE_STEP")")"
-    if [ "$bt_plan" != 1 ] || [ "$bt_gate" != 1 ] || [ "$(grep -cE 'github\.token' <<<"$c")" != 2 ]; then
-        echo "the built-in token may appear only as the plan step's and the all-checks gate's read-only GH_TOKEN (plan $bt_plan, gate $bt_gate, total $(grep -cE 'github\.token' <<<"$c"))"; rc=1
+    bt_pusher="$(grep -cE '^          GH_TOKEN: \$\{\{ github\.token \}\}$' <<<"$(step_block "$impl" "$PUSHER_STEP")")"
+    if [ "$bt_plan" != 1 ] || [ "$bt_gate" != 1 ] || [ "$bt_pusher" != 1 ] || [ "$(grep -cE 'github\.token' <<<"$c")" != 3 ]; then
+        echo "the built-in token may appear only as the plan step's, the all-checks gate's and the pusher step's read-only GH_TOKEN (plan $bt_plan, gate $bt_gate, pusher $bt_pusher, total $(grep -cE 'github\.token' <<<"$c"))"; rc=1
     fi
     if ! grep -qE '^          GH_TOKEN: \$\{\{ steps\.app_token\.outputs\.token \}\}$' <<<"$(step_block "$impl" "$PR_STEP")"; then
         echo "the PR step's GH_TOKEN is not exactly the minted App token"; rc=1
@@ -653,8 +664,8 @@ check() {
     fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        if ! [[ "$line" =~ ^[[:space:]]*GH_TOKEN:[[:space:]]*\$\{\{[[:space:]]*(steps\.app_token\.outputs\.token|github\.token)[[:space:]]*\}\}[[:space:]]*$ ]]; then
-            echo "GH_TOKEN is neither the minted App token nor the read-only built-in one (a fallback?): $line"; rc=1
+        if ! [[ "$line" =~ ^[[:space:]]*GH_TOKEN:[[:space:]]*\$\{\{[[:space:]]*(steps\.app_token\.outputs\.token|steps\.arm_token\.outputs\.token|github\.token)[[:space:]]*\}\}[[:space:]]*$ ]]; then
+            echo "GH_TOKEN is neither a minted App token nor the read-only built-in one (a fallback?): $line"; rc=1
         fi
     done < <(grep -E '^[[:space:]]*GH_TOKEN:' <<<"$c")
     c="$(code "$trig")"
@@ -718,6 +729,12 @@ check() {
             echo "gh pr merge must be plain --auto with no method flag: $line"; rc=1
         fi
     done < <(grep -E 'gh pr merge' <<<"$c")
+    # #706: the one arm is bound to the gated head, with no method flag. (The
+    # executed form, `pr merge --auto --match-head-commit abc1234 <url>`, is
+    # test-auto-merge-policy.sh's enqueue_exec_check.)
+    if [ "$(grep -cE '^[[:space:]]*gh pr merge --auto --match-head-commit "\$GATE_SHA" "\$PR_URL" \|\| \{' <<<"$c")" != 1 ]; then
+        echo "the enqueue arm is not exactly: gh pr merge --auto --match-head-commit \"\$GATE_SHA\" \"\$PR_URL\" (bound to the gated head, no method flag)"; rc=1
+    fi
 
     # 9 (static). hosted runner; late mint; no token in a URL.
     c="$(code "$impl")"
@@ -2223,7 +2240,8 @@ mutate "caller drops checks: read"   trigger $'  checks: read # a called workflo
 mutate "caller drops statuses: read" trigger $'  statuses: read # the impl\'s all-checks gate (impl version 12) needs both\n' '' 'requests statuses: read'
 mutate "caller drops pull-requests: read" trigger $'  pull-requests: read\n  checks' $'  checks' 'requests pull-requests: read'
 mutate "open-pr drops pull-requests: read" impl $'      pull-requests: read # the gate reads the PR\'s head (a private repo 404s without it)\n' '' "lack pull-requests: read"
-mutate "merge method flag"           impl    'gh pr merge --auto "$PR_URL"' 'gh pr merge --auto --squash "$PR_URL"'
+mutate "merge method flag"           impl    'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' 'gh pr merge --auto --squash --match-head-commit "$GATE_SHA" "$PR_URL"'
+mutate "enqueue arm unbound"         impl    'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' 'gh pr merge --auto "$PR_URL"'
 mutate "parser ignores U+2502"       impl    's/\x1b\[[0-9;]*m//g; s/\xe2\x94\x82/|/g' 's/\x1b\[[0-9;]*m//g'
 mutate "report waits on a change"    impl    $'      - name: Report exact pins (bun and npm lanes)\n' $'      - name: Report exact pins (bun and npm lanes)\n        if: ${{ steps.patch.outputs.changed == \'true\' }}\n'
 mutate "pub/cargo report waits on a change" impl $'      - name: Report exact pins (pub and cargo lanes)\n' $'      - name: Report exact pins (pub and cargo lanes)\n        if: ${{ steps.patch.outputs.changed == \'true\' }}\n'

@@ -38,7 +38,7 @@
 #                         to empty strings in a public repo (#178). Public-repo
 #                         automation belongs in Sassy-Dog/platform#1054.
 #   --merge-gate <not merge-queue>
-#                         the impl enqueues with plain `gh pr merge --auto`.
+#                         the impl enqueues with plain `gh pr merge --auto` (bound with --match-head-commit, no method flag).
 #                         Without a queue that either fails (no method flag) or,
 #                         with no required check, merges at once, unreviewed.
 #
@@ -62,6 +62,16 @@
 # lockfile. The glob reader and the deny list are lifted from the codegen
 # template's own BEGIN/END blocks, so render time and run time cannot differ.
 #
+# --gate-minutes N (#706) sets the all-checks gate's deadline in minutes, 5 to
+# 300 (the job's timeout-minutes is N + 15, and GitHub-hosted jobs stop at 360).
+# Default 45. A repo that never sets it renders exactly the 45 it always had.
+# A re-sync keeps a set value: when --gate-minutes is absent and --compare-to
+# names the committed impl, the value is read back from its `GATE_MINUTES:` line
+# (an impl older than version 13 has none, so it is the default). The summary
+# reports `gate_minutes` and `gate_minutes_source` (default, flag or carried),
+# so the plan shows what the repo is getting. A repeated flag or a value outside
+# the range is bad input (exit 1).
+#
 # OWNED-UNMANAGED (exit 5): with NO codegen flag, an owned (generated-by marker)
 # .github/workflows/deps-cadence-codegen.yml/.yaml already in the target would
 # be left stale and unreported by a routine re-sync. The run writes nothing,
@@ -78,13 +88,14 @@
 #                     --out-dir DIR [--compare-to FILE]
 #                     [--codegen-command CMD --codegen-toolchain TOOL
 #                      --codegen-globs "GLOB GLOB"]   # all three, or none
-#                     [--keep-codegen]
+#                     [--keep-codegen] [--gate-minutes N]
 #   render-cadence.sh ... --files-from LIST --root DIR   (test hook only, as in
 #                     detect-ecosystems.sh; nothing in SKILL.md uses it)
 # Writes DIR/deps-cadence.yml and DIR/deps-cadence-impl.yml (plus
 # DIR/deps-cadence-codegen.yml when the codegen inputs were given) only when
 # every check passes, and prints a JSON summary (lanes, toolchain sources,
-# skips, refusals, `codegen`, `codegen_unmanaged`, `files`) on stdout. Reasons
+# skips, refusals, `codegen`, `codegen_unmanaged`, `gate_minutes`,
+# `gate_minutes_source`, `files`) on stdout. Reasons
 # go to stderr.
 # Exit: 0 rendered · 1 bad input, malformed template or tool failure
 #       · 3 declined (public, no merge queue, nothing to refresh)
@@ -119,6 +130,8 @@ CODEGEN_GLOBS_ARG=""
 CODEGEN_SET=0
 CG_N_CMD=0; CG_N_TC=0; CG_N_GL=0
 KEEP_CODEGEN=0
+GATE_MINUTES_ARG=""
+GATE_N=0
 
 die() { echo "render-cadence: $1" >&2; exit "${2:-1}"; }
 
@@ -138,9 +151,16 @@ while [ "$#" -gt 0 ]; do
         --codegen-toolchain) CODEGEN_TOOLCHAIN="${2:-}"; CODEGEN_SET=$((CODEGEN_SET + 1)); CG_N_TC=$((CG_N_TC + 1)); shift 2 || exit 1 ;;
         --codegen-globs)     CODEGEN_GLOBS_ARG="${2:-}"; CODEGEN_SET=$((CODEGEN_SET + 1)); CG_N_GL=$((CG_N_GL + 1)); shift 2 || exit 1 ;;
         --keep-codegen)      KEEP_CODEGEN=1; shift ;;
+        --gate-minutes)      GATE_MINUTES_ARG="${2:-}"; GATE_N=$((GATE_N + 1)); shift 2 || exit 1 ;;
         *) die "unknown argument '$1'" ;;
     esac
 done
+
+gate_minutes_ok() { [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -ge 5 ] && [ "$1" -le 300 ]; }
+if [ "$GATE_N" -gt 1 ]; then die "--gate-minutes was given $GATE_N times; give it once"; fi
+if [ "$GATE_N" -eq 1 ] && ! gate_minutes_ok "$GATE_MINUTES_ARG"; then
+    die "--gate-minutes '$GATE_MINUTES_ARG' is not a whole number of minutes from 5 to 300 (open-pr's timeout-minutes is that plus 15, and a GitHub-hosted job stops at 360)"
+fi
 
 [ -n "$DETECT" ]  || die "--detect-json is required"
 [ -n "$OUT_DIR" ] || die "--out-dir is required"
@@ -651,18 +671,38 @@ if [ "$CODEGEN_SET" -eq 0 ]; then
     done
 fi
 
+# The gate deadline: the flag, else the value the committed impl carries (a
+# re-sync keeps a set value), else 45.
+GATE_MINUTES=45
+GATE_SOURCE=default
+if [ "$GATE_N" -eq 1 ]; then
+    GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag
+elif [ -n "$COMPARE_TO" ] && [ -r "$COMPARE_TO" ]; then
+    gm_lines="$(grep -E '^[[:space:]]*GATE_MINUTES:' "$COMPARE_TO" || true)"
+    if [ -n "$gm_lines" ]; then
+        # Any GATE_MINUTES: line is a set value: double-quoted, single-quoted or
+        # unquoted, with an optional trailing comment. One that does not validate
+        # is bad input, never a silent reset to 45.
+        carried="$(printf '%s\n' "$gm_lines" | head -1 | sed -E 's/^[[:space:]]*GATE_MINUTES:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')"
+        gate_minutes_ok "$carried" || die "--compare-to '$COMPARE_TO' carries a GATE_MINUTES line whose value '$carried' is not a whole number of minutes from 5 to 300; fix it or pass --gate-minutes"
+        GATE_MINUTES="$carried"; GATE_SOURCE=carried
+    fi
+fi
+
 # summary <refusals-text> — the JSON report on stdout. A refused render prints
 # it too (with the refusals and no files), so the plan can show what the repo
 # WOULD get and exactly what it is missing.
 summary() {
     jq -n --argjson lanes "$lanes_json" --argjson skipped "$skipped_json" \
         --arg norefresh "$NO_REFRESH" --argjson tc "$toolchains_json" --arg runner "ubuntu-latest" \
+        --arg gm "$GATE_MINUTES" --arg gms "$GATE_SOURCE" \
         --arg refusals "$1" --argjson codegen "$codegen_json" --argjson unmanaged "$unmanaged_json" \
         '{lanes: $lanes, lanes_line: ($lanes | join(" ")), not_refreshed: $skipped,
           no_refresh_command: ($norefresh | split(", ") | map(select(length > 0))),
           toolchains: $tc, runner: $runner,
           refusals: ($refusals | split("\n") | map(select(length > 0))),
           codegen: $codegen, codegen_unmanaged: $unmanaged,
+          gate_minutes: ($gm | tonumber), gate_minutes_source: $gms,
           files: (if $refusals == "" then [".github/workflows/deps-cadence.yml", ".github/workflows/deps-cadence-impl.yml"]
                     + (if $codegen != null then [".github/workflows/deps-cadence-codegen.yml"] else [] end) else [] end)}'
 }
@@ -732,6 +772,8 @@ render() { # <template> <flags-csv>
         line="${line//\{\{NODE_VERSION\}\}/$NODE_VERSION}"
         line="${line//\{\{FLUTTER_PIN_FILE\}\}/$FLUTTER_PIN_FILE}"
         line="${line//\{\{RUST_PIN_FILE\}\}/$RUST_PIN_FILE}"
+        line="${line//\{\{GATE_MINUTES\}\}/$GATE_MINUTES}"
+        line="${line//\{\{GATE_JOB_MINUTES\}\}/$((GATE_MINUTES + 15))}"
         line="${line//\{\{CODEGEN_COMMAND\}\}/$CODEGEN_COMMAND}"
         line="${line//\{\{CODEGEN_GLOBS\}\}/$CODEGEN_GLOBS}"
         printf '%s\n' "$line"

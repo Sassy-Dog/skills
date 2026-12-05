@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # test-auto-merge-policy.sh — pins the FAIL-CLOSED merge policy of setup-deps'
 # dependabot-auto-merge template (template version 4, runner hardened in 5), and
-# the all-checks gate that template (version 8) and the deps-cadence impl
-# (version 12) both run before arming auto-merge.
+# the all-checks gate that template (version 8, pusher check in 9) and the
+# deps-cadence impl (version 12, pusher check, bound enqueue and a per-repo
+# deadline in 13) both run before arming auto-merge.
 #
 # Version 5 (#527, part of #515) adds a third property that is not a merge
 # condition: the job runs on `ubuntu-latest`, hard-coded. It hands the org-wide
@@ -91,6 +92,40 @@
 # occurrence only, so the direct step's green mutant is anchored on the
 # multi-line env block ending in `REPO:`, which, of the two arm steps, only the
 # direct step carries).
+#
+# Version 9 / impl version 13 (#706) add three more properties, all executed or
+# pinned below:
+#
+#   - WHO PUSHED THE GATED HEAD. Both gates follow a head that moves while they
+#     wait (that is how a lockfile-sync or codegen repair gets gated), and used
+#     to adopt whatever head anyone with write access pushed, which undid the
+#     author-and-actor guard above for a gate already running. A `pusher` step
+#     between the gate and the arm steps now walks GitHub's repository activity
+#     records (`GET /repos/{owner}/{repo}/activity`, one entry per push with its
+#     before, after and actor) from the judged head back to the head the run
+#     started on, and refuses (result `refused`, a comment of its own, nothing
+#     armed) unless every push on the way is attributed to an allowed pusher:
+#     dependabot[bot] and the App's bot in the Dependabot template, the App's bot
+#     alone in the cadence. No entry, a pusher outside the list, a null actor and
+#     a failed read all refuse. `pusher_exec_check` executes the step's real body
+#     for an App push, a Dependabot force-push, a person's push, a person's push
+#     buried under an App push, an unattributable head, a failed read, a null
+#     actor, an empty head and a branch created by Dependabot. Each fake entry
+#     carries a DECOY `commit_author` that is always allowed, so a mutant that
+#     takes the commit author as the pusher is caught. The comment step's `if:`
+#     and every arm step's `if:` must carry the new result (static pins), so a
+#     refused head never ends silently and never arms.
+#   - THE CADENCE ENQUEUE IS BOUND. `gh pr merge --auto --match-head-commit
+#     "$GATE_SHA" "$PR_URL"`, no method flag (a method flag silently never merges
+#     under a queue), and the commit list the codegen hold reads must END at
+#     GATE_SHA or the step refuses (a list read from a different head is not
+#     evidence about the gated one). Executed by enqueue_exec_check.
+#   - THE CADENCE DEADLINE IS A SETTING, AND THE ARM TOKEN IS MINTED AFTER THE
+#     GATE. The gate's default deadline is GATE_MINUTES * 60 (render-cadence.sh
+#     --gate-minutes, default 45; test-deps-cadence-render.sh pins the render),
+#     open-pr's timeout-minutes is GATE_MINUTES + 15, and the enqueue and comment
+#     steps use a token minted after the gate, so the token minted before the push
+#     no longer caps the wait. Pinned in gate_static_check.
 #
 # No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
@@ -345,7 +380,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # PR step (cadence); every step that runs `gh pr merge` is gated on
 # `steps.gate.outputs.result == 'green'`; the gate reads with the built-in
 # token (read-only), never the App token; checks and statuses are `read`
-# permissions; the cadence wait is shorter than the App token's one-hour life;
+# permissions; the cadence deadline is GATE_MINUTES * 60, open-pr's timeout follows the render setting, and the enqueue and comment steps use `arm_token`, minted after the gate;
 # the codegen workflow still writes the phrase the cadence enqueue step looks
 # for.
 #
@@ -375,6 +410,7 @@ CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.templ
 GATE_STEP="Wait for every check on the PR head"
 ENQ_STEP="Enqueue the PR now that every check is green"
 COMMENT_STEP="Comment why the PR was not enqueued"
+PUSHER_STEP="Refuse a head nobody trusted pushed"
 HOLD_PHRASE='Regenerated code needs a human review before this PR is enqueued'
 
 # step_run <file> <name> — that step's `run: |` body, dedented.
@@ -409,11 +445,20 @@ case "$*" in
         n=$(( $(cat "$d/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/polls"
         if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
         if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
+    "api --paginate -X GET repos/o/r/activity "*)
+        # The repository activity API. Like the commit list below, the step's own
+        # --jq filter is executed against GitHub-shaped JSON ($d/activity.json).
+        [ -e "$d/activity.fail" ] && { echo "gh: HTTP 403" >&2; exit 1; }
+        f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done
+        jq -r "$f" "$d/activity.json"; exit $? ;;
     "api --paginate repos/o/r/commits/"*"/check-runs"*)
         n="$(cat "$d/polls")"; f="$d/runs.$n.tsv"; [ -f "$f" ] || f="$d/runs.tsv"; cat "$f" 2>/dev/null; exit 0 ;;
     "api --paginate repos/o/r/commits/"*"/status"*)
         cat "$d/stats.tsv" 2>/dev/null; exit 0 ;;
-    "pr view "*"--json state,headRefOid"*) echo "$(cat "$d/state") $(cat "$d/prhead")" ;;
+    "pr view "*"--json state,headRefOid"*)
+        # viewhead (when present) is the head the re-read reports; prhead is the head a
+        # bound arm is checked against: they differ when a push lands between the two.
+        if [ -f "$d/viewhead" ]; then echo "$(cat "$d/state") $(cat "$d/viewhead")"; else echo "$(cat "$d/state") $(cat "$d/prhead")"; fi ;;
     "pr merge "*)
         # Models GitHub: a bound arm (--match-head-commit X) is refused when the PR's
         # head ($d/prhead) is not X; an unbound arm is accepted whatever the head.
@@ -435,9 +480,23 @@ chmod +x "$FBIN/gh"
 
 # mk_commits <dir> [codegen-subject codegen-body] — the PR's commits as the JSON
 # `gh pr view --json commits` returns; with a subject, a codegen commit follows.
+# The LAST commit's oid is abc1234, the head the enqueue cases gate on.
 mk_commits() {
-    jq -n --arg s "${2-}" --arg b "${3-}" '{commits: ([{messageHeadline: "chore(deps): monthly lockfile refresh 2026-12", messageBody: ""}]
-        + (if $s == "" then [] else [{messageHeadline: $s, messageBody: $b}] end))}' > "$1/commits.json"
+    jq -n --arg s "${2-}" --arg b "${3-}" '{commits: (
+        if $s == "" then [{oid: "abc1234", messageHeadline: "chore(deps): monthly lockfile refresh 2026-12", messageBody: ""}]
+        else [{oid: "1110000", messageHeadline: "chore(deps): monthly lockfile refresh 2026-12", messageBody: ""},
+              {oid: "abc1234", messageHeadline: $s, messageBody: $b}] end)}' > "$1/commits.json"
+}
+# mk_activity <dir> [after before actor type]… — the activity API's JSON for the
+# branch: one object per argument group "after before actor type" (actor `null`
+# is a null actor). Every entry carries a decoy commit_author that is always an
+# allowed pusher, so reading the commit author instead of the actor is caught.
+mk_activity() {
+    local d="$1"; shift
+    printf '%s\n' "$@" | jq -R -s -c '[split("\n")[] | select(length > 0) | split(" ")
+        | {id: 1, node_id: "x", after: .[0], before: .[1], ref: "refs/heads/dependabot/npm/x",
+           actor: (if .[2] == "null" then null else {login: .[2]} end), activity_type: .[3],
+           timestamp: "2026-12-04T00:00:00Z", commit_author: "the-app[bot]"}]' > "$d/activity.json"
 }
 # scen <name> [head] — a fresh scenario directory; prints its path.
 scen() {
@@ -452,7 +511,7 @@ scen() {
 run_step() {
     local s="$1" d="$2"; shift 2
     env FAKE_DIR="$d" RUNNER_TEMP="$d/tmp" GITHUB_OUTPUT="$d/out" REPO=o/r PR_NUMBER=7 GATE_WHO=test-who \
-        GATE_SETTLE_SECS=0 GATE_INTERVAL_SECS=0.02 GATE_TIMEOUT_SECS="${GATE_TEST_TIMEOUT:-30}" GH_TOKEN=x PATH="$FBIN:$PATH" \
+        GATE_MINUTES=1 GATE_SETTLE_SECS=0 GATE_INTERVAL_SECS=0.02 GATE_TIMEOUT_SECS="${GATE_TEST_TIMEOUT:-30}" GH_TOKEN=x PATH="$FBIN:$PATH" \
         "$@" bash --noprofile --norc -eo pipefail "$s" > "$d/stdout" 2>&1
 }
 g_result() { sed -n 's/^result=//p' "$1/out"; }
@@ -635,8 +694,8 @@ enqueue_exec_check() {
     if [ ! -s "$s" ]; then echo "could not slice the enqueue step's run block (renamed?)"; return 1; fi
     d="$(scen q1)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, green: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
-    elif ! grep -qxF "pr merge --auto $url" "$d/gh.log" || [ "$(grep -c 'pr merge' "$d/gh.log")" != 1 ]; then
-        echo "enqueue, green: gh did not receive exactly one 'pr merge --auto <url>': $(grep 'pr merge' "$d/gh.log")"; rc=1
+    elif ! grep -qxF "pr merge --auto --match-head-commit abc1234 $url" "$d/gh.log" || [ "$(grep -c 'pr merge' "$d/gh.log")" != 1 ]; then
+        echo "enqueue, green: gh did not receive exactly one 'pr merge --auto --match-head-commit abc1234 <url>' (bound, no method flag): $(grep 'pr merge' "$d/gh.log")"; rc=1
     fi
     d="$(scen q2)"; printf 'CLOSED\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, PR closed: the step failed, it should exit 0 with a notice"; rc=1
@@ -659,13 +718,108 @@ enqueue_exec_check() {
     d="$(scen q6)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     mk_commits "$d" "$subj" $'Regenerated by the repo codegen command.\n\nCodegen-Review: not-required'
     if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, non-substantive codegen: the step failed"; rc=1
-    elif ! grep -qxF "pr merge --auto $url" "$d/gh.log"; then echo "enqueue, non-substantive codegen: did not arm a PR whose codegen commit carries the trailer"; rc=1; fi
+    elif ! grep -qxF "pr merge --auto --match-head-commit abc1234 $url" "$d/gh.log"; then echo "enqueue, non-substantive codegen: did not arm a PR whose codegen commit carries the trailer"; rc=1; fi
     d="$(scen q7)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; : > "$d/commits.fail"
     if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, unreadable commits: the step succeeded, it must fail"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, unreadable commits: armed without being able to rule out a codegen hold"; rc=1; fi
     d="$(scen q8)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"; printf '{"commits":[]}\n' > "$d/commits.json"
     if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, empty commit list: the step succeeded, it must fail"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, empty commit list: armed"; rc=1; fi
+    # #706: the commit list the hold reads must be the gated head's. A list that
+    # ends at another commit (a push landed after the gate) fails closed, and the
+    # arm is refused by GitHub when the head moved between the re-read and the call.
+    d="$(scen q9)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
+    printf '{"commits":[{"oid":"abc1234","messageHeadline":"chore(deps): monthly lockfile refresh 2026-12","messageBody":""},{"oid":"fff9999","messageHeadline":"fix: someone elses push","messageBody":""}]}\n' > "$d/commits.json"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, commit list of another head: the step succeeded, it must fail"; rc=1
+    elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, commit list of another head: armed on evidence about a head nobody gated"; rc=1
+    elif ! grep -q '::error::' "$d/stdout"; then echo "enqueue, commit list of another head: no ::error:: was logged"; rc=1; fi
+    d="$(scen q10)"; printf 'OPEN\n' > "$d/state"
+    # The head moves AFTER the step's own re-read (the re-read sees the gated head, the
+    # arm sees a moved one): modelled by a PR head that the fake `gh pr view` reports as
+    # the gated one but whose merge head is another.
+    printf 'abc1234\n' > "$d/viewhead"; printf 'fff9999\n' > "$d/prhead"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved after the re-read: the step succeeded, it must not arm"; rc=1
+    elif ! grep -q '::error::Not armed' "$d/stdout"; then echo "enqueue, head moved after the re-read: no ::error::Not armed saying why"; rc=1; fi
+    return "$rc"
+}
+
+# pusher_exec_check <template> <dep|cad> — the pusher step's real body (#706),
+# executed against the fake gh's activity API. The head the run started on is
+# aaa1111; the allowed pushers are dependabot[bot] and the-app[bot] (dep) or
+# the-app[bot] alone (cad). A refusal must end with result=refused, a comment
+# body naming the head, the pusher when known and how to re-arm, a ::warning::,
+# and no `gh pr merge` from this step.
+pusher_exec_check() {
+    local f="$1" which="$2" rc=0 d s="$WORK/pusher-run.sh" allowed trusted=aaa1111 zeros
+    zeros=0000000000000000000000000000000000000000
+    step_run "$f" "$PUSHER_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "$which: could not slice the pusher step's run block (renamed?)"; return 1; fi
+    if [ "$which" = dep ]; then allowed=$'dependabot[bot]\nthe-app[bot]'; else allowed='the-app[bot]'; fi
+    # p_case <label> <dir> <gate-sha> <want-result> <want-pusher>
+    p_case() {
+        local label="$1" d="$2" gate="$3" want="$4" wp="$5" got
+        if ! run_step "$s" "$d" BRANCH=dependabot/npm/x TRUSTED_SHA="$trusted" GATE_SHA="$gate" ALLOWED_PUSHERS="$allowed" GATE_WHO=test-who; then
+            echo "$which: $label: the step exited non-zero (it must report through its outputs): $(tail -n2 "$d/stdout" | tr '\n' ' ')"; return 1
+        fi
+        got="$(sed -n 's/^result=//p' "$d/out")"
+        [ "$got" = "$want" ] || { echo "$which: $label: result '$got', wanted '$want'"; return 1; }
+        got="$(sed -n 's/^pusher=//p' "$d/out")"
+        [ "$got" = "$wp" ] || { echo "$which: $label: pusher output '$got', wanted '$wp'"; return 1; }
+        if grep -q 'pr merge' "$d/gh.log"; then echo "$which: $label: the pusher step ran gh pr merge"; return 1; fi
+        if [ "$want" = ok ]; then
+            [ ! -e "$d/tmp/all-checks-gate.md" ] || { echo "$which: $label: ok, yet a comment body was written"; return 1; }
+            return 0
+        fi
+        local b="$d/tmp/all-checks-gate.md"
+        [ -s "$b" ] || { echo "$which: $label: refused, but no comment body was written (a silent hold)"; return 1; }
+        [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=$gate refused -->" ] || { echo "$which: $label: the comment marker is not the head's own: $(head -n1 "$b")"; return 1; }
+        grep -qF -- "$gate" "$b" && grep -qF -- 'gh pr merge --auto 7' "$b" || { echo "$which: $label: the comment does not name the head and how to re-arm"; return 1; }
+        if [ -n "$wp" ]; then grep -qF -- "pusher: \`$wp\`" "$b" || { echo "$which: $label: the comment does not name the pusher $wp"; return 1; }
+        else grep -qF -- 'pusher: unknown' "$b" || { echo "$which: $label: the comment does not say the pusher is unknown"; return 1; }; fi
+        grep -q '::warning::' "$d/stdout" || { echo "$which: $label: refused, but no ::warning:: was logged"; return 1; }
+        return 0
+    }
+    # 1. the head the run started on: nothing to attribute, and no activity read.
+    d="$(scen pu1)"
+    p_case "head unmoved" "$d" "$trusted" ok "" || rc=1
+    if grep -q 'activity' "$d/gh.log"; then echo "$which: head unmoved: read the activity API for a head that needs no attribution"; rc=1; fi
+    # 2. the App's bot pushed a repair onto the head the run started on: allowed.
+    d="$(scen pu2)"; mk_activity "$d" "bbb2222 aaa1111 the-app[bot] push"
+    p_case "an App push" "$d" bbb2222 ok the-app[bot] || rc=1
+    grep -qF -- '-f ref=refs/heads/dependabot/npm/x' "$d/gh.log" || { echo "$which: an App push: the activity read was not scoped to the branch's ref"; rc=1; }
+    # 3. Dependabot rebased (a force-push): allowed for the Dependabot template only.
+    d="$(scen pu3)"; mk_activity "$d" "bbb2222 aaa1111 dependabot[bot] force_push"
+    if [ "$which" = dep ]; then p_case "a Dependabot force-push" "$d" bbb2222 ok dependabot[bot] || rc=1
+    else p_case "a Dependabot force-push" "$d" bbb2222 refused dependabot[bot] || rc=1; fi
+    # 4. a person pushed: refused, and named.
+    d="$(scen pu4)"; mk_activity "$d" "bbb2222 aaa1111 mallory push"
+    p_case "a person's push" "$d" bbb2222 refused mallory || rc=1
+    # 5. a person's push buried under an App push: the chain is walked, not just
+    # the newest hop.
+    d="$(scen pu5)"; mk_activity "$d" "ccc3333 bbb2222 the-app[bot] push" "bbb2222 aaa1111 mallory push"
+    p_case "a person's push under an App push" "$d" ccc3333 refused mallory || rc=1
+    # 6. an App push on a person's push of the same head chain, but with a gap:
+    # no entry for bbb2222 means the chain cannot be attributed.
+    d="$(scen pu6)"; mk_activity "$d" "ccc3333 bbb2222 the-app[bot] push"
+    p_case "a chain with a gap" "$d" ccc3333 refused the-app[bot] || rc=1
+    # 7. no entry at all for the head: unattributable.
+    d="$(scen pu7)"; mk_activity "$d" "eee5555 aaa1111 the-app[bot] push"
+    p_case "an unattributable head" "$d" bbb2222 refused "" || rc=1
+    d="$(scen pu7b)"; mk_activity "$d"
+    p_case "an empty activity list" "$d" bbb2222 refused "" || rc=1
+    # 8. the read fails: nothing is armed.
+    d="$(scen pu8)"; mk_activity "$d" "bbb2222 aaa1111 the-app[bot] push"; : > "$d/activity.fail"
+    p_case "a failed activity read" "$d" bbb2222 refused "" || rc=1
+    # 9. a null actor (a deleted account) is nobody on the list.
+    d="$(scen pu9)"; mk_activity "$d" "bbb2222 aaa1111 null push"
+    p_case "a null actor" "$d" bbb2222 refused "" || rc=1
+    # 10. the gate recorded no head: fail closed.
+    d="$(scen pu10)"; mk_activity "$d"
+    p_case "an empty gated head" "$d" "" refused "" || rc=1
+    # 11. a branch Dependabot created (no `before`): the chain ends there.
+    d="$(scen pu11)"; mk_activity "$d" "bbb2222 $zeros dependabot[bot] branch_creation"
+    if [ "$which" = dep ]; then p_case "a branch Dependabot created" "$d" bbb2222 ok dependabot[bot] || rc=1
+    else p_case "a branch Dependabot created" "$d" bbb2222 refused dependabot[bot] || rc=1; fi
     return "$rc"
 }
 
@@ -726,9 +880,41 @@ gate_static_check() {
     if grep -qE 'app_token' <<<"$txt"; then echo "$which: the gate step reads the App token; it reads with the built-in token"; rc=1; fi
     grep -qE '^          GH_TOKEN: \$\{\{ (secrets\.GITHUB_TOKEN|github\.token) \}\}$' <<<"$txt" \
         || { echo "$which: the gate step's GH_TOKEN is not the built-in token"; rc=1; }
-    n="$(grep -oE 'GATE_TIMEOUT_SECS:-[0-9]+' <<<"$(step_run "$f" "$GATE_STEP")" | grep -oE '[0-9]+$')"
-    if [ -z "$n" ] || [ "$n" -ge 3300 ] || [ "$n" -lt 600 ]; then
-        echo "$which: the gate's default timeout (${n:-none}s) must be under the App token's one-hour life (and long enough to be useful)"; rc=1
+    if [ "$which" = dep ]; then
+        n="$(grep -oE 'GATE_TIMEOUT_SECS:-[0-9]+' <<<"$(step_run "$f" "$GATE_STEP")" | grep -oE '[0-9]+$')"
+        if [ -z "$n" ] || [ "$n" -ge 3300 ] || [ "$n" -lt 600 ]; then
+            echo "dep: the gate's default timeout (${n:-none}s) must be under the job's 60-minute timeout (and long enough to be useful)"; rc=1
+        fi
+    else
+        # #706: the cadence deadline is the per-repo setting, not a literal.
+        grep -qF 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' <<<"$(step_run "$f" "$GATE_STEP")" \
+            || { echo "cad: the gate's default deadline is not GATE_MINUTES * 60 (the per-repo setting)"; rc=1; }
+        grep -qF 'GATE_MINUTES: "{{GATE_MINUTES}}"' "$f" || { echo "cad: open-pr does not carry the GATE_MINUTES render setting"; rc=1; }
+    fi
+    # #706: the pusher step. Ordered after the gate, before every arm; reads with
+    # the built-in token; the allowed list is exactly the pushers each template
+    # legitimately has; the result reaches every arm step and the comment step.
+    ptxt="$(step_text "$f" "$PUSHER_STEP")"
+    pusher_ln="$(grep -nF "      - name: $PUSHER_STEP" "$f" | head -1 | cut -d: -f1)"
+    if [ -z "$ptxt" ] || [ -z "$pusher_ln" ]; then echo "$which: no '$PUSHER_STEP' step"; rc=1
+    else
+        grep -qE '^        id: pusher$' <<<"$ptxt" || { echo "$which: the pusher step has no 'id: pusher'"; rc=1; }
+        grep -qF -- "$green" <<<"$(grep -E '^        if:' <<<"$ptxt")" || { echo "$which: the pusher step does not run on a green gate"; rc=1; }
+        grep -qE '^          GH_TOKEN: \$\{\{ (secrets\.GITHUB_TOKEN|github\.token) \}\}$' <<<"$ptxt" || { echo "$which: the pusher step's GH_TOKEN is not the built-in token"; rc=1; }
+        [ "$pusher_ln" -gt "$gate_ln" ] || { echo "$which: the pusher step is not after the gate"; rc=1; }
+        grep -qF 'app-slug' <<<"$ptxt" || { echo "$which: the pusher step does not allow the App's bot (app-slug)"; rc=1; }
+        if [ "$which" = dep ]; then
+            grep -qF 'dependabot[bot]' <<<"$(sed -n '/ALLOWED_PUSHERS/,/run:/p' <<<"$ptxt")" || { echo "dep: the pusher step does not allow dependabot[bot]"; rc=1; }
+            [ "$pusher_ln" -gt "$mint_ln" ] || { echo "dep: the pusher step precedes the mint, so the App's login is not known"; rc=1; }
+        elif grep -qF 'dependabot[bot]' <<<"$(sed -n '/ALLOWED_PUSHERS/,/run:/p' <<<"$ptxt")"; then
+            echo "cad: the pusher step allows dependabot[bot]; only the App's bot pushes to the refresh branch"; rc=1
+        fi
+        for t in "$([ "$which" = dep ] && echo 'Enqueue minor/patch' || echo "$ENQ_STEP")" "$([ "$which" = dep ] && echo 'Auto-merge minor/patch once checks pass' || echo "$ENQ_STEP")"; do
+            grep -qF -- "steps.pusher.outputs.result == 'ok'" <<<"$(step_text "$f" "$t" | grep -E '^        if:')" || { echo "$which: step '$t' is not gated on the pusher step's ok"; rc=1; }
+            [ "$pusher_ln" -lt "$(grep -nF "      - name: $t" "$f" | head -1 | cut -d: -f1)" ] || { echo "$which: step '$t' precedes the pusher step"; rc=1; }
+        done
+        grep -qF -- "steps.pusher.outputs.result == 'refused'" <<<"$(step_text "$f" "$COMMENT_STEP" | grep -E '^        if:')" \
+            || { echo "$which: the comment step does not run on a refused head, so a refusal would end silently"; rc=1; }
     fi
     for t in 'checks: read' 'statuses: read'; do
         grep -qF -- "$t" <<<"$(grep -vE '^[[:space:]]*#' "$f")" || { echo "$which: no '$t' permission for the gate"; rc=1; }
@@ -754,14 +940,28 @@ gate_static_check() {
             echo "cad: the steps are not ordered PR, gate, enqueue"; rc=1
         fi
         grep -qF -- "$green" <<<"$(step_text "$f" "$ENQ_STEP")" || { echo "cad: the enqueue step is not gated on $green"; rc=1; }
+        # #706: the arm token is minted AFTER the gate, and the steps after it use it.
+        mint2_ln="$(grep -nF '      - name: Mint GitHub App token for the enqueue' "$f" | head -1 | cut -d: -f1)"
+        if [ -z "$mint2_ln" ] || ! [ "$gate_ln" -lt "$mint2_ln" ] || ! [ "$mint2_ln" -lt "$enq_ln" ]; then
+            echo "cad: the enqueue token is not minted after the gate and before the enqueue"; rc=1
+        fi
+        grep -qE '^        id: arm_token$' <<<"$(step_text "$f" 'Mint GitHub App token for the enqueue')" || { echo "cad: the post-gate mint has no 'id: arm_token'"; rc=1; }
+        for t in "$ENQ_STEP" "$COMMENT_STEP"; do
+            grep -qF 'GH_TOKEN: ${{ steps.arm_token.outputs.token }}' <<<"$(step_text "$f" "$t")" || { echo "cad: step '$t' does not use the token minted after the gate"; rc=1; }
+        done
+        if [ -n "$(tail -n +"$gate_ln" "$f" | grep -vE '^[[:space:]]*#' | grep -F 'steps.app_token.outputs.token')" ]; then
+            echo "cad: a step after the gate uses the App token minted before the push (it ages while the gate waits)"; rc=1
+        fi
+        grep -qF 'echo "head=$(git "${nohooks[@]}" rev-parse HEAD)"' "$f" || { echo "cad: the PR step does not record the commit it pushed (the pusher step's trust anchor)"; rc=1; }
+        grep -qF 'TRUSTED_SHA: ${{ steps.pr.outputs.head }}' <<<"$ptxt" || { echo "cad: the pusher step does not trust exactly the commit the PR step pushed"; rc=1; }
         grep -qF -- "$HOLD_PHRASE" <<<"$(step_text "$f" "$ENQ_STEP")" || { echo "cad: the enqueue step does not look for the codegen human-review phrase"; rc=1; }
-        [ "$(grep -cF 'timeout-minutes: 60' "$f")" -ge 1 ] || { echo "cad: open-pr's timeout-minutes does not cover the gate's wait"; rc=1; }
+        [ "$(grep -cF 'timeout-minutes: {{GATE_JOB_MINUTES}}' "$f")" -ge 1 ] || { echo "cad: open-pr's timeout-minutes does not follow the gate's deadline"; rc=1; }
         [ "$(grep -cE 'gh pr merge' <<<"$(grep -vE '^[[:space:]]*#' "$f")")" -ge 1 ] || { echo "cad: no gh pr merge"; rc=1; }
         # every code line that runs gh pr merge lives in the enqueue step or the
         # gate's own comment text; no other step may enqueue.
         local steps_with
         steps_with="$(awk '/^      - name:/ { name = $0 } /^[[:space:]]*#/ { next } /gh pr merge/ { print name }' "$f" | sort -u)"
-        if [ "$(grep -vcF -e "      - name: $ENQ_STEP" -e "      - name: $GATE_STEP" <<<"$steps_with")" != 0 ]; then
+        if [ "$(grep -vcF -e "      - name: $ENQ_STEP" -e "      - name: $GATE_STEP" -e "      - name: $PUSHER_STEP" <<<"$steps_with")" != 0 ]; then
             echo "cad: a step other than the enqueue step mentions gh pr merge: $steps_with"; rc=1
         fi
     fi
@@ -797,13 +997,20 @@ for pair in "dep:$TEMPLATE" "cad:$CADENCE"; do
     if out="$(gate_static_check "$t" "$w")"; then ok "$w: static pins (order, built-in token, permissions, timeout, green condition)"
     else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 done
+for w in dep cad; do
+    t="$TEMPLATE"; [ "$w" = cad ] && t="$CADENCE"
+    if out="$(pusher_exec_check "$t" "$w")"; then ok "$w: pusher step (executed: App push, Dependabot force-push, person's push, unattributable head)"
+    else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
+done
 if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound to the gated head (executed)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
 
 # run_check <fn> <file> <dep|cad> — one check at the mutant timeout (4s).
 run_check() {
-    if [ "$1" = gate_static_check ]; then "$1" "$2" "$3" >/dev/null; else GATE_TEST_TIMEOUT=4 "$1" "$2" >/dev/null 2>&1; fi
+    if [ "$1" = gate_static_check ] || [ "$1" = pusher_exec_check ]; then
+        if [ "$1" = pusher_exec_check ]; then GATE_TEST_TIMEOUT=4 "$1" "$2" "$3" >/dev/null 2>&1; else "$1" "$2" "$3" >/dev/null; fi
+    else GATE_TEST_TIMEOUT=4 "$1" "$2" >/dev/null 2>&1; fi
 }
 # baseline_ok <dep|cad> <fn> — the check on the UNMODIFIED template at the mutant
 # timeout, once per template and check. A failing baseline is reported with `bad`
@@ -858,8 +1065,8 @@ done
 # One mutant per merge step (gmutate replaces the FIRST occurrence only, so the
 # direct-merge step's is anchored on the multi-line env block ending in `REPO:`,
 # which, of the two arm steps, only the direct step carries).
-gmutate "the green condition dropped from the queue merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' gate_static_check
-gmutate "the green condition dropped from the direct merge step" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' $'}}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' gate_static_check
+gmutate "the green condition dropped from the queue merge step" dep $'&& steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' $'&& steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          GATE_SHA' gate_static_check
+gmutate "the green condition dropped from the direct merge step" dep $'&& steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' $'&& steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n          REPO' gate_static_check
 gmutate "the head binding dropped from the queue merge step" dep 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"' 'gh pr merge --auto "$PR_URL"' arm_exec_check
 gmutate "the head binding dropped from the direct merge step" dep '--delete-branch --match-head-commit "$GATE_SHA" "$PR_URL"' '--delete-branch "$PR_URL"' arm_exec_check
 gmutate "the empty-head guard dropped from the queue merge step" dep $'[ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }\n          gh pr merge --auto --match' $'gh pr merge --auto --match' arm_exec_check
@@ -868,12 +1075,39 @@ gmutate "enqueue ignores a closed PR" cad 'if [ "$pr_state" != OPEN ]; then' 'if
 gmutate "enqueue ignores a moved head" cad 'if [ "$pr_head" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores the codegen hold" cad "if grep -qF -- '$HOLD_PHRASE' <<<\"\$comments\"; then" 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores a codegen commit without the trailer" cad 'if [ -n "$held" ]; then' 'if false; then' enqueue_exec_check
-gmutate "enqueue arms on an empty commit list" cad '|| [ -z "$commits" ]; then' '|| false; then' enqueue_exec_check
+# (No mutant for the `[ -z "$commits" ]` guard: since #706 an empty list also fails the
+# last-commit check, so dropping the guard changes no outcome. The q8 case still runs.)
 gmutate "enqueue tolerates an unreadable commit list" cad $'not enqueuing."\n            exit 1\n          fi\n          held=' $'not enqueuing."\n            true\n          fi\n          held=' enqueue_exec_check
 gmutate "enqueue reads the trailer from the wrong key" cad 'Codegen-Review: not-required")) != null' 'Codegen-Review: required")) != null' enqueue_exec_check
-gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' }}" "if: \${{ always() }}" gate_static_check
+gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}" "if: \${{ always() }}" gate_static_check
 gmutate "gate reads with the App token" cad $'          GH_TOKEN: ${{ github.token }}\n          REPO:' $'          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          REPO:' gate_static_check
-gmutate "gate timeout past the token's hour" cad 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "gate deadline ignores the per-repo setting" cad 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' 'GATE_TIMEOUT_SECS:-2700' gate_static_check
+gmutate "gate timeout past the job's timeout" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "open-pr's timeout is a literal again" cad 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
+gmutate "the enqueue arm is not bound to the gated head" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto "$PR_URL" ||' enqueue_exec_check
+gmutate "the enqueue arm gains a method flag" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto --squash --match-head-commit "$GATE_SHA" "$PR_URL" ||' enqueue_exec_check
+gmutate "the codegen-hold read is not pinned to the gated head" cad 'if [ "$last_oid" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
+gmutate "the enqueue uses the token minted before the push" cad $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
+gmutate "the comment uses the token minted before the push" cad $'|| steps.pusher.outputs.result == \'refused\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'|| steps.pusher.outputs.result == \'refused\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
+gmutate "the enqueue step not gated on the pusher step" cad $'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' $'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' gate_static_check
+for w in dep cad; do
+    # The comment step must run on a refused head (a refusal that ends silently is the defect).
+    gmutate "the refused result dropped from the comment step's if" $w " || steps.pusher.outputs.result == 'refused' }}" ' }}' gate_static_check
+    gmutate "the pusher check skipped for a moved head" $w 'elif [ "$GATE_SHA" != "$TRUSTED_SHA" ]; then' 'elif false; then' pusher_exec_check
+    gmutate "a pusher outside the allow-list accepted" $w 'if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then' 'if false; then' pusher_exec_check
+    gmutate "the commit author taken as the pusher" $w '(.actor.login // "-")' '(.commit_author // "-")' pusher_exec_check
+    gmutate "an unreadable activity read tolerated" $w 'else
+              verdict=refused; why="the branch'"'"'s push activity could not be read, so the head cannot be attributed"' 'else
+              true; why="the branch'"'"'s push activity could not be read, so the head cannot be attributed"' pusher_exec_check
+    gmutate "no matching entry tolerated" $w 'if [ -z "$row" ]; then verdict=refused;' 'if [ -z "$row" ]; then verdict=ok;' pusher_exec_check
+    gmutate "only the newest push checked" $w '                cur="$before"' '                cur="$TRUSTED_SHA"' pusher_exec_check
+done
+gmutate "the pusher step not gated on a green gate" cad $'        id: pusher\n        if: ${{ steps.gate.outputs.result == \'green\' }}' $'        id: pusher\n        if: ${{ always() }}' gate_static_check
+gmutate "the pusher step not gated on a green gate" dep $'&& steps.gate.outputs.result == \'green\' }}\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          REPO: ${{ github.repository }}\n          BRANCH' $'}}\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          REPO: ${{ github.repository }}\n          BRANCH' gate_static_check
+gmutate "an empty gated head tolerated" dep 'verdict=refused; why="the gate recorded no head"' 'verdict=ok; why="the gate recorded no head"' pusher_exec_check
+gmutate "an empty gated head tolerated" cad 'verdict=refused; why="the gate or the PR step recorded no head"' 'verdict=ok; why="the gate or the PR step recorded no head"' pusher_exec_check
+gmutate "the cadence pusher step allows Dependabot" cad 'ALLOWED_PUSHERS: ${{ steps.app_token.outputs.app-slug }}[bot]' $'ALLOWED_PUSHERS: |\n            dependabot[bot]\n            ${{ steps.app_token.outputs.app-slug }}[bot]' gate_static_check
+
 gmutate "concurrency does not cancel" dep '      cancel-in-progress: true' '      cancel-in-progress: false' gate_static_check
 gmutate "concurrency not keyed on the PR" dep 'group: dependabot-auto-merge-${{ github.event.pull_request.number }}' 'group: dependabot-auto-merge' gate_static_check
 gmutate "concurrency moved to the workflow" dep $'    concurrency:\n      group:' $'concurrency:\n      group:' gate_static_check

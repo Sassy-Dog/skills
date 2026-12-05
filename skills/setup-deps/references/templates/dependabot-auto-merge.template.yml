@@ -1,4 +1,4 @@
-# TEMPLATE: dependabot-auto-merge · version 8
+# TEMPLATE: dependabot-auto-merge · version 9
 # Rendered by sassy-dog:setup-deps.
 #   {{FACT}}              → replace with the detected/confirmed value
 #   # {{IF:FLAG}} ... # {{ENDIF}}
@@ -7,7 +7,7 @@
 #                           and every render is valid by construction.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 8
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 9
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
@@ -25,6 +25,22 @@
 # put for a 5 minute red grace, it reports red. The settle time counts from when
 # the current head was first seen; the 45 minute deadline is fixed from the
 # start of the step. The required checks still gate the merge itself.
+#
+# WHO PUSHED THE HEAD (template version 9, #706). The gate follows a head that
+# moves while it waits, because that is how a repair is gated. But it used to
+# adopt ANY head: a person with write access who pushed to the Dependabot branch
+# during the wait had their unreviewed commit armed, which is exactly what the
+# author-and-actor `if:` below stops at the START of a run. A step between the
+# gate and the arm steps now refuses a head GitHub does not attribute to an
+# allowed pusher. The allowed pushers are dependabot[bot] (creation and rebase
+# force-pushes) and the App's bot, the one that pushes a lockfile-sync repair.
+# The commit author cannot tell them apart (a person can set the same git
+# config), so the check reads GitHub's own record of each push, the repository
+# activity API, from the head the gate judged back to the head this run started
+# on. A head with no matching entry, a pusher outside the list or a failed read
+# arms nothing and ends with the result `refused` (not red or timeout), and the
+# PR gets a comment naming the head and the pusher. The App's login is known
+# only after the mint, so the check runs after it and before any arm call.
 # Semver-major is NEVER auto-merged; it gets a comment and waits for a human,
 # because a major is an API break that a green build does not disprove.
 #
@@ -55,7 +71,7 @@
 # PATH-shadowing `gh` or a modified tool cache left by any earlier job, from any
 # repo, and that would capture the token. The token is minted as late as
 # possible (after fetch-metadata and the credential check, immediately before
-# the merge steps) and reaches `gh` through step `env:` only. Nothing here runs
+# the pusher check and the merge steps) and reaches `gh` through step `env:` only. Nothing here runs
 # a bare repository command: there is no checkout, so no git config or hook is
 # read.
 #
@@ -149,7 +165,9 @@ jobs:
           # $RUNNER_TEMP/all-checks-gate.md for the step that holds the write token.
           # The head is re-read every poll: a push that moves it restarts the settle time
           # and the two-stable-polls rule, but NOT the deadline, which runs from the start
-          # of this step (it must stay under the App token's hour and the job's timeout).
+          # of this step (it must stay under the job's timeout; the App token is minted after it).
+          # The gate follows a moved head without asking who pushed it: the pusher step
+          # after it refuses a head GitHub does not attribute to an allowed pusher.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
           # not yet settled. A repair pushed after that is not gated and needs
@@ -276,6 +294,81 @@ jobs:
           client-id: ${{ secrets.PLATFORM_WRITER_APP_CLIENT_ID }}
           private-key: ${{ secrets.PLATFORM_WRITER_APP_PRIVATE_KEY }}
 
+      # Refuse a head nobody trusted pushed (template version 9, #706). The gate
+      # above follows a head that moves while it waits, so this runs after it and
+      # before any arm call. The head the gate judged must be the head this run
+      # started on (github.event.pull_request.head.sha, which the job's author
+      # and actor `if:` vetted) or be reachable from it through pushes GitHub
+      # attributes to an allowed pusher: dependabot[bot] (branch creation and
+      # rebase force-pushes) or the App's bot (a lockfile-sync repair). It reads
+      # `GET /repos/{owner}/{repo}/activity?ref=refs/heads/<branch>`, one entry
+      # per push with its `before`, `after` and `actor`, walking back from the
+      # judged head one push at a time. The commit author is never consulted: a
+      # person can set the same git config the repair workflows use. A head with
+      # no entry, a pusher outside the list or a failed read arms nothing. The
+      # endpoint needs only repository Contents: read, which the workflow-level
+      # `contents: read` grants (GitHub's "Permissions required for GitHub Apps"
+      # reference lists GET /repos/{owner}/{repo}/activity under Contents, read;
+      # the endpoint's own page is the REST "List repository activities").
+      - name: Refuse a head nobody trusted pushed
+        id: pusher
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          TRUSTED_SHA: ${{ github.event.pull_request.head.sha }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+          GATE_WHO: dependabot-auto-merge
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ALLOWED_PUSHERS: |
+            dependabot[bot]
+            ${{ steps.app_token.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/all-checks-gate.md"
+          zeros=0000000000000000000000000000000000000000
+          verdict=ok why="" pusher="" cur="$GATE_SHA" hops=0
+          if [ -z "$GATE_SHA" ]; then
+            verdict=refused; why="the gate recorded no head"
+          elif [ "$GATE_SHA" != "$TRUSTED_SHA" ]; then
+            if acts="$(gh api --paginate -X GET "repos/${REPO}/activity" -f ref="refs/heads/${BRANCH}" -F per_page=100 \
+                --jq '.[] | [.after, .before, (.actor.login // "-"), .activity_type] | @tsv')"; then
+              while [ "$cur" != "$TRUSTED_SHA" ]; do
+                hops=$((hops + 1))
+                if [ "$hops" -gt 50 ]; then verdict=refused; why="more than 50 pushes separate it from the head this run started on"; break; fi
+                row="$(awk -F'\t' -v c="$cur" '$1 == c { print; exit }' <<<"$acts")"
+                if [ -z "$row" ]; then verdict=refused; why="GitHub records no push of \`${cur:0:7}\` to the branch"; break; fi
+                IFS=$'\t' read -r _ before actor _ <<<"$row"
+                pusher="$actor"
+                if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then verdict=refused; why="\`${cur:0:7}\` was pushed by an account outside the allowed pushers"; break; fi
+                [ "$before" != "$zeros" ] || break
+                cur="$before"
+              done
+            else
+              verdict=refused; why="the branch's push activity could not be read, so the head cannot be attributed"
+            fi
+          fi
+          [ "$pusher" != "-" ] || pusher=""
+          { echo "result=$verdict"; echo "pusher=$pusher"; } >> "$GITHUB_OUTPUT"
+          if [ "$verdict" = ok ]; then
+            echo "Every push to ${GATE_SHA} since this run started is by an allowed pusher."
+            exit 0
+          fi
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          {
+            echo "<!-- all-checks-gate sha=${GATE_SHA} refused -->"
+            echo "**${GATE_WHO}: not enqueued, the head \`${GATE_SHA:0:7}\` was not pushed by an allowed pusher.** This workflow arms a head it started on, or one pushed by Dependabot or by the lockfile-sync App; any other push is treated as unreviewed."
+            echo
+            echo "- head: \`${GATE_SHA}\`"
+            if [ -n "$pusher" ]; then echo "- pusher: \`${pusher}\`"; else echo "- pusher: unknown"; fi
+            echo "- why: ${why}"
+            echo
+            echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
+          } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
+
 # {{IF:MERGE_QUEUE}}
       # Merge-queue repos: plain `--auto`, NO method flag and NO --delete-branch.
       # Either one silently prevents queue entry or hard-errors. The queue runs
@@ -284,7 +377,7 @@ jobs:
       # (`--match-head-commit`, which takes no method flag), so a commit pushed
       # after the gate is refused rather than armed.
       - name: Enqueue minor/patch
-        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -311,7 +404,7 @@ jobs:
       # `gh repo view` reads repository metadata, which the
       # App installation token has (any read access to the repo suffices).
       - name: Auto-merge minor/patch once checks pass
-        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
+        if: ${{ (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -345,10 +438,11 @@ jobs:
           gh pr merge --auto "$method" --delete-branch --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
 # {{ENDIF}}
 
-      # Not green: say which check, and how to re-arm. Posted once per head SHA
-      # (the body's first line is a marker), so a re-run does not repeat it.
+      # Not green, or refused by the pusher step: say which check, or which head and
+      # pusher, and how to re-arm. Posted once per head SHA and kind (the body's
+      # first line is a marker), so a re-run does not repeat it.
       - name: Comment why the PR was not enqueued
-        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' }}
+        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
