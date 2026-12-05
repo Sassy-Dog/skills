@@ -40,7 +40,9 @@
 #                  other. The pin is derived exactly as render-cadence.sh's
 #                  derive_setup_pin does, first match wins:
 #                    1. CI's `bun-version-file:` (BUN_PIN_FILE) — the file must
-#                       be tracked and name an exact X.Y.Z;
+#                       be tracked and name an exact X.Y.Z. A value P/F under
+#                       the `path: P` of an actions/checkout of THIS repository
+#                       in the same workflow names the tracked F (#715);
 #                    2. CI's literal `bun-version:` (BUN_PIN_LITERAL) — must be
 #                       an exact X.Y.Z;
 #                    3. then the first of these that pins bun (BUN_PIN_FILE):
@@ -49,14 +51,17 @@
 #                       mention bun is skipped; one that pins it inexactly
 #                       stops the render.
 #                  CI setting BOTH a `bun-version-file:` and a literal, two
-#                  different values of one key, a floating pin (latest, 1.3.x)
+#                  different values of one key (after that checkout-path
+#                  resolution), a floating pin (latest, 1.3.x)
 #                  or a pin that is not exact: STOP and report, render nothing.
 #                  So does finding NO pin source at all. Never guess a version.
 #                  Every path here is relative to the REPO ROOT, whatever
 #                  {{PKG_DIR}} is: the fallback files are read at the repo
 #                  root, never inside a nested install root, and
-#                  `bun-version-file:` is the path CI wrote (setup-bun resolves
-#                  it from the workspace root).
+#                  `bun-version-file:` renders as the tracked file CI's value
+#                  names (the path CI wrote, or for a value under a checkout
+#                  `path:` the file it resolves to; setup-bun resolves it from
+#                  the workspace root).
 #   {{BUN_VERSION_FILE}} / {{BUN_VERSION}}
 #                → the pin file path relative to the repo root, or the literal.
 #   {{PKG_DIR}}  → the BUN INSTALL ROOT relative to the repo root: the directory

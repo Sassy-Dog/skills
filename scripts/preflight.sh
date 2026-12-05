@@ -679,9 +679,11 @@
 #      blanket ban as a ~131-line rewrite; #571 measured that premise false and
 #      made the 239-site rewrite with a quote-aware script. The per-site opt-out
 #      marker stays rejected; exemptions live in the guard's central table.
-#      The linter does NOT cover this — verified against shellcheck 0.11.0,
-#      which says nothing about the shape and whose SC2143 actively RECOMMENDS
-#      `grep -q`.
+#      The linter covers only part of this: shellcheck 0.11.0 says nothing
+#      about the shape and its SC2143 actively RECOMMENDS `grep -q`; 0.12.0
+#      (CI's pin since #715) reports SC2337, but only in a file that itself
+#      sets pipefail, and an inline `disable=SC2337` silences it. The guard is
+#      syntactic and keeps its own table, so neither gap reaches it.
 #      Exemptions are a central table in the guard keyed by (file, substring),
 #      never an inline marker, and a stale one FAILS; there is exactly one, the
 #      pre-#172 shape gate 11 transcribes verbatim. Fixtures are tracked under

@@ -63,12 +63,21 @@
 #     it believed the allowlist already contained. It did not, and the rewrite
 #     was done by a script rather than transcribed by hand.
 #
-# THE LINTER DOES NOT COVER THIS. Verified against shellcheck 0.11.0 rather
-# than assumed: on `git ls-files | head -1 | grep -q .` under `set -o pipefail`
-# it reports nothing at all, even at `-S style`. SC2143 is a different rule
-# about `[ -n "$(grep …)" ]`, and it RECOMMENDS `grep -q` — it pushes code
-# toward this shape rather than away from it. (Do not start this line with the
-# linter's name: a comment that does is parsed as a directive, SC1072/SC1073.)
+# THE LINTER COVERS PART OF THIS, AND ONLY FROM 0.12.0. Verified rather than
+# assumed: shellcheck 0.11.0 reports nothing on `git ls-files | head -1 |
+# grep -q .` under `set -o pipefail`, even at `-S style`, and its SC2143 (a
+# different rule, about `[ -n "$(grep …)" ]`) RECOMMENDS `grep -q`, pushing code
+# toward this shape. 0.12.0, CI's pin since #715, reports it as SC2337 at
+# warning level, but only when the file itself sets pipefail: the same line in
+# a file that does not (a sourced library, a function run under its caller's
+# pipefail) is silent. This gate is purely syntactic, so it still adds three
+# things: that case; a local run on an older linter (preflight lints with
+# whatever is on PATH); and an inline `disable=SC2337` directive silences the
+# linter, never this gate, whose only exemptions are the table below. The
+# verbatim pre-#172 line therefore carries both, the linter's directive and
+# this gate's table entry, and the directive is not an exemption from this
+# gate. (Do not start this line with the linter's name: a comment that does is
+# parsed as a directive, SC1072/SC1073.)
 #
 # EXEMPTIONS live in a central table in THIS file, keyed by (file, distinctive
 # substring) — never an inline marker in the scanned file, which is the design

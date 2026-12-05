@@ -92,7 +92,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 fail=0
 ok()  { echo "  ok   $*"; }
-bad() { echo "  FAIL $*"; fail=1; }
+# bad also leaves a marker file: the *_case helpers run on the right of a pipe
+# (`printf … | bun_case …`), so in a subshell, where `fail=1` alone is lost and
+# their FAIL lines used to print while the suite still exited 0.
+bad() { echo "  FAIL $*"; fail=1; : > "$WORK/.failed"; }
 
 command -v jq >/dev/null 2>&1 || { echo "test-deps-cadence-render: jq not on PATH" >&2; exit 1; }
 
@@ -322,6 +325,42 @@ printf '%s\t      # with: { bun-version: latest }\\n      - with:\\n          bu
 printf '%s\t      - with: { bun-version: ${{ matrix.bun }} }\n' "$CI" | bun_case "bun-ci-expression" 4 'matrix.bun'
 printf '%s\t    strategy:\\n      matrix:\\n        bun-version: [1.4.0, latest]\n' "$CI" | bun_case "bun-ci-flow-sequence" 4 "2 different versions"
 
+# 3d. A job that checks THIS repository out under `path: P` names its pin file
+# P/F, which is the tracked F, not a second pin (a consumer's release workflow
+# checks out into `ship/` and reads `ship/.bun-version`; before this the render
+# refused with "2 different bun-version-file values"). Every other shape stays
+# literal and refuses as before.
+REL='.github/workflows/release.yml'
+SHIP_CO='      - uses: actions/checkout@v4\n        with:\n          path: ship\n          sparse-checkout: |\n            /.bun-version\n      - uses: oven-sh/setup-bun@v2\n        with:\n          bun-version-file: ship/.bun-version'
+ROOT_PIN="$CI"'\t      - with:\\n          bun-version-file: .bun-version\n.bun-version\t1.4.0\n'
+# shellcheck disable=SC2059  # the fixtures are format strings on purpose: \t and \n build the tree
+{ printf "$ROOT_PIN"; printf '%s\t%s\n' "$REL" "$SHIP_CO"; } | bun_case "bun-ci-checkout-path" 0 "bun-version-file: '.bun-version'"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/checkout@v4\\n        with: { path: ./ship/ }\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-path-flow" 0 "bun-version-file: '.bun-version'"
+# shellcheck disable=SC2016,SC2059  # a literal GitHub expression, not shell
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          repository: ${{ github.repository }}\\n          path: ship\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-path-self-repo" 0 "bun-version-file: '.bun-version'"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          repository: acme/other\\n          path: ship\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-other-repo" 4 "2 different bun-version-file values"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/upload-artifact@v4\\n        with:\\n          path: ship\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-path-not-checkout" 4 "2 different bun-version-file values"
+printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          path: ship\\n      - with:\\n          bun-version-file: ship/.missing\n.bun-version\t1.4.0\n' "$REL" \
+    | bun_case "bun-ci-checkout-path-untracked" 4 "'ship/.missing' is not a tracked file"
+printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          path: ship\\n      - with:\\n          bun-version-file: ship2/.bun-version\n.bun-version\t1.4.0\nship2/x\tx\n' "$REL" \
+    | bun_case "bun-ci-checkout-path-prefix-only" 4 "'ship2/.bun-version' is not a tracked file"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          path: ../ship\\n      - with:\\n          bun-version-file: ../ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-path-dotdot" 4 "2 different bun-version-file values"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - uses: actions/checkout@v4\\n        with:\\n          path: ship\\n          path: other\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-two-paths" 4 "2 different bun-version-file values"
+# shellcheck disable=SC2059
+{ printf "$ROOT_PIN"; printf '%s\t      - run: |\\n          cat <<Y\\n          - uses: actions/checkout@v4\\n            with:\\n              path: ship\\n          Y\\n      - with:\\n          bun-version-file: ship/.bun-version\n' "$REL"; } \
+    | bun_case "bun-ci-checkout-in-run-block" 4 "2 different bun-version-file values"
+
 # A workspace-root bun lane runs `bun update --recursive`, which moves the
 # members only from bun 1.4.0 (1.3.5 and 1.3.14 accept the flag and move none).
 ws_case() {
@@ -495,6 +534,44 @@ else
         ok "mutation (inline pin ignored) renders the what2wear shape (exit $RC), which the real reader refuses"
     fi
 fi
+# --- 3d mutations: each checkout-path guard flips the case that pins it -------------
+# co_mutant <label> <from> <to> <case> <rc-the-real-reader-gives> [<real-message>]
+# — copy the plugin, replace <from> with <to> in render-cadence.sh, re-run
+# <case>, and require a different exit than the real reader's, or, when the
+# guard only changes WHICH refusal prints, require <real-message> to be gone.
+co_mutant() {
+    local label="$1" from="$2" to="$3" case_name="$4" real_rc="$5" msg="${6:-}" mp="$WORK/comut/skills/setup-deps"
+    rm -rf "$WORK/comut"; mkdir -p "$mp"; cp -R "$ROOT/skills/setup-deps/scripts" "$ROOT/skills/setup-deps/references" "$mp/"
+    FROM="$from" TO="$to" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$mp/scripts/render-cadence.sh"
+    if cmp -s "$mp/scripts/render-cadence.sh" "$RENDER"; then
+        bad "mutation ($label) changed nothing, so it proves nothing"; return
+    fi
+    local real="$RENDER"; RENDER="$mp/scripts/render-cadence.sh"
+    run_render "$case_name"
+    RENDER="$real"
+    if [ -n "$msg" ] && [ "$RC" -eq "$real_rc" ]; then
+        if grep -qF -- "$msg" <<<"$ERR"; then
+            bad "mutation ($label): $case_name still refuses with '$msg'; the case cannot see the guard"
+        else
+            ok "mutation ($label) changes $case_name's refusal (no longer '$msg')"
+        fi
+    elif [ "$RC" -eq "$real_rc" ]; then
+        bad "mutation ($label): $case_name still exits $RC; the case cannot see the guard"
+    else
+        ok "mutation ($label) flips $case_name (exit $RC, real reader $real_rc)"
+    fi
+}
+co_mutant "no checkout-path resolution" 'ci_values "$filekey" | resolve_checkout_prefix' 'ci_values "$filekey"' bun-ci-checkout-path 0
+co_mutant "another repository's checkout accepted" 'next if @repos > 1 ||' 'next if 0 &&' bun-ci-checkout-other-repo 4
+co_mutant "any action's path: accepted" 'next unless $uses =~ m{^actions/checkout@};' '' bun-ci-path-not-checkout 4
+co_mutant "run: | bodies read as steps" '$bs = length($1) if' '$bs = -1 if' bun-ci-checkout-in-run-block 4
+co_mutant "checkout path not validated" 'next unless $p =~ m{^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$} && $p !~ m{(^|/)\.\.?(/|$)};' '' bun-ci-checkout-path-dotdot 4
+co_mutant "a step with two path: keys resolved" 'next unless @paths == 1;' 'next unless @paths >= 1;' bun-ci-checkout-two-paths 4
+co_mutant "untracked remainder accepted" 'if grep -qxF -- "${f#"$p"/}" <<<"$ALL_FILES"; then' 'if true; then' bun-ci-checkout-path-untracked 4 "'ship/.missing' is not a tracked file"
+# No mutant for the `"$p"/*` slash: dropping it is equivalent, because the strip
+# `${f#"$p"/}` then removes nothing from ship2/… and the tracked check refuses it
+# anyway. bun-ci-checkout-path-prefix-only pins the behaviour either way.
+
 # --- 6. mutation: an unknown token must fail the render -----------------------------
 sed 's/^name: Dependency cadence (impl)$/name: Dependency cadence (impl) {{UNKNOWN_FACT}}/' "$IMPL_TPL" > "$WORK/mut-token.yml"
 if cmp -s "$WORK/mut-token.yml" "$IMPL_TPL"; then
@@ -804,4 +881,5 @@ mutate_render "unparseable committed value tolerated" '|| die "--compare-to '"'"
 mutate_render "range check dropped" '[ "$1" -ge 5 ] && [ "$1" -le 300 ]' 'true' case_gate_range 1
 
 
+[ -e "$WORK/.failed" ] && fail=1
 exit "$fail"

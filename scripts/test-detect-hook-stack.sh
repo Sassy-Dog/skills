@@ -80,6 +80,7 @@ echo "detect-hook-stack tests (work: $WORK)" >&2
 # The pre-fix shape, kept verbatim so the fixture's adequacy is checked against
 # the real thing rather than an approximation of it. Must NOT be reintroduced
 # into detect-hook-stack.sh — property 5 enforces that.
+# shellcheck disable=SC2337  # deliberate: the verbatim pre-#172 shape, exempt in test-pipefail-grep.sh too
 has_tracked_prefix_shape() { git ls-files "$1" | head -1 | grep -q .; }
 
 # The shipped one, EXTRACTED rather than transcribed: a test carrying its own

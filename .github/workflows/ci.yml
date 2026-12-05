@@ -48,17 +48,27 @@ jobs:
       # `<NAME>_VERSION: <value>` line in this file, or that read reports that it
       # cannot find the pin.
       #
-      # The download is sha256-verified before it is unpacked. Note the weaker
-      # provenance here than for actionlint below: shellcheck publishes no
-      # checksums file, and its release assets carry no digest in the Releases
-      # API, so the value below was computed locally from the downloaded tarball
-      # (#182). That attests the artifact has not changed SINCE it was pinned —
-      # it is not a vendor attestation that the artifact is what upstream built.
+      # The download is sha256-verified before it is unpacked. shellcheck
+      # publishes no checksums file. Up to v0.10.0 its release assets carried no
+      # digest in the Releases API either, so that pin was computed locally from
+      # the downloaded tarball (#182). The v0.12.0 asset does carry one, and the
+      # value below is that digest, which a local download matched:
+      #   gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[].digest'
+      # A digest is what GitHub computed at upload, which attests the artifact has
+      # not changed since; it is still not a vendor attestation of the build.
       # Pin the version and the checksum TOGETHER, never one without the other.
+      #
+      # v0.12.0, not v0.10.0: 0.12 reports SC2209 (a bare command name assigned as
+      # a string), which 0.10 does not, and a consumer repo that lints its rendered
+      # setup-deps workflows with 0.12 went red on the gate's `result=timeout`
+      # while this CI stayed green. Lint the templates with the newest shellcheck a
+      # consumer runs. actionlint stays at 1.7.7 below: the SC2153 it reports on an
+      # env-set variable (#708) comes from actionlint's version, not shellcheck's,
+      # and 1.7.7 with 0.12.0 reports both.
       - name: Install shellcheck (pinned + sha256-verified)
         env:
-          SHELLCHECK_VERSION: v0.10.0
-          SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          SHELLCHECK_VERSION: v0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/shellcheck.tar.xz \
