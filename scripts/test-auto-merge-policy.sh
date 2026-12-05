@@ -367,7 +367,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # cases finished in at most 0.44s and the pusher cases in 0.03s (2026-12-04), so 10s
 # is more than twenty times the work; a fixed 4s lost to two overlapping preflights
 # three times in #707 and #708. Deriving the deadline from the measured baseline, the
-# first idea, cannot work: the baseline times the whole check, which holds about 14s of
+# first idea, cannot work: the baseline times the whole check, which holds about 18s of
 # fixed real-time waits (cases P, G2, I, N, Q and O), so its time does not track load
 # and the derived value always clamped to its ceiling. Only a mutant that ends in a
 # timeout waits the longer deadline, so the cost is small.
