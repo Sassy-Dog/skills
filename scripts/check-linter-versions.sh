@@ -13,8 +13,8 @@
 #
 # THE PIN IS READ, NEVER COPIED. It comes from the `SHELLCHECK_VERSION:` /
 # `ACTIONLINT_VERSION:` line in ci.yml, so a pin bump there needs no second edit
-# here. ci.yml spells shellcheck `v0.10.0` and actionlint `1.7.7`, and the tools
-# print their own forms (`version: 0.10.0`; `1.7.7` as the first line of
+# here. ci.yml spells shellcheck `v0.12.0` and actionlint `1.7.7`, and the tools
+# print their own forms (`version: 0.12.0`; `1.7.7` as the first line of
 # `actionlint -version`), so both sides are reduced to bare dotted digits first.
 #
 # OUTPUT (stderr, one line; ALWAYS exit 0 — a mismatch is a warning, never a

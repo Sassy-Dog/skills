@@ -1,4 +1,4 @@
-# TEMPLATE: dependabot-auto-merge · version 9
+# TEMPLATE: dependabot-auto-merge · version 10
 # Rendered by sassy-dog:setup-deps.
 #   {{FACT}}              → replace with the detected/confirmed value
 #   # {{IF:FLAG}} ... # {{ENDIF}}
@@ -7,7 +7,7 @@
 #                           and every render is valid by construction.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 9
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 10
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
@@ -260,7 +260,8 @@ jobs:
               prev=""
             fi
             if [ "$SECONDS" -ge "$timeout_secs" ]; then
-              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              # "timeout" is quoted: bare, shellcheck 0.12 reads it as the command (SC2209).
+              if [ -n "$fails" ]; then result=red; else result="timeout"; fi
               break
             fi
             sleep "$interval"

@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 13
+# TEMPLATE: deps-cadence-impl · version 14
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -111,7 +111,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 13
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 14
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -1788,7 +1788,8 @@ jobs:
               prev=""
             fi
             if [ "$SECONDS" -ge "$timeout_secs" ]; then
-              if [ -n "$fails" ]; then result=red; else result=timeout; fi
+              # "timeout" is quoted: bare, shellcheck 0.12 reads it as the command (SC2209).
+              if [ -n "$fails" ]; then result=red; else result="timeout"; fi
               break
             fi
             sleep "$interval"

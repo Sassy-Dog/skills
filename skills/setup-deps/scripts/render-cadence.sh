@@ -21,6 +21,10 @@
 #                            `node-version:` literal (rendered as-is), else
 #                            .bun-version / package.json packageManager, or
 #                            .nvmrc / .node-version.
+#                            A file value under a checkout `path:` (a job
+#                            that checks out into `ship/` reads
+#                            `ship/.bun-version`) is the tracked file it names;
+#                            see resolve_checkout_prefix.
 #                flutter     .fvmrc, .fvm/fvm_config.json, or a pubspec.yaml
 #                            whose environment.flutter is exact.
 #                rust        rust-toolchain.toml / rust-toolchain.
@@ -310,6 +314,102 @@ ci_values() {
     done <<<"$CI_FILES"
 }
 
+# checkout_paths <workflow> — the `path:` of every actions/checkout step in that
+# workflow that checks out THIS repository (no `repository:` input, or exactly
+# `${{ github.repository }}`), one per line, with a leading `./` and trailing
+# `/` removed. A step whose path is not one plain relative path (an expression,
+# a `..` segment, a block value, more than one `path:`) prints nothing, so
+# whatever its pins name stays literal and refuses as before. Comments are
+# dropped as in ci_values, and block-scalar bodies (`run: |`) are blanked first,
+# so a `- uses: actions/checkout` line inside a script is not a step.
+checkout_paths() {
+    perl -e '
+        my @l = <>; chomp @l;
+        s/(^|\s)#.*$// for @l;
+        my $bs = -1;
+        for my $i (0 .. $#l) {
+            my ($ind) = $l[$i] =~ /^(\s*)/;
+            if ($bs >= 0) {
+                if ($l[$i] =~ /^\s*$/ || length($ind) > $bs) { $l[$i] = ""; next }
+                $bs = -1;
+            }
+            $bs = length($1) if $l[$i] =~ /^(\s*(?:-\s+)?)[^\s:][^:]*:\s*[|>][-+0-9]*\s*$/;
+        }
+        sub unq { my $v = shift; $v =~ s/^\s+|\s+$//g; $v =~ s/^(["\x27])(.*)\1$/$2/; return $v }
+        for my $i (0 .. $#l) {
+            next unless $l[$i] =~ /^(\s*)(-\s+)(\S.*)$/;
+            my ($d, $kc) = (length($1), length($1) + length($2));
+            my @rec = ((" " x $kc) . $3);
+            for my $j ($i + 1 .. $#l) {
+                next if $l[$j] =~ /^\s*$/;
+                my ($ind) = $l[$j] =~ /^(\s*)/;
+                last if length($ind) <= $d;
+                push @rec, $l[$j];
+            }
+            my ($uses, $inwith, $wc, @paths, @repos) = ("", 0, -1);
+            for my $r (@rec) {
+                my ($ind, $k, $v) = $r =~ /^(\s*)(["\x27]?[A-Za-z0-9_-]+["\x27]?)\s*:(?:\s+(.*))?$/ or next;
+                $k = unq($k); $v = defined $v ? $v : "";
+                if (length($ind) == $kc) {
+                    $inwith = 0;
+                    if ($k eq "uses") { $uses = unq($v) }
+                    elsif ($k eq "with") {
+                        if ($v =~ /^\{(.*)\}\s*$/) {
+                            for my $pair (split /,/, $1) {
+                                my ($fk, $fv) = $pair =~ /^\s*(["\x27]?[A-Za-z0-9_-]+["\x27]?)\s*:\s*(.*?)\s*$/ or next;
+                                $fk = unq($fk);
+                                push @paths, unq($fv) if $fk eq "path";
+                                push @repos, unq($fv) if $fk eq "repository";
+                            }
+                        } elsif ($v eq "") { $inwith = 1; $wc = -1 }
+                    }
+                } elsif ($inwith && length($ind) > $kc) {
+                    $wc = length($ind) if $wc < 0;
+                    next unless length($ind) == $wc;
+                    push @paths, unq($v) if $k eq "path";
+                    push @repos, unq($v) if $k eq "repository";
+                }
+            }
+            next unless $uses =~ m{^actions/checkout@};
+            next unless @paths == 1;
+            next if @repos > 1 || (@repos == 1 && $repos[0] !~ /^\$\{\{\s*github\.repository\s*\}\}$/);
+            my $p = $paths[0]; $p =~ s{^\./}{}; $p =~ s{/+$}{};
+            next unless $p =~ m{^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$} && $p !~ m{(^|/)\.\.?(/|$)};
+            print "$p\n";
+        }' "$ROOT/$1"
+}
+
+# resolve_checkout_prefix — filters ci_values output ("value<TAB>workflow").
+# A job that checks this repository out under `path: P` (a consumer's release
+# workflow checks out into `ship/` and reads `ship/.bun-version`) names its pin
+# file `P/F`, which is the tracked file F and not a second pin. Such a value becomes
+# F when ALL of these hold: the value is not itself a tracked file; P is a path
+# checkout_paths reports for the SAME workflow; and F is tracked. Any other
+# value passes through unchanged, so another repository's checkout, a `path:`
+# on a non-checkout action (upload-artifact) and an untracked F all still
+# refuse. The scope is the workflow, not the job: the reader does not parse job
+# boundaries, and an untracked P/F beside a this-repo checkout into P names F.
+resolve_checkout_prefix() {
+    local v wf f p
+    while IFS=$'\t' read -r v wf; do
+        [ -n "$v" ] || continue
+        f="${v#./}"
+        if ! grep -qxF -- "$f" <<<"$ALL_FILES"; then
+            while IFS= read -r p; do
+                [ -n "$p" ] || continue
+                case "$f" in
+                    "$p"/*)
+                        if grep -qxF -- "${f#"$p"/}" <<<"$ALL_FILES"; then
+                            v="${f#"$p"/}"
+                            break
+                        fi ;;
+                esac
+            done < <(checkout_paths "$wf")
+        fi
+        printf '%s\t%s\n' "$v" "$wf"
+    done
+}
+
 # version_in_file <tool> <path> — the exact version a pin file names. Returns
 # 1 when the file names a version that is not exact (a floating pin), 3 when it
 # names none at all (a package.json with no packageManager is not a pin file).
@@ -349,7 +449,7 @@ derive_setup_pin() {
     local lits files n f v rc
     PIN_KIND=""; PIN_VALUE=""; PIN_VERSION=""; PIN_FROM=""
     lits="$(ci_values "$key")"
-    files="$(ci_values "$filekey")"
+    files="$(ci_values "$filekey" | resolve_checkout_prefix)"
     if [ -n "$lits" ] && [ -n "$files" ]; then
         refuse "$tool: CI sets it both as $key ($(cut -f2 <<<"$lits" | sort -u | tr '\n' ' ')) and as $filekey ($(cut -f2 <<<"$files" | sort -u | tr '\n' ' ')). Make CI use one pin, then re-render."
         return 1

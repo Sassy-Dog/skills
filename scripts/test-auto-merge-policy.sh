@@ -1118,8 +1118,8 @@ for w in dep cad; do
     gmutate "settle measured from gate start" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' '[ "$SECONDS" -ge "$settle" ]' gate_exec_check
     gmutate "no red grace" $w '[ $((SECONDS - red_since)) -ge "$red_grace" ]' 'false' gate_exec_check
     gmutate "red grace ignores a running check" $w $'if [ -n "$pending" ]; then\n                  red_since=""' $'if false; then\n                  red_since=""' gate_exec_check
-    gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=green' gate_exec_check
-    gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result=timeout; fi' 'result=timeout' gate_exec_check
+    gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result=green' gate_exec_check
+    gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result="timeout"' gate_exec_check
     gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
     gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check

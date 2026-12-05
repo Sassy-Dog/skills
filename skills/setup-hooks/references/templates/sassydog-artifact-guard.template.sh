@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# generated-by: sassy-dog:setup-hooks | template: sassydog-artifact-guard | template-version: 1
+# generated-by: sassy-dog:setup-hooks | template: sassydog-artifact-guard | template-version: 2
 #
 # Stray-artifact guard. Keeps screenshots, HAR dumps and other throwaway binaries
 # out of the repo ROOT, where they accumulate unnoticed: they are invisible to
@@ -81,7 +81,7 @@ PostToolUse)
   [ -f "$abs" ] || exit 0
   dir=$(cd "$(dirname "$abs")" 2>/dev/null && pwd -P) || exit 0
   [ "$dir" = "$root" ] || exit 0
-  basename "$abs" | grep -qiE "$ARTIFACT_RE" || exit 0
+  grep -qiE "$ARTIFACT_RE" <<<"$(basename "$abs")" || exit 0
 
   cat >&2 <<EOF
 Stray artifact written to the repo root: $(basename "$abs")
