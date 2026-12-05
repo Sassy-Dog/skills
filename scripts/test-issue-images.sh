@@ -7,7 +7,8 @@
 # `gh` and `curl` stubbed on a scratch PATH inside its own mktemp -d (no network, no write in the
 # checkout, safe beside every other gate):
 #   - every image of the body AND of each comment is fetched, named by index/source with an extension
-#     taken from the file's magic bytes, and `&amp;` is unescaped before the request;
+#     taken from the file's magic bytes (a JPEG served from a `.png` URL is saved as `.jpg`; a mutant that
+#     takes the extension from the URL is caught), and `&amp;` is unescaped before the request;
 #   - a failed download exits 3, names the image by index and source, and still attempts the rest;
 #   - an <img> on any other host is refused and never fetched (curl is not called for it);
 #   - every guard kept around the signed URL has a fixture AND a mutant that deletes it: a signed-host URL
@@ -15,10 +16,16 @@
 #     an empty download (exit 3), the allow-list's trailing `/` (a lookalike host is refused), and a body
 #     whose records are not JSON (exit 10, not "no images");
 #   - the curl invocation: the stub fails on `-L`, on a missing `--proto =https`, and on a URL that
-#     appears on argv instead of in the config read from stdin, each with its own mutant;
+#     appears on argv instead of in the config read from stdin, and it fails a download with exit 22 only
+#     when `--fail` is on argv (otherwise it writes an error body and exits 0, as real curl does on a 403),
+#     each with its own mutant, including one that deletes `--fail`. The stub matches only the exact words
+#     `-L` and `--location`; a bundled short flag (`-SL`) or `--location-trusted` is not caught;
 #   - an unreadable issue exits 10; a body with no image exits 0, as does a body whose only attachment is
 #     a non-image `user-attachments` link (no fetch; the caller must treat that link as unread); bad usage exits 64;
-#   - no `jwt=` and no `private-user-images` string reaches stdout or stderr, on success or failure.
+#   - no `jwt=` and no `private-user-images` string reaches stdout or stderr, on success or failure: the
+#     leak check runs after the success run and after EACH guard case (run() truncates the captured
+#     output on every call, so one check at the end would see only the last), and mutants that put the
+#     URL into the failed-download, character-guard and empty-download messages are each caught by it.
 # Each assertion that could pass vacuously is checked against a real mutant of the script.
 set -uo pipefail
 
@@ -61,17 +68,19 @@ case "$*" in
   *) cat "$FX_BODY" ;;
 esac
 EOF
-# curl stub: reads `url = "..."` from stdin, records it, writes magic bytes by path suffix.
+# curl stub: reads `url = "..."` from stdin, records it, writes magic bytes by path suffix
+# (CURL_BYTES=jpg serves JPEG bytes whatever the suffix).
 # CURL_FAIL_ON=<substring> makes that URL fail.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out=""; proto=0; prev=""
+out=""; proto=0; fail=0; prev=""
 for a in "$@"; do
   [ "$prev" = -o ] && out="$a"
   case "$a" in
     -L | --location) echo "stub: -L must not be passed" >&2; exit 2 ;;
     http*) echo "stub: a URL on argv" >&2; exit 2 ;;
     =https) [ "$prev" = --proto ] && proto=1 ;;
+    --fail) fail=1 ;;
   esac
   prev="$a"
 done
@@ -80,10 +89,15 @@ cfg=$(cat)
 url=${cfg#url = \"}; url=${url%\"}
 echo "$url" >> "$CURL_LOG"
 if [ -n "${CURL_FAIL_ON:-}" ] && [[ "$url" == *"$CURL_FAIL_ON"* ]]; then
-  echo "curl: (22) The requested URL returned error: 403" >&2
-  exit 22
+  if [ "$fail" = 1 ]; then
+    echo "curl: (22) The requested URL returned error: 403" >&2
+    exit 22
+  fi
+  printf '403 Forbidden' > "$out"
+  exit 0
 fi
 if [ "${CURL_EMPTY:-0}" = 1 ]; then : > "$out"; exit 0; fi
+if [ "${CURL_BYTES:-}" = jpg ]; then printf '\xff\xd8\xffxxxxxxxx' > "$out"; exit 0; fi
 case "$url" in
   *.png*) printf '\x89PNG\r\n\x1a\nxxxx' > "$out" ;;
   *.jpg*) printf '\xff\xd8\xffxxxxxxxx' > "$out" ;;
@@ -159,15 +173,24 @@ if [ "$rc" = 64 ]; then ok "hostile repo spelling exits 64"; else bad "repo vali
 rm -rf "$T/o9"
 rc=$(FX_BODY="$T/fx/quote.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
 if [ "$rc" = 3 ] && grep -q "image 1 of body refused" "$T/err" && grep -q "image 2 of body refused" "$T/err" && [ ! -s "$T/curl.log" ]; then ok "signed-host URL with a quote or a space: exit 3, never requested"; else bad "unexpected characters (rc=$rc): $(cat "$T/err")"; fi
+if leaks; then bad "quote/space case leaked a URL"; fi
 rc=$(FX_BODY="$T/fx/ctl.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
 if [ "$rc" = 3 ] && [ ! -s "$T/curl.log" ]; then ok "URL holding a newline: exit 3, never requested"; else bad "newline URL (rc=$rc): $(cat "$T/err") / $(cat "$T/curl.log")"; fi
+if leaks; then bad "newline case leaked a URL"; fi
 rc=$(CURL_EMPTY=1 run "$SCRIPT" o/r 7 --out "$T/o9")
 if [ "$rc" = 3 ] && grep -q "downloaded empty" "$T/err"; then ok "empty download: exit 3"; else bad "empty download (rc=$rc): $(cat "$T/err")"; fi
+if leaks; then bad "empty-download case leaked a URL"; fi
 rc=$(FX_BODY="$T/fx/notjson.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
 if [ "$rc" = 10 ]; then ok "records that are not JSON: exit 10"; else bad "unparseable records (rc=$rc)"; fi
+if leaks; then bad "unparseable-records case leaked a URL"; fi
 rc=$(FX_BODY="$T/fx/lookalike.jsonl" run "$SCRIPT" o/r 7 --out "$T/o9")
 if [ "$rc" = 3 ] && [ ! -s "$T/curl.log" ]; then ok "lookalike host refused, never requested"; else bad "lookalike host (rc=$rc)"; fi
-if leaks; then bad "guard cases leaked a URL"; else ok "no signed URL in guard-case output"; fi
+if leaks; then bad "lookalike case leaked a URL"; else ok "no signed URL in the output of any guard case"; fi
+
+# --- 6c. the extension comes from the bytes, not the URL -------------------------------
+rm -rf "$T/o10"
+rc=$(CURL_BYTES=jpg run "$SCRIPT" o/r 7 --out "$T/o10")
+if [ "$rc" = 0 ] && [ -s "$T/o10/body-1.jpg" ] && [ ! -e "$T/o10/body-1.png" ]; then ok "JPEG bytes behind a .png URL are saved as .jpg"; else bad "extension from bytes (rc=$rc): $(ls "$T/o10" 2>/dev/null | tr '\n' ' ')"; fi
 
 # --- 7. mutants: each assertion above is live ------------------------------------------
 mut() { # mut <name> <sed expr>
@@ -207,6 +230,23 @@ if mut anchor 's#<img\\b\[^>\]\*?\\bsrc=#<(?:img|a)\\b[^>]*?\\b(?:src|href)=#'; 
   if [ "$rc" = 3 ]; then ok "mutant (links matched as images) is caught: file-only body no longer exits 0"; else bad "anchor mutant not caught (rc=$rc)"; fi
 fi
 
+if mutp leakchars 'refused: unexpected characters in its URL"' 'refused: unexpected characters in its URL $url"'; then
+  rc=$(FX_BODY="$T/fx/quote.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m14")
+  if leaks; then ok "mutant (URL in the character-guard message) is caught by the leak check"; else bad "leakchars mutant not caught"; fi
+fi
+if mutp leakempty 'downloaded empty"' 'downloaded empty $url"'; then
+  rc=$(CURL_EMPTY=1 run "$T/mut.sh" o/r 7 --out "$T/m15")
+  if leaks; then ok "mutant (URL in the empty-download message) is caught by the leak check"; else bad "leakempty mutant not caught"; fi
+fi
+if mutp exturl '  mv "$tmpf" "$OUT/$base.$ext"' '  ext=${url%%\?*}; ext=${ext##*.}
+  mv "$tmpf" "$OUT/$base.$ext"'; then
+  rm -rf "$T/m16"; rc=$(CURL_BYTES=jpg run "$T/mut.sh" o/r 7 --out "$T/m16")
+  if [ -e "$T/m16/body-1.png" ]; then ok "mutant (extension from the URL) is caught"; else bad "exturl mutant not caught"; fi
+fi
+if mutp nofail '--fail ' ''; then
+  rm -rf "$T/m17"; export CURL_FAIL_ON="a.png"; rc=$(run "$T/mut.sh" o/r 7 --out "$T/m17"); unset CURL_FAIL_ON
+  if [ "$rc" = 0 ]; then ok "mutant (--fail deleted) is caught: a 403 body is no longer a failed download"; else bad "nofail mutant not caught (rc=$rc)"; fi
+fi
 if mutp slash 'https://private-user-images.githubusercontent.com/*) ;;' 'https://private-user-images.githubusercontent.com*) ;;'; then
   rc=$(FX_BODY="$T/fx/lookalike.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m6")
   if [ -s "$T/curl.log" ]; then ok "mutant (no trailing / in the allow-list) is caught"; else bad "slash mutant not caught"; fi
@@ -227,7 +267,7 @@ if mutp parse '|| { echo "issue-images: could not parse the rendered body" >&2; 
   rc=$(FX_BODY="$T/fx/notjson.jsonl" run "$T/mut.sh" o/r 7 --out "$T/m10")
   if [ "$rc" = 0 ]; then ok "mutant (parse failure ignored) is caught"; else bad "parse mutant not caught (rc=$rc)"; fi
 fi
-if mutp follow '--fail --silent' '-L --fail --silent'; then
+if mutp follow '--max-time 60' '-L --max-time 60'; then
   rc=$(run "$T/mut.sh" o/r 7 --out "$T/m11")
   if [ "$rc" = 3 ]; then ok "mutant (redirects followed) is caught by the curl stub"; else bad "-L mutant not caught (rc=$rc)"; fi
 fi
