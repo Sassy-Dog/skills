@@ -6,9 +6,13 @@
 # available, and reports a skip when neither is.
 #
 # Guard regexes live here and only here. Tool VERSIONS do not: markdownlint-cli2
-# is pinned below, but shellcheck is whatever is on PATH locally versus an exact
-# pin in ci.yml. That gap is real and documented in CONTRIBUTING.md — a local
-# pass on a different shellcheck is not proof of a green build.
+# is pinned below, but shellcheck and actionlint are whatever is on PATH locally
+# versus an exact pin in ci.yml. That gap is real, so a local pass on a different
+# version is not proof of a green build; preflight now SAYS when it applies: a
+# `WARN` line per linter whose local version differs from the pin it reads out of
+# ci.yml (scripts/check-linter-versions.sh; a warning, never a failure; CI's own
+# pinned shellcheck matches, and its actionlint is not on PATH yet, so CI prints none).
+# The docker actionlint fallback below is the one pinned local path (#710).
 #
 # Run it before every PR; `--fix` lets markdownlint auto-fix first.
 #
@@ -1739,6 +1743,11 @@
 #      executed over scratch copies of the tracked tree: per-name allow lists, the
 #      unbranched-name default arm, fail-closed scans; a mutant per construct.
 #      No gh, no network.
+#  65. linter-version tests (scripts/test-linter-versions.sh) — the checker behind
+#      gates 1 and 17's version line, executed against stub linters and scratch
+#      ci.yml files: mismatch, match, missing tool, unreadable pin, unparseable
+#      local output, the real ci.yml's pins still readable; a mutant per message.
+#      No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1848,6 +1857,7 @@ scripts/test-execution-site-surface.sh :: runs no shipped script (reads prose, t
 scripts/test-fire-watch-block.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-isolation-contract.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-legacy-names.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-linter-versions.sh :: runs no shipped script (executes scripts/check-linter-versions.sh, a repo dev script, against stub linters)
 scripts/test-lockfile-sync-policy.sh :: runs workflow-template shell, which targets GitHub's bash 5 runners
 scripts/test-model-tiers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-ownership-matchers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
@@ -1903,6 +1913,7 @@ pg_start "$PREFLIGHT_JOBS" $PG_LIST
 
 # --- 1. shellcheck ----------------------------------------------------------
 if command -v shellcheck >/dev/null 2>&1; then
+    bash "$ROOT/scripts/check-linter-versions.sh" shellcheck || true
     # hooks/shim/* is bash with no .sh extension (a command's name cannot carry one), so '*.sh' alone
     # would leave the shim outside BOTH shellcheck passes below; the pathspec names the directory.
     sh_files=$(git ls-files '*.sh' 'hooks/shim/*')
@@ -2471,6 +2482,7 @@ fi
 if [ "${CI:-}" = "true" ]; then
     skip "actionlint (separate CI step)"
 elif command -v actionlint >/dev/null 2>&1; then
+    bash "$ROOT/scripts/check-linter-versions.sh" actionlint || true
     if actionlint -color; then pass "actionlint"; else failed "actionlint"; fi
 elif docker info >/dev/null 2>&1; then
     if docker run --rm -v "$PWD:/repo" --workdir /repo "$ACTIONLINT_IMAGE" -color; then
@@ -3085,6 +3097,15 @@ if pg_gate scripts/test-bash-portability.sh; then
     pass "bash-portability tests (scripts/test-bash-portability.sh)"
 else
     failed "bash-portability tests (scripts/test-bash-portability.sh)"
+fi
+
+# --- 68b. linter-version tests ---------------------------------------------------
+# scripts/check-linter-versions.sh (the WARN line in gates 1 and 17) against stub linters
+# and scratch ci.yml files, plus a mutant per message (issue #710). Scratch space only.
+if pg_gate scripts/test-linter-versions.sh; then
+    pass "linter-version tests (scripts/test-linter-versions.sh)"
+else
+    failed "linter-version tests (scripts/test-linter-versions.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------
