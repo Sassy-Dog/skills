@@ -345,12 +345,12 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # Codegen-Review: not-required trailer holds, an unreadable or empty commit list
 # fails, no codegen commit arms), the subject and trailer spelled identically in
 # both templates, and the dependabot job's job-level concurrency group. Default
-# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at a derived timeout, see below); any
-# case whose correct path can outlast the mutant timeout (red and timeout cases,
-# and green case P, which needs about 5s) sets its own GATE_TIMEOUT_SECS, so no
+# gate timeout in the cases is 30s (GATE_TEST_TIMEOUT; mutants run at MUTANT_DEADLINE, below); any
+# case whose correct path can outlast the mutant deadline (red and timeout cases,
+# and green case P, which needs about 7s) sets its own GATE_TIMEOUT_SECS, so no
 # green case races whole-second SECONDS ticks. Structural guard (#696 f9): before
 # scoring a check's mutants, gmutate runs that check once on the UNMODIFIED
-# template at the 30s ceiling and, if it fails, reports `bad` and scores none
+# template at the mutant deadline and, if it fails, reports `bad` and scores none
 # of them, because a baseline that cannot pass makes every mutant read as caught
 # (the self-check below proves the guard fires, and that a null mutant, a
 # comment-word edit, is reported as passing the check).
@@ -362,17 +362,38 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # real deadline and run earlier). The baseline and the null mutant never set
 # it, so the unmodified template still runs every case.
 #
-# Mutant timeout (#709): not a fixed 4s. Two full preflights overlapping on one
-# machine slowed a fixed-4s baseline past its limit (and could make a mutant that
-# should survive time out and read as caught). The baseline is timed at the 30s
-# ceiling and its mutants run at 3 x (elapsed + 1s), floor 10s, ceiling 30s
-# (mutant_timeout_for, pinned by a self-check), so load slows both together. The
-# cost: a mutant that ends in a timeout waits the derived value, not 4s (the floor is 10s: the default-deadline cases
-# ran in at most 0.44s alone, and a baseline measured early can be outrun by load that
-# arrives later); the
-# baseline guard is unchanged (a baseline failing at the ceiling is still `bad`).
-# Not claimed: a machine so loaded that the baseline passes quickly and then
-# stalls; the null-mutant self-check runs at the derived timeout as the baseline-honesty proof.
+# Mutant deadline (#709): mutants (and the baseline and null-mutant runs) use a fixed
+# default gate deadline, MUTANT_DEADLINE=10s, up from 4s. Alone, the default-deadline
+# cases finished in at most 0.44s and the pusher cases in 0.03s (2026-12-04), so 10s
+# is more than twenty times the work; a fixed 4s lost to two overlapping preflights
+# three times in #707 and #708. Deriving the deadline from the measured baseline, the
+# first idea, cannot work: the baseline times the whole check, which holds about 14s of
+# fixed real-time waits (cases P, G2, I, N, Q and O), so its time does not track load
+# and the derived value always clamped to its ceiling. Only a mutant that ends in a
+# timeout waits the longer deadline, so the cost is small.
+#
+# Load-independent timing (#709): the fake gh stamps each head read in the case's own
+# scratch directory (polltimes), and the cases whose subject is a time (N, O, Q, P)
+# assert on the span between those stamps instead of on how many polls fit in a
+# deadline, because a slow poll makes the whole-second clock reach a deadline or
+# settle time in fewer polls. N: a red head that does not move waits for the deadline
+# (the span exceeds one second of the 2s deadline). Q: a failed check beside a running
+# one waits for the deadline (3s deadline, span at least 1.8s). O: red after the red
+# grace ends the wait well before the 10s deadline (span under 6s). P: green only once
+# the new head's own settle time (3s) has passed since it was first served (span from
+# that stamp at least 1.8s). The mutants for them are the existing "red ends the wait
+# at once", "red grace ignores a running check", "no red grace", "no settle time" and
+# "settle measured from gate start". O also keeps a lower bound that a correct gate
+# meets at any speed: at least two polls, so the grace was waited for.
+#
+# What this covers and what it does not. A correct gate is never failed by load,
+# because slow polls only lengthen the spans. A mutant is caught by these cases only
+# if it ends sooner than the span they require, so one poll that takes over a second
+# lets the N, P or Q mutant survive, and the run then fails with `PASSED the check`.
+# That fails loudly and is not scored as caught. Still open: under extreme load a case
+# can reach MUTANT_DEADLINE (or its own 2s and 3s deadlines, which are real time too)
+# and time out, so a mutant that should survive can be read as caught for that
+# reason. The 10s is headroom, not a guarantee, and nothing detects it.
 #
 # Nit roll-in (#696 d1, d2): a red head with EVERY check completed (so no
 # sibling repair workflow is still running) reports red once the red grace
@@ -449,12 +470,14 @@ cat > "$FBIN/gh" <<'SH'
 #!/usr/bin/env bash
 # A scenario directory ($FAKE_DIR) holds the answers: head (and head.N for the
 # Nth poll), runs.tsv / stats.tsv (and runs.N.tsv), state and prhead for
-# `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads.
+# `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads. Each head
+# read appends its time (seconds, 3 decimals) to polltimes.
 d="$FAKE_DIR"
 printf '%s\n' "$*" >> "$d/gh.log"
 case "$*" in
     "api repos/o/r/pulls/7 "*)
         n=$(( $(cat "$d/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/polls"
+        perl -MTime::HiRes=time -e 'printf "%.3f\n", time' >> "$d/polltimes"
         if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
         if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
     "api --paginate -X GET repos/o/r/activity "*)
@@ -556,6 +579,19 @@ g_case() {
         echo "$label: green, yet a comment body was written"; return 1
     fi
     return 0
+}
+# poll_span <dir> [from-poll] — seconds from that poll's head read (default the first)
+# to the last one, from the stamps the fake gh wrote.
+poll_span() { awk -v f="${2:-1}" 'NR == f { a = $1 } { b = $1 } END { printf "%.3f", b - a }' "$1/polltimes" 2>/dev/null || echo 0; }
+# span_ge <label> <dir> <min-seconds> <what> [from-poll] — fails unless the span is long enough.
+span_ge() {
+    local s; s="$(poll_span "$2" "${5:-1}")"
+    awk -v x="${s:-0}" -v y="$3" 'BEGIN { exit !(x >= y) }' || { echo "$1: the gate waited ${s}s, under ${3}s: $4"; return 1; }
+}
+# span_lt <label> <dir> <max-seconds> <what> — fails unless the span is short enough.
+span_lt() {
+    local s; s="$(poll_span "$2")"
+    awk -v x="${s:-0}" -v y="$3" 'BEGIN { exit !(x < y) }' || { echo "$1: the gate waited ${s}s, not under ${3}s: $4"; return 1; }
 }
 # g_body <label> <dir> <fixed-string>… — the comment body names each string.
 g_body() {
@@ -662,36 +698,36 @@ gate_exec_check() {
         # than one poll, with the comment naming the check.
         d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
         g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
-        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head that stays put: gave up after $(cat "$d/polls") poll(s) instead of waiting for the head to move"; rc=1; }
+        span_ge "a red head that stays put" "$d" 0.8 "it gave up instead of waiting for the head to move" || rc=1
         g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
         gate_ff && return 0
         # O. a red head with every check completed and no repair coming: red
-        # after the red grace (1s here), long before the 8s deadline (#696 d1).
+        # after the red grace (1s here), long before the 10s deadline (#696 d1).
         d="$(scen o)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
-        local t0=$SECONDS
-        g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=8 || rc=1
-        [ $((SECONDS - t0)) -le 5 ] || { echo "a red head with every check completed: took $((SECONDS - t0))s, so red waited for the deadline instead of the red grace"; rc=1; }
+        g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=10 || rc=1
+        span_lt "a red head with every check completed" "$d" 6 "red waited for the deadline instead of the red grace" || rc=1
         [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head with every check completed: reported red on the first poll, with no grace"; rc=1; }
         gate_ff && return 0
         # Q. a failed check beside one still running: a sibling repair workflow
         # may yet push, so even a zero grace does not end the wait (d1).
         d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
-        g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=2 || rc=1
-        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 3 ] || { echo "a red head with a check still running: gave up after $(cat "$d/polls") poll(s) while a check was still running"; rc=1; }
+        g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=3 || rc=1
+        span_ge "a red head with a check still running" "$d" 1.8 "it gave up while a check was still running" || rc=1
         gate_ff && return 0
         # P. the head moves AFTER the settle time has already passed since gate
         # start, onto a head with no checks yet: green only after the NEW head's
-        # own settle time (settle 2s from first seeing it, 0.5s polls), never on
-        # zero checks at once (#696 d2). SECONDS ticks on whole wall-clock
-        # seconds, so the boundary is poll-count, not time: head B is first seen
-        # at poll 7, and SECONDS - seen_at cannot reach 2 by poll 8 (polls are
-        # 0.5s apart), so the correct gate is never green before poll 9, while
-        # the settle-from-gate-start mutant is green at exactly poll 8.
+        # own settle time (3s from first seeing it), never on zero checks at once
+        # (#696 d2). The fake gh serves head A for polls 1-8 (about 4s, past the
+        # 3s settle) and head B from poll 9. SECONDS floors, so a correct gate has
+        # waited more than 2s of real time after first seeing B; the stamps give
+        # that as a span from poll 9 (asserted at 1.8s, slack for the stamp coming
+        # before the gate's own clock read). The settle-from-gate-start mutant is
+        # green two polls after B appears, in about 0.5s.
         d="$(scen p)"; : > "$d/runs.tsv"
-        local i; for i in 1 2 3 4 5 6; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
+        local i; for i in 1 2 3 4 5 6 7 8; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
         printf 'bbb2222\n' > "$d/head"
-        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=2 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=20 || rc=1
-        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 9 ] || { echo "a repaired head with no checks yet: green after $(cat "$d/polls") polls, before the new head's own settle time"; rc=1; }
+        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=3 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=20 || rc=1
+        span_ge "a repaired head with no checks yet" "$d" 1.8 "green before the new head's own settle time" 9 || rc=1
     }
     run_all
     return "$rc"
@@ -1018,44 +1054,27 @@ if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound t
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
 
-# mutant_timeout_for <baseline-seconds> — the default gate deadline a check's
-# mutants run at (#709): three times the measured baseline (plus one second for the
-# whole-second clock), never below 10s and never above the 30s the baseline itself
-# ran at. Load slows the baseline and the mutants together, so the timeout follows it.
-mutant_timeout_for() {
-    local t=$(( ($1 + 1) * 3 ))
-    [ "$t" -ge 10 ] || t=10
-    [ "$t" -le 30 ] || t=30
-    echo "$t"
-}
-# run_check <fn> <file> <dep|cad> — one check at the mutant timeout (MUTANT_TIMEOUT,
-# 10s when unset; the baseline sets GATE_TEST_TIMEOUT itself, which wins).
+# Mutant deadline (#709): the default gate deadline every mutant, baseline and
+# null-mutant run uses. See the header.
+MUTANT_DEADLINE=10
+# run_check <fn> <file> <dep|cad> — one check at the mutant deadline.
 run_check() {
-    local t="${GATE_TEST_TIMEOUT:-${MUTANT_TIMEOUT:-10}}"
     if [ "$1" = gate_static_check ] || [ "$1" = pusher_exec_check ]; then
-        if [ "$1" = pusher_exec_check ]; then GATE_TEST_TIMEOUT="$t" "$1" "$2" "$3" >/dev/null 2>&1; else "$1" "$2" "$3" >/dev/null; fi
-    else GATE_TEST_TIMEOUT="$t" "$1" "$2" >/dev/null 2>&1; fi
+        if [ "$1" = pusher_exec_check ]; then GATE_TEST_TIMEOUT="$MUTANT_DEADLINE" "$1" "$2" "$3" >/dev/null 2>&1; else "$1" "$2" "$3" >/dev/null; fi
+    else GATE_TEST_TIMEOUT="$MUTANT_DEADLINE" "$1" "$2" >/dev/null 2>&1; fi
 }
-# baseline_ok <dep|cad> <fn> — the check on the UNMODIFIED template, once per
-# template and check, at the 30s ceiling and timed. A failing baseline is reported
-# with `bad` (once) and returns 1, so the caller scores none of that check's
-# mutants: they would all read as caught for a reason unrelated to them (#696 f9).
-# A passing one records its mutant timeout (mutant_timeout_for its elapsed time)
-# in the state file that baseline_timeout reads.
+# baseline_ok <dep|cad> <fn> — the check on the UNMODIFIED template at the mutant
+# deadline, once per template and check. A failing baseline is reported with `bad`
+# (once) and returns 1, so the caller scores none of that check's mutants: they
+# would all read as caught for a reason unrelated to them (#696 f9).
 baseline_ok() {
-    local f="$WORK/baseline-$1-$2" src="$TEMPLATE" t0 el
+    local f="$WORK/baseline-$1-$2" src="$TEMPLATE"
     [ "$1" = cad ] && src="$CADENCE"
     if [ ! -e "$f" ]; then
-        t0="$(date +%s)"
-        if GATE_TEST_TIMEOUT=30 run_check "$2" "$src" "$1"; then
-            el=$(( $(date +%s) - t0 )); echo "0 $(mutant_timeout_for "$el")" > "$f"
-            echo "  note baseline ($1: $2) passed in ${el}s; its mutants run at $(mutant_timeout_for "$el")s"
-        else echo "1 10" > "$f"; bad "baseline ($1: $2) FAILS on the unmodified template at the 30s ceiling; its mutants are not scored"; fi
+        if run_check "$2" "$src" "$1"; then echo 0 > "$f"; else echo 1 > "$f"; bad "baseline ($1: $2) FAILS on the unmodified template at the mutant deadline; its mutants are not scored"; fi
     fi
-    [ "$(cut -d' ' -f1 "$f")" = 0 ]
+    [ "$(cat "$f")" = 0 ]
 }
-# baseline_timeout <dep|cad> <fn> — the mutant timeout baseline_ok recorded.
-baseline_timeout() { cut -d' ' -f2 "$WORK/baseline-$1-$2"; }
 # gmutate <name> <dep|cad> <from> <to> <check-fn> [check-arg] — LITERAL, first
 # occurrence only; the mutant must change the file and the check must fail.
 gmutate() {
@@ -1068,7 +1087,7 @@ gmutate() {
         bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
     fi
     baseline_ok "$which" "$5" || return 0
-    MUTANT_TIMEOUT="$(baseline_timeout "$which" "$5")" GATE_FAIL_FAST=1 run_check "$5" "$m" "$which"
+    GATE_FAIL_FAST=1 run_check "$5" "$m" "$which"
     rc=$?
     if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
     else ok "mutation ($which: $name) fails the check"; fi
@@ -1160,23 +1179,19 @@ fi
 # unmodified template makes baseline_ok report `bad` and return 1, so its
 # mutants are never scored; `bad` is stubbed in a subshell so this proof does not
 # fail the suite. (2) A null mutant (a comment-word edit in the gate) passes
-# gate_exec_check at the derived mutant timeout on both templates: were the baseline
+# gate_exec_check at the mutant deadline on both templates: were the baseline
 # not honest at that timeout, this would read as "caught".
 if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
     always_fails() { return 1; }
     out="$( bad() { echo BADCALLED; }; baseline_ok dep always_fails; echo "rc=$?" )"
-    if [[ "$out" == *BADCALLED* && "$out" == *rc=1 ]]; then ok "baseline guard: a failing baseline (unmeasurable, so no derived timeout) is reported and its mutants are skipped"
+    if [[ "$out" == *BADCALLED* && "$out" == *rc=1 ]]; then ok "baseline guard: a failing baseline is reported and its mutants are skipped"
     else bad "baseline guard did not fire on a failing baseline: $out"; fi
-    # The derived timeout (#709): floor 10s, three times (baseline + 1s) between, ceiling 30s.
-    got="$(mutant_timeout_for 0) $(mutant_timeout_for 2) $(mutant_timeout_for 5) $(mutant_timeout_for 400)"
-    if [ "$got" = "10 10 18 30" ]; then ok "mutant timeout derivation: floor 10s, 3x(baseline+1s), ceiling 30s"
-    else bad "mutant_timeout_for gave '$got', wanted '4 9 18 30'"; fi
     for w in dep cad; do
         src="$TEMPLATE"; [ "$w" = cad ] && src="$CADENCE"
         m="$WORK/nullmutant.yml"
         FROM='path-filtered workflow' TO='path-filtered pipeline' perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$src" > "$m"
         if cmp -s "$m" "$src"; then bad "null mutant ($w) changed nothing (comment reworded?)"
-        elif baseline_ok "$w" gate_exec_check && MUTANT_TIMEOUT="$(baseline_timeout "$w" gate_exec_check)" run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant timeout"
+        elif run_check gate_exec_check "$m" "$w"; then ok "null mutant ($w: comment-word edit) passes the check at the mutant timeout"
         else bad "null mutant ($w) FAILED gate_exec_check at the mutant timeout: the baseline is not honest, so every mutant would read as caught"; fi
     done
 fi
