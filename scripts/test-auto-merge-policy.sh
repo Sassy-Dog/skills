@@ -380,7 +380,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # PR step (cadence); every step that runs `gh pr merge` is gated on
 # `steps.gate.outputs.result == 'green'`; the gate reads with the built-in
 # token (read-only), never the App token; checks and statuses are `read`
-# permissions; the cadence wait is shorter than the App token's one-hour life;
+# permissions; the cadence deadline is GATE_MINUTES * 60, open-pr's timeout follows the render setting, and the enqueue and comment steps use `arm_token`, minted after the gate;
 # the codegen workflow still writes the phrase the cadence enqueue step looks
 # for.
 #
@@ -883,7 +883,7 @@ gate_static_check() {
     if [ "$which" = dep ]; then
         n="$(grep -oE 'GATE_TIMEOUT_SECS:-[0-9]+' <<<"$(step_run "$f" "$GATE_STEP")" | grep -oE '[0-9]+$')"
         if [ -z "$n" ] || [ "$n" -ge 3300 ] || [ "$n" -lt 600 ]; then
-            echo "dep: the gate's default timeout (${n:-none}s) must be under the App token's one-hour life (and long enough to be useful)"; rc=1
+            echo "dep: the gate's default timeout (${n:-none}s) must be under the job's 60-minute timeout (and long enough to be useful)"; rc=1
         fi
     else
         # #706: the cadence deadline is the per-repo setting, not a literal.
@@ -1082,7 +1082,7 @@ gmutate "enqueue reads the trailer from the wrong key" cad 'Codegen-Review: not-
 gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}" "if: \${{ always() }}" gate_static_check
 gmutate "gate reads with the App token" cad $'          GH_TOKEN: ${{ github.token }}\n          REPO:' $'          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          REPO:' gate_static_check
 gmutate "gate deadline ignores the per-repo setting" cad 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' 'GATE_TIMEOUT_SECS:-2700' gate_static_check
-gmutate "gate timeout past the token's hour" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "gate timeout past the job's timeout" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
 gmutate "open-pr's timeout is a literal again" cad 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
 gmutate "the enqueue arm is not bound to the gated head" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto "$PR_URL" ||' enqueue_exec_check
 gmutate "the enqueue arm gains a method flag" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto --squash --match-head-commit "$GATE_SHA" "$PR_URL" ||' enqueue_exec_check
