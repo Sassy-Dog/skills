@@ -125,6 +125,38 @@ can see it.
 It resolves references; it does not read code. An issue proposing a helper that
 duplicates a shipped one under another name passes clean.
 
+### Issue images (screenshots in a body or comment)
+
+A pasted image is a `github.com/user-attachments/assets/<id>` link, which opens only with a browser
+session cookie. The same image is readable from the rendered body, whose `<img>` tags carry signed
+`private-user-images.githubusercontent.com` URLs that download without auth for a few minutes:
+
+```bash
+bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-images.sh <owner/name> <N> [--comments] [--out DIR]
+```
+
+It prints one `<path><TAB>body|comment <id>` line per file (default `./tmp/issue-images/<N>/`, the
+repo's git-ignored scratch directory; the images are the user's content and never go in a commit).
+Open each file with the image reader **at once** and write what it shows into the issue body: the
+URLs expire within minutes, so a worker dispatched later cannot repeat this step. Never put a signed
+URL in a body, comment or log; failures name an image by index and source only.
+
+Exit codes, and what each means for the caller:
+
+- `0` with files: those images were fetched. `0` with `no images`: the rendered HTML held no `<img>`
+  tag. It covers `<img>` images only, so it does not mean the issue has no attachments: a
+  `user-attachments` link the script did not turn into a downloaded image (a file, a video, anything
+  else) is **unread**, and the caller must read it another way or treat it as unread.
+- `3`: an image was not fetched, and the rest were still attempted: refused (any host but the signed
+  one, a signed-host URL with unexpected characters, or a URL holding a tab or newline), the download
+  failed (expired, or the request failed), or the download was empty.
+- `10`: the issue or its comments could not be read, the scratch directory could not be made, or the
+  rendered HTML could not be parsed. Hold or retry; never treat it as "no images".
+- Any other non-zero exit (`64` usage error; `1` when creating the output directory, moving a file or
+  reading its first bytes failed): nothing reliable was read, so hold the issue.
+
+Read-only against GitHub; pinned by `scripts/test-issue-images.sh`.
+
 ### Gotcha check (config claims that rot)
 
 Resolves a `groom-backlog` config's `gotcha_summary` against real issue state,

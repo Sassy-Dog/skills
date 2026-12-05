@@ -1816,6 +1816,7 @@ scripts/test-detect-capabilities.sh
 scripts/test-detect-hook-stack.sh
 scripts/test-file-or-link-issue.sh
 scripts/test-gotcha-claims.sh
+scripts/test-issue-images.sh
 scripts/test-label-migrate.sh
 scripts/test-label-taxonomy.sh
 scripts/test-npm-lane-conversion.sh
@@ -2368,6 +2369,15 @@ if pg_gate scripts/test-verify-issue-refs.sh; then
     pass "verify-issue-refs tests (scripts/test-verify-issue-refs.sh)"
 else
     failed "verify-issue-refs tests (scripts/test-verify-issue-refs.sh)"
+fi
+
+# --- 13b. issue-images tests ---------------------------------------------------
+# Signed image URLs are credentials and the HTML they come from is user-authored, so the gate pins
+# the host allow-list, the never-silent exit and the no-URL-in-output rule. gh and curl stubbed.
+if pg_gate scripts/test-issue-images.sh; then
+    pass "issue-images tests (scripts/test-issue-images.sh)"
+else
+    failed "issue-images tests (scripts/test-issue-images.sh)"
 fi
 
 # --- 14. stale-issues tests ---------------------------------------------------

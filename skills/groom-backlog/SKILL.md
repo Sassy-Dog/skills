@@ -237,15 +237,23 @@ An issue is **Ready** only if ALL of these hold:
 | 1 | Problem + desired outcome stated in the body | Refine (§4) |
 | 2 | Scope names real touchpoints (files/components/services), or enough pointers that a cold agent finds them in one recon pass | Refine (§4) — recon the codebase yourself, write the map in |
 | 3 | Acceptance criteria checklist present | Refine (§4) |
-| 4 | Self-contained: screenshots/attachments transcribed into prose, referenced docs committed on the default branch | Refine (§4); ask the user to paste any image you cannot read — until they do, the verdict is **parked: awaiting-user** |
+| 4 | Self-contained: screenshots/attachments transcribed into prose, referenced docs committed on the default branch | Refine (§4); fetch the issue's (and comments') images with `github-issues`' `issue-images.sh`, read each at once and transcribe it into the body; an unfetched image (exit `3`) or `user-attachments` file or video link parks the issue, and exit `10` or any other non-zero exit holds it, per the paragraph below the table |
 | 5 | No open product decisions: no `(decision)` markers, no `## Open questions`, no "TBD" | Surface the decision with a recommended default; issue stays unpromoted until resolved |
 | 6 | Right-sized: one coherent PR per issue | Epic → split (§5) |
 | 7 | Dependencies recorded as literal `Depends on #N` lines, one per line | Add them — dispatch-ready enforces ordering from these lines |
 | 8 | Touch-set annotated: a single machine-readable `touches:` line naming the repo-relative paths/globs the issue's PR will edit | Add it (§4) — dispatch-ready reads it to avoid dispatching two file-overlapping issues concurrently |
 | 9 | Execution site declared where it matters: a body naming tools, hosts, credentials or paths that exist on **one workstation only** carries a `site:<name>` label | Apply the label (below) — or park it `operational (site <x>)` when the work is a human-run checklist that produces no PR |
 
-GitHub `user-attachments` URLs are cookie-walled and unreadable from a worktree agent, which is why
-test 4 demands transcription rather than a link.
+A GitHub `user-attachments` link opens only with a browser session cookie, so a worktree agent cannot
+follow it, and its signed replacement expires within minutes, which is why test 4 demands transcription
+rather than a link. The image itself is still readable now: run
+`bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-images.sh <owner/name> <N> --comments`
+(it writes into the repo's git-ignored `tmp/issue-images/<N>/`), open each file with the image reader
+straight away, and write what it shows into the body. Its exit codes are defined in `github-issues`
+("Issue images"), not restated here. `parked: awaiting-user` applies to any image or `user-attachments`
+link the script did not fetch and you cannot read another way (an exit `3`, a file or video it never
+turned into an image), while an exit `10` or any other non-zero exit holds the issue; neither passes
+test 4.
 
 A dependency being open does NOT block Ready — dispatch-ready sequences at dispatch time. Only
 *unrecorded* dependencies block, because invisible ordering is how parallel agents collide.
