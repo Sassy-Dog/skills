@@ -11,7 +11,9 @@
 # CASES (each asserted on output AND exit status; exit is always 0, because a
 # mismatch is a warning and not a failure):
 #   1. mismatch  — stub 9.9.9 against a pin of 0.10.0 / 1.7.7: one WARN line naming
-#      the tool, both versions.
+#      the tool, both versions; and a minor-only (shellcheck 0.11.0) and a
+#      patch-only (actionlint 1.7.12) difference, each of which a major-only
+#      comparison would miss.
 #   2. match     — stub equal to the pin, in each tool's own output form: no output.
 #   3. missing   — the tool is not on PATH: no output (preflight owns the skip line).
 #   4. unreadable pin — ci.yml without the key, an absent ci.yml, and a key with no
@@ -19,7 +21,8 @@
 #   5. unparseable local output: a NOTE saying so.
 #   6. the real ci.yml still carries a readable pin for both tools.
 #   7. a bad tool name exits 64.
-#   8. preflight calls the checker for both tools (text check on the call sites).
+#   8. preflight calls the checker for both tools (text check on the non-comment
+#      call sites; it does not prove the call runs).
 #
 # MUTANT. A copy of the checker with the warning line removed must FAIL case 1
 # (the copy must differ from the original, so the mutant is proven applied), and
@@ -89,6 +92,8 @@ SC_OK="$WORK/sc-ok";   stub "$SC_OK" shellcheck 'ShellCheck - shell script analy
 SC_JUNK="$WORK/sc-junk"; stub "$SC_JUNK" shellcheck 'something unexpected'
 AL_BAD="$WORK/al-bad"; stub "$AL_BAD" actionlint '9.9.9' 'installed by go' 'built with go1.22'
 AL_OK="$WORK/al-ok";   stub "$AL_OK" actionlint '1.7.7' 'installed by go' 'built with go1.22'
+AL_PATCH="$WORK/al-patch"; stub "$AL_PATCH" actionlint '1.7.12'
+SC_MINOR="$WORK/sc-minor"; stub "$SC_MINOR" shellcheck 'version: 0.11.0'
 AL_JUNK="$WORK/al-junk"; stub "$AL_JUNK" actionlint 'dev build'
 
 # --- 1. mismatch ---------------------------------------------------------------
@@ -104,6 +109,11 @@ if [ "$RC" -eq 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c .)" -eq 1 ] && grep -q
 else
     bad "1b. actionlint mismatch (rc=$RC): $OUT"
 fi
+
+run "$CHECKER" "$SC_MINOR" shellcheck "$CI_OK"
+if grep -q "^WARN  shellcheck 0.11.0 differs from CI's pinned 0.10.0" <<<"$OUT"; then ok "1c. minor-only difference (0.11.0 vs v0.10.0) warns"; else bad "1c. minor-only (rc=$RC): $OUT"; fi
+run "$CHECKER" "$AL_PATCH" actionlint "$CI_OK"
+if grep -q "^WARN  actionlint 1.7.12 differs from CI's pinned 1.7.7" <<<"$OUT"; then ok "1d. patch-only difference (1.7.12 vs 1.7.7) warns"; else bad "1d. patch-only (rc=$RC): $OUT"; fi
 
 # --- 2. match ------------------------------------------------------------------
 run "$CHECKER" "$SC_OK" shellcheck "$CI_OK"
@@ -155,8 +165,9 @@ run "$CHECKER" - nonsense "$CI_OK"
 if [ "$RC" -eq 64 ]; then ok "7. unknown tool exits 64"; else bad "7. unknown tool (rc=$RC): $OUT"; fi
 
 # --- 8. preflight wires both calls ----------------------------------------------
+PF_CODE="$(grep -vE '^[[:space:]]*#' "$REPO_ROOT/scripts/preflight.sh")"
 for t in shellcheck actionlint; do
-    if grep -qE "scripts/check-linter-versions\.sh\"? $t" "$REPO_ROOT/scripts/preflight.sh"; then
+    if grep -qE "scripts/check-linter-versions\.sh\"? $t" <<<"$PF_CODE"; then
         ok "8. preflight calls the checker for $t"
     else
         bad "8. preflight no longer calls scripts/check-linter-versions.sh for $t"

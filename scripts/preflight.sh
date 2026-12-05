@@ -1743,10 +1743,11 @@
 #      executed over scratch copies of the tracked tree: per-name allow lists, the
 #      unbranched-name default arm, fail-closed scans; a mutant per construct.
 #      No gh, no network.
-#  65. linter-version tests (scripts/test-linter-versions.sh) — the checker behind
+#  68b. linter-version tests (scripts/test-linter-versions.sh) — the checker behind
 #      gates 1 and 17's version line, executed against stub linters and scratch
 #      ci.yml files: mismatch, match, missing tool, unreadable pin, unparseable
-#      local output, the real ci.yml's pins still readable; a mutant per message.
+#      local output, the real ci.yml's pins still readable; one mutant for the WARN line and one
+#      for the NOTE lines (the unreadable-pin case).
 #      No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
@@ -3101,7 +3102,7 @@ fi
 
 # --- 68b. linter-version tests ---------------------------------------------------
 # scripts/check-linter-versions.sh (the WARN line in gates 1 and 17) against stub linters
-# and scratch ci.yml files, plus a mutant per message (issue #710). Scratch space only.
+# and scratch ci.yml files, plus a mutant for the WARN line and one for the NOTE lines (issue #710). Scratch space only.
 if pg_gate scripts/test-linter-versions.sh; then
     pass "linter-version tests (scripts/test-linter-versions.sh)"
 else

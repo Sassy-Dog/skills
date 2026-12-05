@@ -27,7 +27,9 @@
 # An unreadable side is said out loud rather than staying silent or claiming a
 # match: silence here means "compared and equal" and nothing else.
 #
-# Bash 3.2 compatible. Proven by scripts/test-linter-versions.sh.
+# Written to run on bash 3.2 (no bash 4+ constructs), but nothing runs it there:
+# scripts/test-linter-versions.sh is on preflight's BASH32_EXEMPT list, so the 3.2
+# pass skips it. Cases and mutants: scripts/test-linter-versions.sh.
 set -uo pipefail
 
 tool="${1:-}"
