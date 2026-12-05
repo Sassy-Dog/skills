@@ -8,8 +8,9 @@
 # the pin is still readable from it, since a reworded ci.yml would otherwise
 # turn the whole feature into a permanent "cannot read the pin" note).
 #
-# CASES (each asserted on output AND exit status; exit is always 0, because a
-# mismatch is a warning and not a failure):
+# CASES. Cases 1a, 1b, 2-5 assert the output AND exit 0 (a mismatch is a warning,
+# never a failure); 1a and 1b also assert exactly one line. Cases 1c, 1d and 6
+# assert the WARN text only; 7 asserts exit 64 only; 8 is a text check:
 #   1. mismatch  — stub 9.9.9 against a pin of 0.10.0 / 1.7.7: one WARN line naming
 #      the tool, both versions; and a minor-only (shellcheck 0.11.0) and a
 #      patch-only (actionlint 1.7.12) difference, each of which a major-only
