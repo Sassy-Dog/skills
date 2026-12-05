@@ -1873,6 +1873,7 @@ jobs:
             echo "Every push to ${GATE_SHA} since this job opened the PR is by the App's bot."
             exit 0
           fi
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           {
             echo "<!-- all-checks-gate sha=${GATE_SHA} refused -->"
             echo "**${GATE_WHO}: not enqueued, the head \`${GATE_SHA:0:7}\` was not pushed by an allowed pusher.** This workflow arms the commit it pushed, or one pushed by the lockfile refresh's own App (codegen); any other push is treated as unreviewed."
@@ -1883,6 +1884,7 @@ jobs:
             echo
             echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\`."
           } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
 
       # Minted AFTER the gate (version 13), for the enqueue and comment steps. The

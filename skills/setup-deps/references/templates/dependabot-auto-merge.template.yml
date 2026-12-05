@@ -355,6 +355,7 @@ jobs:
             echo "Every push to ${GATE_SHA} since this run started is by an allowed pusher."
             exit 0
           fi
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           {
             echo "<!-- all-checks-gate sha=${GATE_SHA} refused -->"
             echo "**${GATE_WHO}: not enqueued, the head \`${GATE_SHA:0:7}\` was not pushed by an allowed pusher.** This workflow arms a head it started on, or one pushed by Dependabot or by the lockfile-sync App; any other push is treated as unreviewed."
@@ -365,6 +366,7 @@ jobs:
             echo
             echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
           } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
 
 # {{IF:MERGE_QUEUE}}
