@@ -41,7 +41,12 @@ jobs:
       # It does NOT make CI and local agree: scripts/preflight.sh carries no
       # shellcheck pin and lints with whatever is on the contributor's PATH, so
       # a local pass on a different version is not proof of a green build.
-      # CONTRIBUTING.md says so out loud rather than pretending otherwise.
+      # What preflight does about it (#710): scripts/check-linter-versions.sh
+      # reads SHELLCHECK_VERSION below (and ACTIONLINT_VERSION further down) and
+      # prints one WARN line when the local version differs. It is a warning,
+      # never a failure, and CI's own run prints none. Keep each pin on its own
+      # `<NAME>_VERSION: <value>` line in this file, or that read reports that it
+      # cannot find the pin.
       #
       # The download is sha256-verified before it is unpacked. Note the weaker
       # provenance here than for actionlint below: shellcheck publishes no

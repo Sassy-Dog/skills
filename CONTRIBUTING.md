@@ -15,7 +15,7 @@ There is **no build step**. The entire repo is Markdown (skills and agents) plus
 Two ways it can pass locally and still fail in CI, both worth knowing:
 
 - **Preflight skips tools you don't have installed and still exits 0.** Read its output — a skipped gate is reported, not hidden — but CI has every tool and enforces all of them.
-- **Tool versions can differ.** CI pins shellcheck and actionlint to exact versions; your local copies are whatever you installed. `shellcheck -S warning` findings are version-dependent, so a local pass on a different version is not proof.
+- **Tool versions can differ.** CI pins shellcheck and actionlint to exact versions; your local copies are whatever you installed. `shellcheck -S warning` findings are version-dependent, so a local pass on a different version is not proof. Preflight tells you when this applies to your run: it prints one `WARN` line per linter whose local version differs from the pin it reads out of `.github/workflows/ci.yml` (`scripts/check-linter-versions.sh`), and a `NOTE` line when it cannot read or parse either side. A matching version prints nothing; a mismatch is a warning, not a failure. Preflight does not fetch the pinned versions; the one pinned local path is the docker actionlint fallback, which runs only when no local `actionlint` binary exists.
 
 ## Testing a change for real
 
