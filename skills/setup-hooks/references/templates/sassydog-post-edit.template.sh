@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# generated-by: sassy-dog:setup-hooks | template: sassydog-post-edit | template-version: 1
+# generated-by: sassy-dog:setup-hooks | template: sassydog-post-edit | template-version: 2
 #
 # PostToolUse (Edit|Write) formatter/linter dispatcher. Reads the hook event
 # JSON on stdin, extracts the edited file's path, routes by extension.
@@ -8,7 +8,12 @@
 #   - formatters fix in place, silently                    -> exit 0
 #   - linters with UNFIXABLE findings print them to stderr -> exit 2
 #     (the harness feeds stderr back to Claude for an immediate fix)
-#   - anything unexpected (no path, missing tool, no route) -> exit 0, never block
+#   - anything unexpected (no path, missing tool, no route, a linter exit that
+#     is not its findings exit) -> exit 0, never block
+#   - a linter BLOCKS only on its findings exit, which is 1 for ruff,
+#     markdownlint-cli2 and shellcheck (2 and above mean the tool itself failed:
+#     bad config or options, unreadable file, internal error). SC1071 (a non-sh
+#     script named *.sh), the one finding no edit can fix, is not findings either.
 #
 # TEMPLATE NOTE (stripped on render): every `# {{IF:<TOOL>}} ... # {{ENDIF}}`
 # block below is kept only when Phase 1 detected that tool in the target repo;
@@ -52,7 +57,8 @@ case "$file" in
     *.py)
         command -v ruff >/dev/null 2>&1 || exit 0
         ruff format --quiet "$file" >/dev/null 2>&1 || true
-        if ! out=$(ruff check --fix --quiet "$file" 2>&1); then
+        out=$(ruff check --fix --quiet "$file" 2>&1); rc=$?
+        if [ "$rc" -eq 1 ]; then
             lint_fail "ruff (unfixable)" "$out"
         fi
         ;;
@@ -68,8 +74,12 @@ case "$file" in
         command -v npx >/dev/null 2>&1 || exit 0
         npx -y "markdownlint-cli2" --fix "$file" >/dev/null 2>&1 || true
 # {{IF:MARKDOWNLINT_BLOCKING}}
-        if ! out=$(npx -y "markdownlint-cli2" "$file" 2>&1); then
-            lint_fail "markdownlint (unfixable)" "$(echo "$out" | grep -v '^npm')"
+        out=$(npx -y "markdownlint-cli2" "$file" 2>&1); rc=$?
+        # npx that cannot fetch the package (offline) also exits 1, with only `npm <word> ...`
+        # lines (a space after npm, so a finding in a file named npm-*.md survives): nothing left after the filter means no findings, so do not block.
+        md_findings=$(printf '%s\n' "$out" | grep -v '^npm ')
+        if [ "$rc" -eq 1 ] && [ -n "$md_findings" ]; then
+            lint_fail "markdownlint (unfixable)" "$md_findings"
         fi
 # {{ENDIF:MARKDOWNLINT_BLOCKING}}
         ;;
@@ -77,8 +87,12 @@ case "$file" in
 # {{IF:SHELLCHECK}}
     *.sh)
         command -v shellcheck >/dev/null 2>&1 || exit 0
-        if ! out=$(shellcheck -S warning "$file" 2>&1); then
-            lint_fail "shellcheck" "$out"
+        out=$(shellcheck -S warning -f gcc "$file" 2>&1); rc=$?
+        if [ "$rc" -eq 1 ]; then
+            # gcc format ends every finding with its code: block unless EVERY
+            # finding is SC1071, which no edit to this file can fix.
+            codes=$(printf '%s\n' "$out" | grep -oE '\[SC[0-9]+\]$' | sort -u)
+            [ "$codes" = "[SC1071]" ] || lint_fail "shellcheck" "$out"
         fi
         ;;
 # {{ENDIF}}

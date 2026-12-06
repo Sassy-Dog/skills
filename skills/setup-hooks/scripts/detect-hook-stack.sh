@@ -188,11 +188,24 @@ add markdownlint "$det" "$why" \
     "$(jq -cn --arg p "$mdl_pin" --arg s "$mdl_pin_source" '{pin: $p, pin_source: $s}')"
 
 # --- shellcheck: tracked *.sh (no config file convention — presence of shell
-#     scripts IS the evidence; CI repos that shellcheck already prove intent) --
+#     scripts IS the evidence), MINUS the generator's own output --------------
+# `.claude/hooks/sassydog-*.sh` are what THIS skill renders, so once they are
+# committed they would arm the route on every later run whatever else the repo
+# holds (issue #722): the evidence must be the repo's own scripts. "shellcheck in
+# CI" is the WHOLE WORD `shellcheck` anywhere on a workflow line with no `#`
+# before it, or a `uses:` line naming a shellcheck action. That is deliberately
+# loose: `- name: Run shellcheck`, `apt-get install -y shellcheck`, an `echo` that
+# merely names it, and `needs: [shellcheck]` match too, and only the advisory `why`
+# changes. A `# shellcheck disable=` directive (actionlint reading a `run:` block,
+# not a `*.sh` lint; the setup-deps templates carry several), `./shellcheck.sh`
+# and `shellcheck_wrapper` do not match. Only `why` reports it, never
+# `detected`; the grep is a herestring-fed capture, not a pipeline into `grep -q`.
 why=""; det=0
-if has_tracked '\.sh$'; then
+sh_own=$(grep -E '\.sh$' <<<"$ALL_TRACKED" | grep -vE '^\.claude/hooks/sassydog-[^/]*\.sh$')
+if [ -n "$sh_own" ]; then
     det=1; why="tracked *.sh"
-    grep -rq "shellcheck" .github/workflows/ 2>/dev/null && why="tracked *.sh + shellcheck in CI"
+    sh_ci=$(grep -rhE '^[[:space:]]*(([^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|$)|-?[[:space:]]*uses:[^#]*shellcheck)' .github/workflows/ 2>/dev/null)
+    [ -n "$sh_ci" ] && why="tracked *.sh + shellcheck in CI"
 else
     why="no tracked *.sh"
 fi

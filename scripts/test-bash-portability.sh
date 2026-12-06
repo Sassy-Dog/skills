@@ -47,10 +47,10 @@
 #     skills/repo-health/scripts/pull-dependency-exposure.sh,
 #     skills/whats-on-fire/scripts/check-dispatch-recovery.sh,
 #     skills/whats-on-fire/scripts/pull-org-github.sh (measured by grepping every gate for each
-#     script's name on 2026-11-29; each needs a live `gh` and no case here stubs it) and
-#     skills/setup-hooks/references/templates/sassydog-post-edit.template.sh (a dispatcher
-#     generated into a consumer repo, which runs that repo's formatters and linters keyed on its
-#     stack; no fixture here stands one up, so only part 1 reads it). Closing the gap means a
+#     script's name on 2026-11-29; each needs a live `gh` and no case here stubs it).
+#     The post-edit dispatcher template is NOT in this list: scripts/test-post-edit-dispatcher.sh
+#     runs it against stub linters, under bash 5 and, being in BASH32_SET, in the 3.2 pass too.
+#     Closing the gap means a
 #     stubbed-`gh` or fixture case per script, as part 3 does for the two it covers.
 #
 # NO `\b`: git's and BSD's ERE do not support it, and a first sweep of this repo

@@ -13,8 +13,10 @@
 # fixture would prove nothing, which is why property 1 below fails loudly if the
 # fixture ever stops being big enough to trip the old shape.
 #
-# Six properties are asserted (the sixth, rustfmt needing a declared edition, is
-# issue #569; it carries its own mutant, built by deleting the requirement):
+# Seven properties are asserted (the sixth, rustfmt needing a declared edition, is
+# issue #569; it carries its own mutant, built by deleting the requirement; the
+# seventh, the shellcheck evidence rules, is issue #722, described at its section
+# below, with a mutant per rule):
 #
 #   1. The big fixture IS big enough: the PRE-FIX shape, transcribed here,
 #      returns non-zero on it despite thousands of matches. If that shape ever
@@ -332,6 +334,77 @@ rust_mutant 'quotepath setting dropped' 's#git -c core.quotepath=false ls-files#
 rust_mutant 'blank covering entry kept' "s#grep -v '^\$' <<<\"\\\$rustfmt_covering\" | sort -u#sort -u <<<\"\$rustfmt_covering\"#"
 # 7. rustfmt.toml preferred over .rustfmt.toml in one directory
 rust_mutant 'rustfmt.toml wins over dotfile' 's|\[ "\${cfg##\*/}" = "rustfmt.toml" \] \&\& grep -Fxq -- "\$d" <<<"\$rustfmt_dot_dirs"|false|'
+
+# --- 7. shellcheck evidence excludes the generator's own hooks (issue #722) ----
+# `.claude/hooks/sassydog-*.sh` is what setup-hooks renders, so counting it as
+# "tracked *.sh" arms the blocking route on every later run, whatever else the
+# repo holds. And "shellcheck in CI" (in `why` only) is the whole word on a
+# workflow line with no `#` before it, or a `uses:` line naming a shellcheck
+# action; a `# shellcheck disable=` directive (actionlint reading a `run:` block,
+# as setup-deps' own templates carry) is not a `*.sh` lint. Cases: only generated
+# hooks -> not detected; a real script too -> detected; then twelve workflow
+# shapes: five that must say "in CI" (a bare line in a `run: |` block, an inline
+# `run:`, `xargs shellcheck`, a `uses:` action, a line opening with a punctuation
+# mark glued to the word, `(shellcheck build.sh)`) and seven that must stay
+# "tracked *.sh" (directives indented, top-level, `#shellcheck`, trailing;
+# `./shellcheck.sh`, `shellcheck_wrapper`, a `uses:` line with a trailing
+# comment). Five mutants: the exclusion removed; the bare-word grep; the old
+# one-character-before-the-word regex; the `uses:` alternative dropped; the
+# `#` guard dropped. The looser matches (`- name: Run shellcheck`, ...) are
+# accepted and uncased.
+sh_repo() { # <name> -> a fresh git repo dir; the caller writes files, then sh_track
+    local d="$WORK/sh-$1"; mkdir -p "$d"; git -C "$d" init -q; echo "$d"
+}
+sh_track() { git -C "$1" add -A >/dev/null 2>&1; }
+sh_verdict() { ( cd "$2" && bash "$1" ) | jq -c '.tools.shellcheck'; }
+sh_wf() { # <name> <yes|no> <printf-format workflow>; $s is sh_matrix's script
+    local d v want="tracked *.sh"
+    d=$(sh_repo "wf-$1"); mkdir -p "$d/.github/workflows"; : >"$d/build.sh"
+    printf "$3" >"$d/.github/workflows/ci.yml"; sh_track "$d"
+    [ "$2" = yes ] && want="tracked *.sh + shellcheck in CI"
+    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .why <<<"$v")" = "$want" ] || echo "FAIL workflow shape '$1' (want ci=$2): $v"
+}
+sh_matrix() { # <detect-script> -> a FAIL line per wrong verdict
+    s="$1"; local d v
+    d=$(sh_repo own); mkdir -p "$d/.claude/hooks"; : >"$d/.claude/hooks/sassydog-post-edit.sh"; : >"$d/.claude/hooks/sassydog-artifact-guard.sh"; sh_track "$d"
+    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .detected <<<"$v")" = false ] || echo "FAIL generator-only *.sh counted as evidence: $v"
+    d=$(sh_repo real); mkdir -p "$d/.claude/hooks" "$d/scripts"; : >"$d/.claude/hooks/sassydog-post-edit.sh"; : >"$d/scripts/build.sh"; sh_track "$d"
+    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .detected <<<"$v")" = true ] || echo "FAIL a real tracked *.sh next to the hooks not detected: $v"
+    # Workflow shapes: yes must report "shellcheck in CI", no must stay "tracked *.sh".
+    sh_wf run-block yes 'jobs:\n  a:\n    steps:\n      - run: |\n          set -e\n          shellcheck -S warning build.sh\n'
+    sh_wf run-inline yes 'jobs:\n  a:\n    steps:\n      - run: shellcheck -S warning build.sh\n'
+    sh_wf xargs yes 'jobs:\n  a:\n    steps:\n      - run: find . -name "*.sh" | xargs shellcheck\n'
+    sh_wf action yes 'jobs:\n  a:\n    steps:\n      - uses: ludeeus/action-shellcheck@0123456789abcdef\n'
+    sh_wf run-paren yes 'jobs:\n  a:\n    steps:\n      - run: |\n          (shellcheck build.sh)\n'
+    sh_wf dir-indented no 'jobs:\n  a:\n    steps:\n      - run: |\n          # shellcheck disable=SC2016\n          echo hi\n'
+    sh_wf dir-top no '# shellcheck source=x\njobs: {}\n'
+    sh_wf dir-nospace no 'jobs:\n  a:\n    steps:\n      - run: |\n          #shellcheck disable=SC2016\n          echo hi\n'
+    sh_wf dir-trailing no 'jobs:\n  a:\n    steps:\n      - run: echo hi # shellcheck disable=SC2016\n'
+    sh_wf path-script no 'jobs:\n  a:\n    steps:\n      - run: ./shellcheck.sh\n'
+    sh_wf wrapper-name no 'jobs:\n  a:\n    steps:\n      - run: shellcheck_wrapper build.sh\n'
+    sh_wf action-comment no 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4 # shellcheck\n'
+}
+out=$(sh_matrix "$REPO_ROOT/$DETECT")
+if [ -z "$out" ]; then ok "shellcheck evidence: generator hooks excluded, directive comments ignored, a shellcheck command still reported"; else bad "shellcheck evidence: $out"; fi
+sh_mutant() { # <label> <sed-expr>
+    local m="$WORK/detect-sh-mutant.sh" n
+    sed -e "$2" "$REPO_ROOT/$DETECT" >"$m"
+    if bash -n "$m" && ! diff -q "$m" "$REPO_ROOT/$DETECT" >/dev/null; then
+        n=$( { sh_matrix "$m"; } 2>&1 | grep -c 'FAIL' )
+        if [ "$n" -gt 0 ]; then ok "shellcheck mutant '$1' is caught by $n assertion(s)"; else bad "shellcheck mutant '$1' passed: the new assertions are vacuous"; fi
+    else
+        bad "shellcheck mutant '$1' could not be built (anchor moved?)"
+    fi
+}
+sh_mutant 'generator hooks counted' "s#sh_own=\$(grep -E '\\\\.sh\$' <<<\"\$ALL_TRACKED\" | grep -vE .*\$#sh_own=\$(grep -E '\\\\.sh\$' <<<\"\$ALL_TRACKED\")#"
+sh_mutant 'bare-word workflow grep' "s#sh_ci=\$(grep -rhE '[^']*'#sh_ci=\$(grep -rhE 'shellcheck'#"
+# the pre-round-1 regex (needs a character before the word, so bare lines and `uses:` miss)
+sh_mutant 'one char required before the word' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*[^#[:space:]][^#]*(^|[^[:alnum:]_.-])shellcheck([^[:alnum:]_.-]|\$)' .github/workflows/ 2>/dev/null)"
+sh_mutant 'uses: alternative dropped' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*(([^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$))' .github/workflows/ 2>/dev/null)"
+sh_mutant 'trailing-comment guard dropped' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*((.*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$)|-?[[:space:]]*uses:[^#]*shellcheck)' .github/workflows/ 2>/dev/null)"
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

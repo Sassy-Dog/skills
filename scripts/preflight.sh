@@ -1751,6 +1751,11 @@
 #      local output, the real ci.yml's pins still readable; one mutant for the WARN line and one
 #      for the NOTE lines (the unreadable-pin case).
 #      No gh, no network.
+#  68c. post-edit-dispatcher tests (scripts/test-post-edit-dispatcher.sh) — the setup-hooks
+#      dispatcher template's ruff, markdownlint and shellcheck routes run against stub
+#      linters (and real shellcheck when installed): only a findings exit blocks, SC1071
+#      alone does not; a mutant per route and one for the SC1071 exemption (issue #722).
+#      Scratch space only. No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1835,6 +1840,7 @@ scripts/test-npm-lane-conversion.sh
 scripts/test-platform-health-probe.sh
 scripts/test-plugin-drift.sh
 scripts/test-poll-queue-eject.sh
+scripts/test-post-edit-dispatcher.sh
 scripts/test-queue-snapshot-site.sh
 scripts/test-repo-signals-recovery.sh
 scripts/test-scanning-states.sh
@@ -3109,6 +3115,16 @@ if pg_gate scripts/test-linter-versions.sh; then
     pass "linter-version tests (scripts/test-linter-versions.sh)"
 else
     failed "linter-version tests (scripts/test-linter-versions.sh)"
+fi
+
+# --- 68c. post-edit-dispatcher tests ----------------------------------------------
+# The setup-hooks dispatcher template's blocking routes run against stub linters: only a
+# linter's findings exit blocks an edit, every other non-zero exit passes (issue #722). It
+# ships to users' Macs, so the gate is in BASH32_SET. Scratch space only.
+if pg_gate scripts/test-post-edit-dispatcher.sh; then
+    pass "post-edit-dispatcher tests (scripts/test-post-edit-dispatcher.sh)"
+else
+    failed "post-edit-dispatcher tests (scripts/test-post-edit-dispatcher.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------
