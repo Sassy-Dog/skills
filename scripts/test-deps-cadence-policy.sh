@@ -2671,6 +2671,9 @@ case "$1 $2" in
     if grep -q dequeuePullRequest <<<"$*"; then echo false > "$GHS/queued"; echo '{}'; exit 0; fi
     echo "PR_kwDO $(cat "$GHS/queued") $(cat "$GHS/armed")" ;;
   "pr merge")
+    # fail_but_clears: the call reports failure, yet the PR ends unarmed (someone else
+    # disabled it): the push may go ahead, but the comment must not claim the disable.
+    if [ -e "$GHS/fail_but_clears" ]; then echo false > "$GHS/armed"; echo "disable failed" >&2; exit 1; fi
     [ -e "$GHS/fail_disable" ] && { echo "disable failed" >&2; exit 1; }
     git -C "$REMOTE" rev-parse refs/heads/chore/deps-2026-11 > "$GHS/remote_at_disable"
     echo false > "$GHS/armed" ;;
@@ -2963,6 +2966,12 @@ STUBEOF
     ! cg_called dequeuePullRequest && ! cg_called 'pr merge' || cg_fail "neither queued nor armed: the push step ran a disarm anyway"
     grep -qF -- 'dequeued=false, auto-merge disabled=false' "$CGW/out" || cg_fail "neither queued nor armed: the log does not say nothing was done"
 
+    cg_push_repo push-failclear false true; touch "$GHS/fail_but_clears"
+    cg_run_push true || cg_fail "a disable that failed but left the PR unarmed: the push step failed: $(tail -n1 "$CGW/out")"
+    if grep -qF -- 'disabled' "$GHS/comment" 2>/dev/null; then cg_fail "a disable that failed: the comment claims it happened"; fi
+    grep -qF -- 'neither queued nor armed' "$GHS/comment" 2>/dev/null || cg_fail "a disable that failed: the comment does not fall back to 'nothing done'"
+    grep -qF -- 'auto-merge disabled=false' "$CGW/out" || cg_fail "a disable that failed: the log claims a disable"
+
     cg_push_repo push-faildisarm false true; touch "$GHS/fail_disable"
     if cg_run_push true; then cg_fail "a failed disarm did not fail the push step"; fi
     grep -qF "not pushing substantive generated code to an armed PR" "$CGW/out" || cg_fail "a failed disarm does not name the refusal"
@@ -3091,9 +3100,10 @@ cgmutate "classifier forgets the error path" exec '--no-textconv --no-renames)";
 cgmutate "the comment always claims a disable" exec 'hold_note="The PR was neither queued nor armed when this workflow pushed, so there was nothing to disable."' 'hold_note="This workflow dequeued the PR and disabled its auto-merge before pushing."'
 cgmutate "the comment does not bind the arm command to the head" exec '--match-head-commit $new_head $PR_NUMBER' '$PR_NUMBER'
 cgmutate "the comment does not wait for every check" exec 'Once every check on' 'Once'
-cgmutate "the dequeue is not recorded" exec '              dequeued=true' '              :'
-cgmutate "the disable is not recorded" exec '              disabled=true' '              :'
-cgmutate "disarm skipped" exec 'gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \' 'true \'
+cgmutate "the dequeue is not recorded" exec '                dequeued=true' '                :'
+cgmutate "the disable is not recorded" exec '                disabled=true' '                :'
+cgmutate "the disable is claimed before it succeeds" exec $'              if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then\n                disabled=true' $'              disabled=true\n              if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then\n                :'
+cgmutate "disarm skipped" exec 'if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then' 'if true; then'
 cgmutate "disarm failure ignored" exec 'if [ "$queued" != false ] || [ "$armed" != false ]; then' 'if false; then'
 cgmutate "dequeue skipped" exec 'if [ "$queued" = true ]; then' 'if false; then'
 cgmutate "push before the disarm" exec $'          # Substantive: disarm BEFORE pushing, so the new code is never on an\n          # armed PR, and push nothing if disarming fails.\n          hold_note=""\n          if [ "$substantive" = true ]; then' $'          git "${nohooks[@]}" -c credential.helper= -c \'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f\' push "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"\n          if [ "$substantive" = true ]; then'

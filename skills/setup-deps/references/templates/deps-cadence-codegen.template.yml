@@ -547,16 +547,22 @@ jobs:
                 --jq '.data.repository.pullRequest | "\(.id) \(.isInMergeQueue) \(.autoMergeRequest != null)"'
             }
             read -r pr_id queued armed < <(state)
+            # A flag is set only when its call succeeded, so the note below never
+            # claims an action that did not happen.
             if [ "$queued" = true ]; then
-              dequeued=true
               # shellcheck disable=SC2016  # GraphQL variables, not shell
-              gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' -f id="$pr_id" >/dev/null \
-                || echo "::warning::dequeuePullRequest failed; the re-check below decides."
+              if gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' -f id="$pr_id" >/dev/null; then
+                dequeued=true
+              else
+                echo "::warning::dequeuePullRequest failed; the re-check below decides."
+              fi
             fi
             if [ "$armed" = true ]; then
-              disabled=true
-              gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-                || echo "::warning::gh pr merge --disable-auto failed; the re-check below decides."
+              if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then
+                disabled=true
+              else
+                echo "::warning::gh pr merge --disable-auto failed; the re-check below decides."
+              fi
             fi
             # The PR's state, re-read, is what decides; not the exit codes.
             read -r _ queued armed < <(state)

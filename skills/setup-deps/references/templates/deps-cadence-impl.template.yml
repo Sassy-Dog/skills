@@ -1698,8 +1698,9 @@ jobs:
           # refuses a head GitHub does not attribute to the App's bot.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
-          # not yet settled. A repair pushed after that is not gated and needs
-          # `gh pr merge --auto <N>`.
+          # not yet settled. A repair pushed after that is not gated: once every
+          # check on that head has passed it needs
+          # `gh pr merge --auto --match-head-commit <sha> <N>`.
           timeout_secs="${GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -1812,7 +1813,9 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            echo "Fix or re-run the check. Once every check on \`${head_sha:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha} ${PR_NUMBER}\`."
+            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
+            echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha:-<head sha>} ${PR_NUMBER}\`."
           } > "$body"
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
 
@@ -1977,10 +1980,11 @@ jobs:
               echo "<!-- all-checks-gate sha=${GATE_SHA} arm-refused -->"
               echo "**${GATE_WHO}: not armed, GitHub refused the bound arm of \`${GATE_SHA:0:7}\`, the head the all-checks gate judged.** Usually a commit landed after the gate read the checks."
               echo
+              # The current head was looked at by neither the gate nor the pusher check.
               if [ -n "$new_head" ]; then
-                echo "Once every check on the current head \`${new_head:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${new_head} ${PR_NUMBER}\`."
+                echo "Review the commits pushed after \`${GATE_SHA:0:7}\` and who pushed them. If you trust them, and once every check on the current head \`${new_head:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${new_head} ${PR_NUMBER}\`."
               else
-                echo "Once every check on the PR's current head has passed, arm with \`gh pr merge --auto --match-head-commit <that head's sha> ${PR_NUMBER}\`."
+                echo "Review the commits pushed after \`${GATE_SHA:0:7}\` and who pushed them. If you trust them, and once every check on the PR's current head has passed, arm with \`gh pr merge --auto --match-head-commit <that head's sha> ${PR_NUMBER}\`."
               fi
             } > "$RUNNER_TEMP/all-checks-gate.md"
             echo "result=refused" >> "$GITHUB_OUTPUT"

@@ -170,8 +170,9 @@ jobs:
           # after it refuses a head GitHub does not attribute to an allowed pusher.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
-          # not yet settled. A repair pushed after that is not gated and needs
-          # `gh pr merge --auto <N>`.
+          # not yet settled. A repair pushed after that is not gated: once every
+          # check on that head has passed it needs
+          # `gh pr merge --auto --match-head-commit <sha> <N>`.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -284,7 +285,10 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            echo "Fix or re-run the check. Once every check on \`${head_sha:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${head_sha} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
+            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
+            arm_sha="${head_sha:-<head sha>}"
+            echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${arm_sha} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${arm_sha} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
           } > "$body"
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
 

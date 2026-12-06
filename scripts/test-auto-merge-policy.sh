@@ -680,7 +680,9 @@ gate_exec_check() {
         # I. the checks cannot be read at all: timeout, never green.
         d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
         g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
-        g_body "unreadable checks" "$d" 'could not be read' || rc=1
+        g_body "unreadable checks" "$d" 'could not be read' "gh pr merge --auto --match-head-commit <head sha> 7" || rc=1
+        # N5 (#720): no command with an empty SHA is rendered when no head was ever read.
+        ! grep -qE -- '--match-head-commit  ' "$d/tmp/all-checks-gate.md" || { echo "unreadable checks: the comment renders an arm command with an empty SHA"; rc=1; }
         gate_ff && return 0
         # J. one failed read, then recovery: the failed poll does not count
         # toward the two identical polls (fail, ok, ok).
@@ -816,6 +818,9 @@ enqueue_exec_check() {
         [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=abc1234 arm-refused -->" ] || { echo "enqueue, refused bound arm: the marker is not the gated head's own: $(head -n1 "$b")"; rc=1; }
         grep -qF -- 'gh pr merge --auto --match-head-commit fff9999 7' "$b" || { echo "enqueue, refused bound arm: the comment does not name the bound arm of the current head"; rc=1; }
         grep -qF -- 'every check on' "$b" || { echo "enqueue, refused bound arm: the comment does not say to wait for every check"; rc=1; }
+        # The current head was looked at by neither the gate nor the pusher check: the
+        # comment asks for a review of what was pushed after the gated head first.
+        grep -qF -- 'Review the commits pushed after `abc1234` and who pushed them. If you trust them' "$b" || { echo "enqueue, refused bound arm: the comment does not ask for a review of the later pushes before the arm command"; rc=1; }
         ! grep -qF 'Re-run' "$b" || { echo "enqueue, refused bound arm: the comment prescribes a re-run"; rc=1; }
     fi
     [ "$(sed -n 's/^result=//p' "$d/out")" = refused ] || { echo "enqueue, refused bound arm: the step did not output result=refused"; rc=1; }
@@ -960,6 +965,35 @@ comment_exec_check() {
     return "$rc"
 }
 
+# arm_wording_check <template> <dep|cad|cg> — every message a rendered workflow
+# prints to a person (echo, ::error::, ::notice::, a comment body), #720. None says
+# re-arm, and every `gh pr merge --auto` inside one is the bound form with the
+# every-check wait on the same line; the direct-merge form keeps its method flag.
+# Executed commands (a line that starts with `gh pr merge`) are the arm steps' own,
+# pinned elsewhere. The floor is how many message lines the scan must find, so a
+# reworded template cannot make it pass by matching nothing (impl 7, dep 2, cg 1).
+arm_wording_check() {
+    local f="$1" which="$2" rc=0 msgs n floor
+    case "$which" in cad) floor=7 ;; dep) floor=2 ;; *) floor=1 ;; esac
+    if grep -qi 're-arm' "$f"; then echo "$which: the template says re-arm: $(grep -ni 're-arm' "$f" | head -1)"; rc=1; fi
+    msgs="$(grep -E 'gh pr merge --auto' "$f" | grep -vE '^[[:space:]]*(#|gh pr merge)' || true)"
+    n="$(grep -c . <<<"$msgs" || true)"
+    if [ "${n:-0}" -lt "$floor" ]; then echo "$which: found $n message line(s) naming gh pr merge --auto, wanted at least $floor (reworded? the scan would prove nothing)"; rc=1; fi
+    while IFS= read -r l; do
+        [ -n "$l" ] || continue
+        # Per command, not per line: one line can carry a bound and a plain form.
+        if [ -n "$(awk '{ n = split($0, a, "gh pr merge --auto"); for (i = 2; i <= n; i++) if (a[i] !~ /^( --(squash|merge|rebase))? --match-head-commit/) print "x" }' <<<"$l")" ]; then
+            echo "$which: a message gives an arm command not bound to the head: $(cut -c1-140 <<<"$l")"; rc=1
+        fi
+        grep -qiF -- 'every check on' <<<"$l" || { echo "$which: a message gives an arm command without the every-check wait: $(cut -c1-140 <<<"$l")"; rc=1; }
+    done <<<"$msgs"
+    if [ "$which" = dep ]; then
+        grep -qF -- '--auto --squash --match-head-commit' <<<"$msgs" || { echo "dep: no message carries the direct-merge form with its method flag and head binding"; rc=1; }
+        if grep -vqF -- '--squash --match-head-commit' <<<"$(grep -F -- '--squash' <<<"$msgs" || true)"; then echo "dep: a direct-merge arm message lost its head binding"; rc=1; fi
+    fi
+    return "$rc"
+}
+
 # gate_static_check <template> <dep|cad> — ordering, tokens, permissions, guards.
 gate_static_check() {
     local f="$1" which="$2" rc=0 gate_ln mint_ln pr_ln enq_ln txt n t green='steps.gate.outputs.result == '"'green'"
@@ -1094,6 +1128,8 @@ for pair in "dep:$TEMPLATE" "cad:$CADENCE"; do
     for fn in gate_exec_check comment_exec_check; do
         if out="$($fn "$t")"; then ok "$w: $fn"; else while IFS= read -r l; do bad "$w: $l"; done <<<"$out"; fi
     done
+    if out="$(arm_wording_check "$t" "$w")"; then ok "$w: every message's arm command is bound to the head and waits for every check, none says re-arm"
+    else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
     if out="$(gate_static_check "$t" "$w")"; then ok "$w: static pins (order, built-in token, permissions, timeout, green condition)"
     else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 done
@@ -1104,6 +1140,7 @@ for w in dep cad; do
 done
 if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound to the gated head (executed)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
+if out="$(arm_wording_check "$CODEGEN" cg)"; then ok "cg: the codegen comment's arm command is bound to the head and waits for every check, none says re-arm"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
 
 # Mutant deadline (#709): the default gate deadline every mutant, baseline and
@@ -1111,7 +1148,7 @@ if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phras
 MUTANT_DEADLINE=10
 # run_check <fn> <file> <dep|cad> — one check at the mutant deadline.
 run_check() {
-    if [ "$1" = gate_static_check ] || [ "$1" = pusher_exec_check ]; then
+    if [ "$1" = gate_static_check ] || [ "$1" = pusher_exec_check ] || [ "$1" = arm_wording_check ]; then
         if [ "$1" = pusher_exec_check ]; then GATE_TEST_TIMEOUT="$MUTANT_DEADLINE" "$1" "$2" "$3" >/dev/null 2>&1; else "$1" "$2" "$3" >/dev/null; fi
     else GATE_TEST_TIMEOUT="$MUTANT_DEADLINE" "$1" "$2" >/dev/null 2>&1; fi
 }
@@ -1161,8 +1198,9 @@ for w in dep cad; do
     gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
     gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
-    gmutate "no arm line in the comment" $w '\`gh pr merge --auto --match-head-commit ${head_sha} ${PR_NUMBER}\`' 'it' gate_exec_check
-    gmutate "the comment's arm line is not bound to the head" $w '--match-head-commit ${head_sha} ${PR_NUMBER}\`' '${PR_NUMBER}\`' gate_exec_check
+    gsha='${head_sha:-<head sha>}'; [ "$w" = dep ] && gsha='${arm_sha}'
+    gmutate "no arm line in the comment" $w '\`gh pr merge --auto --match-head-commit '"$gsha"' ${PR_NUMBER}\`' 'it' gate_exec_check
+    gmutate "the comment's arm line is not bound to the head" $w '--match-head-commit '"$gsha"' ${PR_NUMBER}\`' '${PR_NUMBER}\`' gate_exec_check
     gmutate "the comment does not wait for every check" $w 'Fix or re-run the check. Once every check on' 'Fix or re-run the check. Once' gate_exec_check
     gmutate "the pusher comment's arm line is not bound to the head" $w '--match-head-commit ${GATE_SHA} ${PR_NUMBER}\`' '${PR_NUMBER}\`' pusher_exec_check
     gmutate "the pusher comment says re-arm" $w 'and once every check on' 'and re-arm, once every check on' pusher_exec_check
@@ -1192,6 +1230,11 @@ gmutate "gate deadline ignores the per-repo setting" cad 'GATE_TIMEOUT_SECS:-$((
 gmutate "gate timeout past the job's timeout" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
 gmutate "open-pr's timeout is a literal again" cad 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
 gmutate "the enqueue arm is not bound to the gated head" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto "$PR_URL" ||' enqueue_exec_check
+gmutate "an arm message in the enqueue step loses its head binding" cad 'arm it with: gh pr merge --auto --match-head-commit $pr_head $PR_URL' 'arm it with: gh pr merge --auto $PR_URL' arm_wording_check
+gmutate "a codegen-hold notice says re-arm" cad 'A person reviews it and, once every check on' 'A person reviews it and re-arms, once every check on' arm_wording_check
+gmutate "a codegen-hold notice loses the every-check wait" cad 'A person, once every check on $GATE_SHA has passed, arms it' 'A person arms it' arm_wording_check
+gmutate "the direct-merge message loses its head binding" dep '--auto --squash --match-head-commit ${arm_sha}' '--auto --squash' arm_wording_check
+gmutate "the pusher message gives a plain arm" dep 'arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}\` in a merge-queue' 'arm with \`gh pr merge --auto ${PR_NUMBER}\` in a merge-queue' arm_wording_check
 gmutate "a refused bound arm leaves no comment body" cad '|| { arm_refused; echo' '|| { echo' enqueue_exec_check
 gmutate "the refused-arm marker is not per gated head" cad '<!-- all-checks-gate sha=${GATE_SHA} arm-refused -->' '<!-- all-checks-gate arm-refused -->' enqueue_exec_check
 gmutate "the refused-arm comment names the stale head" cad 'arm with \`gh pr merge --auto --match-head-commit ${new_head} ${PR_NUMBER}' 'arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}' enqueue_exec_check
