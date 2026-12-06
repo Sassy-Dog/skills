@@ -1072,7 +1072,7 @@ three confirmed flags; **remove**, the user deleting the file in the same plan; 
 `codegen: kept (owned, not refreshed)` in the run report. A hand-written file has no marker and is
 not this case (below).
 
-**Ownership.** The file carries the `generated-by:` marker and its own `template-version` (`1`). A
+**Ownership.** The file carries the `generated-by:` marker and its own `template-version` (stated under "Re-render and ownership" above). A
 hand-written `deps-cadence-codegen.yml` (a repo may already carry one) has no marker: report it and
 skip it, and replace it only as a plan item the user approves by name. Its CI codegen job and its
 generated paths stay the repo's; the renderer never reads a hand-written copy as a source of facts.

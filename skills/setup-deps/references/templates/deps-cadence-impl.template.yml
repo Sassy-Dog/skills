@@ -1962,7 +1962,7 @@ jobs:
           fi
           held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$2 == s && $3 != "true"' <<<"$commits")"
           if ! comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"; then
-            echo "::error::Could not read the comments of $PR_URL, so a codegen review hold cannot be announced; not enqueuing."
+            echo "::error::Could not read the comments of $PR_URL, so it is unknown whether the codegen review comment is on it; not enqueuing."
             exit 1
           fi
           if [ -n "$held" ]; then
