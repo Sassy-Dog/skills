@@ -338,12 +338,19 @@ rust_mutant 'rustfmt.toml wins over dotfile' 's|\[ "\${cfg##\*/}" = "rustfmt.tom
 # --- 7. shellcheck evidence excludes the generator's own hooks (issue #722) ----
 # `.claude/hooks/sassydog-*.sh` is what setup-hooks renders, so counting it as
 # "tracked *.sh" arms the blocking route on every later run, whatever else the
-# repo holds. And "shellcheck in CI" is a shellcheck COMMAND on a non-comment
-# workflow line: a `# shellcheck disable=` directive (actionlint reading a `run:`
-# block, as setup-deps' own templates carry) is not a `*.sh` lint. Cases: only
-# generated hooks -> not detected; a real script too -> detected; directive-only
-# workflow -> why is exactly "tracked *.sh"; a workflow running shellcheck ->
-# "in CI". Mutants: the exclusion removed, and the bare-word workflow grep back.
+# repo holds. And "shellcheck in CI" (in `why` only) is the whole word on a
+# workflow line with no `#` before it, or a `uses:` line naming a shellcheck
+# action; a `# shellcheck disable=` directive (actionlint reading a `run:` block,
+# as setup-deps' own templates carry) is not a `*.sh` lint. Cases: only generated
+# hooks -> not detected; a real script too -> detected; then eleven workflow
+# shapes: four that must say "in CI" (a bare line in a `run: |` block, an inline
+# `run:`, `xargs shellcheck`, a `uses:` action) and seven that must stay
+# "tracked *.sh" (directives indented, top-level, `#shellcheck`, trailing;
+# `./shellcheck.sh`, `shellcheck_wrapper`, a `uses:` line with a trailing
+# comment). Five mutants: the exclusion removed; the bare-word grep; the old
+# one-character-before-the-word regex; the `uses:` alternative dropped; the
+# `#` guard dropped. The looser matches (`- name: Run shellcheck`, ...) are
+# accepted and uncased.
 sh_repo() { # <name> -> a fresh git repo dir; the caller writes files, then sh_track
     local d="$WORK/sh-$1"; mkdir -p "$d"; git -C "$d" init -q; echo "$d"
 }

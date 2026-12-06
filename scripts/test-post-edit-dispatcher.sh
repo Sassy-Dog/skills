@@ -33,15 +33,15 @@
 # and the shellcheck SC1071 exemption removed.
 #
 # npx that cannot fetch markdownlint-cli2 (offline, registry down) exits 1 with
-# only `npm ...` lines. The route filters those lines and blocks only when
-# something is left, so that case passes, and npm lines beside a real finding
-# still block. Mutant: the non-empty requirement removed.
+# only `npm <word> ...` lines. The route drops lines starting `npm ` (with the
+# space) and blocks only when something is left, so that case passes; npm lines
+# beside a real finding still block, and so does a finding in a file named
+# `npm-guide.md`, whose line starts `npm-` and must survive the filter. Mutants:
+# the non-empty requirement removed, and the filter loosened to `^npm`.
 #
 # Scratch space only (its own mktemp -d): no network, no repo mutation, no fixed
 # path, so it is safe beside every other gate.
 set -uo pipefail
-# The real-shellcheck rows must not inherit the caller's options; the --bogus row sets its own.
-unset SHELLCHECK_OPTS
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEMPLATE="$ROOT/skills/setup-hooks/references/templates/sassydog-post-edit.template.sh"
@@ -50,6 +50,12 @@ command -v jq >/dev/null 2>&1 || { echo "post-edit-dispatcher tests: jq not on P
 
 WORK=$(mktemp -d)
 trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+# The real-shellcheck rows must not inherit the caller's options or config: shellcheck
+# reads SHELLCHECK_OPTS, ~/.shellcheckrc and $XDG_CONFIG_HOME/shellcheckrc. The --bogus
+# row sets its own SHELLCHECK_OPTS per case.
+unset SHELLCHECK_OPTS
+mkdir -p "$WORK/home"
+export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home"
 
 fail=0
 ok() { echo "  ok    $1" >&2; }
@@ -110,6 +116,8 @@ matrix() {
     [ "$got" = 0 ] || echo "FAIL markdownlint exit 1 with only npm lines -> hook exit $got, want 0"
     got=$(run_case "$s" "$STUBS" "$TARGETS/a.md" STUB_RC=1 STUB_OUT="npm warn x"$'\n'"a.md:1 MD041 first line")
     [ "$got" = 2 ] || echo "FAIL markdownlint exit 1 with npm lines and a finding -> hook exit $got, want 2"
+    got=$(run_case "$s" "$STUBS" "$TARGETS/a.md" STUB_RC=1 STUB_OUT="npm-guide.md:1 MD041/first-line-heading First line in a file should be a top-level heading")
+    [ "$got" = 2 ] || echo "FAIL markdownlint finding in a file named npm-*.md -> hook exit $got, want 2"
     got=$(run_case "$s" "$STUBS" "$TARGETS/a.sh" STUB_RC=1 STUB_OUT="$sc1071")
     [ "$got" = 0 ] || echo "FAIL shellcheck exit 1 with only SC1071 -> hook exit $got, want 0"
     got=$(run_case "$s" "$STUBS" "$TARGETS/a.sh" STUB_RC=1 STUB_OUT="$sc1071"$'\n'"$other")
@@ -167,6 +175,7 @@ nth() { awk -v n="$1" '/if \[ "\$rc" -eq 1 \]/ { c++; if (c == n) sub(/-eq 1/, "
 nth 1 | mutant 'ruff route blocks on any non-zero exit'
 nth 2 | mutant 'markdownlint route blocks on any non-zero exit'
 nth 3 | mutant 'shellcheck route blocks on any non-zero exit'
+sed "s/grep -v '^npm '/grep -v '^npm'/" "$TEMPLATE" | mutant 'npm filter loosened to ^npm'
 sed 's/ && \[ -n "\$md_findings" \]//' "$TEMPLATE" | mutant 'markdownlint npm-only output blocks'
 sed 's/\[ "\$codes" = "\[SC1071\]" \] || //' "$TEMPLATE" | mutant 'SC1071 exemption removed'
 

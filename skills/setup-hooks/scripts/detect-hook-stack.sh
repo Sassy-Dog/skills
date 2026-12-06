@@ -192,10 +192,13 @@ add markdownlint "$det" "$why" \
 # `.claude/hooks/sassydog-*.sh` are what THIS skill renders, so once they are
 # committed they would arm the route on every later run whatever else the repo
 # holds (issue #722): the evidence must be the repo's own scripts. "shellcheck in
-# CI" is a shellcheck COMMAND token (own line, after a `run:`, or after a pipe or
-# `xargs`) or a `uses:` line naming a shellcheck action, with no `#` before it; a
-# `# shellcheck disable=` directive is actionlint reading a `run:` block, not a `*.sh` lint,
-# and the setup-deps templates carry several. Only `why` reports it, never
+# CI" is the WHOLE WORD `shellcheck` anywhere on a workflow line with no `#`
+# before it, or a `uses:` line naming a shellcheck action. That is deliberately
+# loose: `- name: Run shellcheck`, `apt-get install -y shellcheck`, an `echo` that
+# merely names it, and `needs: [shellcheck]` match too, and only the advisory `why`
+# changes. A `# shellcheck disable=` directive (actionlint reading a `run:` block,
+# not a `*.sh` lint; the setup-deps templates carry several), `./shellcheck.sh`
+# and `shellcheck_wrapper` do not match. Only `why` reports it, never
 # `detected`; the grep is a herestring-fed capture, not a pipeline into `grep -q`.
 why=""; det=0
 sh_own=$(grep -E '\.sh$' <<<"$ALL_TRACKED" | grep -vE '^\.claude/hooks/sassydog-[^/]*\.sh$')
