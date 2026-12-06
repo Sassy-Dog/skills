@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 14
+# TEMPLATE: deps-cadence-impl · version 15
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -72,7 +72,7 @@
 # commit status on the PR head to conclude, and the PR is enqueued only when
 # each is success, skipped or neutral. A failing check, or one still pending at
 # the timeout, enqueues nothing and the PR gets a comment naming it and saying
-# how to re-arm (`gh pr merge --auto <N>`). A red head is not final while a
+# how to arm (`gh pr merge --auto --match-head-commit <sha> <N>`, once every check on that head has passed). A red head is not final while a
 # check is still running: sibling workflows (codegen) run as checks on that head
 # and may push a repair, so the gate waits; once every check has completed, one
 # failed and the head stayed put for the 5 minute red grace, it reports red. The
@@ -111,7 +111,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 14
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 15
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -1698,8 +1698,9 @@ jobs:
           # refuses a head GitHub does not attribute to the App's bot.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
-          # not yet settled. A repair pushed after that is not gated and needs
-          # `gh pr merge --auto <N>`.
+          # not yet settled. A repair pushed after that is not gated: once every
+          # check on that head has passed it needs
+          # `gh pr merge --auto --match-head-commit <sha> <N>`.
           timeout_secs="${GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -1812,7 +1813,9 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            echo "Fix or re-run the check, then enqueue with \`gh pr merge --auto ${PR_NUMBER}\`."
+            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
+            echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha:-<head sha>} ${PR_NUMBER}\`."
           } > "$body"
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
 
@@ -1883,7 +1886,7 @@ jobs:
             if [ -n "$pusher" ]; then echo "- pusher: \`${pusher}\`"; else echo "- pusher: unknown"; fi
             echo "- why: ${why}"
             echo
-            echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\`."
+            echo "Review every commit on the branch. If you trust them and once every check on \`${GATE_SHA:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}\`."
           } > "$body"
           # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
@@ -1923,11 +1926,14 @@ jobs:
       # template; scripts/test-auto-merge-policy.sh pins that. Everything is
       # read before `gh pr merge` runs.
       - name: Enqueue the PR now that every check is green
+        id: arm
         if: ${{ steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
         env:
           GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           GATE_SHA: ${{ steps.gate.outputs.sha }}
+          GATE_WHO: deps-cadence
           CODEGEN_SUBJECT: "chore(codegen): regenerate for monthly lockfile refresh"
         run: |
           set -euo pipefail
@@ -1937,7 +1943,7 @@ jobs:
             exit 0
           fi
           if [ "$pr_head" != "$GATE_SHA" ]; then
-            echo "::error::The head moved from $GATE_SHA to $pr_head after its checks were read; not enqueuing a commit nobody gated. Once its checks pass, enqueue with: gh pr merge --auto $PR_URL"
+            echo "::error::The head moved from $GATE_SHA to $pr_head after its checks were read; not enqueuing a commit nobody gated. Once every check on $pr_head has passed, arm it with: gh pr merge --auto --match-head-commit $pr_head $PR_URL"
             exit 1
           fi
           if ! commits="$(gh pr view "$PR_URL" --json commits \
@@ -1956,22 +1962,44 @@ jobs:
           fi
           held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$2 == s && $3 != "true"' <<<"$commits")"
           if [ -n "$held" ]; then
-            echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and re-arms."
+            echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and, once every check on $GATE_SHA has passed, arms it with: gh pr merge --auto --match-head-commit $GATE_SHA $PR_URL"
             exit 0
           fi
           comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
           if grep -qF -- 'Regenerated code needs a human review before this PR is enqueued' <<<"$comments"; then
-            echo "::notice::$PR_URL carries a codegen human-review request; not enqueuing. A person re-arms it."
+            echo "::notice::$PR_URL carries a codegen human-review request; not enqueuing. A person, once every check on $GATE_SHA has passed, arms it with: gh pr merge --auto --match-head-commit $GATE_SHA $PR_URL"
             exit 0
           fi
-          gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
+          # A refused bound arm is recorded for the comment step below (#720): the
+          # body names the command that arms the head as it now stands, and its
+          # marker is per gated head, so a re-run on the same head adds nothing.
+          arm_refused() {
+            local new_head
+            new_head="$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+            {
+              echo "<!-- all-checks-gate sha=${GATE_SHA} arm-refused -->"
+              echo "**${GATE_WHO}: not armed, GitHub refused the bound arm of \`${GATE_SHA:0:7}\`, the head the all-checks gate judged.** Usually a commit landed after the gate read the checks."
+              echo
+              # The current head was looked at by neither the gate nor the pusher check.
+              if [ -n "$new_head" ]; then
+                echo "Review the commits pushed after \`${GATE_SHA:0:7}\` and who pushed them. If you trust them, and once every check on the current head \`${new_head:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${new_head} ${PR_NUMBER}\`."
+              else
+                echo "Review the commits pushed after \`${GATE_SHA:0:7}\` and who pushed them. If you trust them, and once every check on the PR's current head has passed, arm with \`gh pr merge --auto --match-head-commit <that head's sha> ${PR_NUMBER}\`."
+              fi
+            } > "$RUNNER_TEMP/all-checks-gate.md"
+            echo "result=refused" >> "$GITHUB_OUTPUT"
+          }
+          gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { arm_refused; echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). The PR comment names the command that arms the current head."; exit 1; }
           echo "Enqueued: $PR_URL merges when the queue goes green."
 
-      # Not green, or refused by the pusher step: say which check, or which head
-      # and pusher, and how to re-arm. One comment per head SHA and kind (the
-      # body's first line is a marker), so a re-run does not repeat it.
+      # Not green, refused by the pusher step, or refused by GitHub at the bound
+      # arm: say which check, which head and pusher, or which head, and how to
+      # arm. One comment per head SHA and kind (the body's first line is a
+      # marker), so a re-run does not repeat it. `!cancelled()` is what lets this
+      # run after the arm step failed; every other clause reads an output only a
+      # step that ran can set, so a new kind adds one clause and one marker.
       - name: Comment why the PR was not enqueued
-        if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' }}
+        if: ${{ !cancelled() && (steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' || steps.arm.outputs.result == 'refused') }}
         env:
           GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}

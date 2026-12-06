@@ -1,4 +1,4 @@
-# TEMPLATE: dependabot-auto-merge · version 10
+# TEMPLATE: dependabot-auto-merge · version 11
 # Rendered by sassy-dog:setup-deps.
 #   {{FACT}}              → replace with the detected/confirmed value
 #   # {{IF:FLAG}} ... # {{ENDIF}}
@@ -7,7 +7,7 @@
 #                           and every render is valid by construction.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 10
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 11
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
@@ -17,7 +17,7 @@
 # before version 8 a Dependabot PR could merge over a failing non-required
 # check. The gate step waits for all of them; a failing one, or one still
 # pending at the timeout, enqueues nothing and the PR gets a comment naming it
-# and saying how to re-arm. A red head is not final: the lockfile-sync workflows
+# and saying how to arm. A red head is not final: the lockfile-sync workflows
 # repair it by pushing a commit with the App token, which starts no new gate here
 # (the actor is not dependabot). Those workflows run as checks on the red head,
 # so while any check is still running the gate keeps polling and gates the
@@ -170,8 +170,10 @@ jobs:
           # after it refuses a head GitHub does not attribute to an allowed pusher.
           # The result at the deadline is final: `red` if the current head has a failed
           # check, `timeout` if its checks are pending, unreadable, or all passing but
-          # not yet settled. A repair pushed after that is not gated and needs
-          # `gh pr merge --auto <N>`.
+          # not yet settled. A repair pushed after that is not gated: once every
+          # check on that head has passed it needs
+          # `gh pr merge --auto --match-head-commit <sha> <N>`, with the repo's
+          # method flag (`--squash`, `--merge` or `--rebase`) in a direct-merge repo.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
@@ -284,7 +286,10 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            echo "Fix or re-run the check, then enqueue with \`gh pr merge --auto ${PR_NUMBER}\`."
+            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
+            arm_sha="${head_sha:-<head sha>}"
+            echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${arm_sha} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${arm_sha} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
           } > "$body"
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (${result}); see the PR comment."
 
@@ -365,7 +370,7 @@ jobs:
             if [ -n "$pusher" ]; then echo "- pusher: \`${pusher}\`"; else echo "- pusher: unknown"; fi
             echo "- why: ${why}"
             echo
-            echo "Review every commit on the branch. If you trust them, re-arm with \`gh pr merge --auto ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
+            echo "Review every commit on the branch. If you trust them and once every check on \`${GATE_SHA:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${GATE_SHA} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
           } > "$body"
           # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
           echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
@@ -440,7 +445,7 @@ jobs:
 # {{ENDIF}}
 
       # Not green, or refused by the pusher step: say which check, or which head and
-      # pusher, and how to re-arm. Posted once per head SHA and kind (the body's
+      # pusher, and how to arm. Posted once per head SHA and kind (the body's
       # first line is a marker), so a re-run does not repeat it.
       - name: Comment why the PR was not enqueued
         if: ${{ steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' }}
