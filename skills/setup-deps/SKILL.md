@@ -905,7 +905,8 @@ below). The result at the deadline is final: `red` if the current head has
 a failed check (even while a repair's check is still running), `timeout` if its checks are
 pending (counted as not green), unreadable, or all passing but not yet settled. A repair pushed
 after that is not gated: once every check on that head has passed it needs
-`gh pr merge --auto --match-head-commit <sha> <N>`. When the
+`gh pr merge --auto --match-head-commit <sha> <N>` (with the repo's method flag, `--squash`,
+`--merge` or `--rebase`, in a direct-merge repo, which only `dependabot-auto-merge` serves). When the
 result is not green the PR gets one comment per head SHA naming the checks and saying how to
 arm: once every check on that head has passed, `gh pr merge --auto --match-head-commit <sha> <N>`. The dependabot job ignores its own check (it would wait on
 itself), mints the App token only after the gate, so the wait never spends the token's hour, and

@@ -172,7 +172,8 @@ jobs:
           # check, `timeout` if its checks are pending, unreadable, or all passing but
           # not yet settled. A repair pushed after that is not gated: once every
           # check on that head has passed it needs
-          # `gh pr merge --auto --match-head-commit <sha> <N>`.
+          # `gh pr merge --auto --match-head-commit <sha> <N>`, with the repo's
+          # method flag (`--squash`, `--merge` or `--rebase`) in a direct-merge repo.
           timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"

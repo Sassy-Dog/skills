@@ -965,12 +965,16 @@ comment_exec_check() {
     return "$rc"
 }
 
-# arm_wording_check <template> <dep|cad|cg> — every message a rendered workflow
-# prints to a person (echo, ::error::, ::notice::, a comment body), #720. None says
-# re-arm, and every `gh pr merge --auto` inside one is the bound form with the
-# every-check wait on the same line; the direct-merge form keeps its method flag.
-# Executed commands (a line that starts with `gh pr merge`) are the arm steps' own,
-# pinned elsewhere. The floor is how many message lines the scan must find, so a
+# arm_wording_check <template> <dep|cad|cg> — the single-line messages a rendered
+# workflow prints to a person (echo, ::notice:: and ::error:: lines, comment bodies)
+# that name a `gh pr merge --auto` command, #720. None says re-arm anywhere in the
+# file, and every such command on such a line is the bound form with the every-check
+# wait on the same line; the direct-merge form keeps its method flag.
+# What it does NOT cover, by construction: a line that STARTS with `gh pr merge` is an
+# arm step's own executed command, pinned elsewhere, and so is the `::error::` text
+# after its `||` (those messages name no arm command today, and nothing here would
+# notice one that started to); a command split across two echo lines; and a command
+# built in a variable. The floor is how many message lines the scan must find, so a
 # reworded template cannot make it pass by matching nothing (impl 7, dep 2, cg 1).
 arm_wording_check() {
     local f="$1" which="$2" rc=0 msgs n floor

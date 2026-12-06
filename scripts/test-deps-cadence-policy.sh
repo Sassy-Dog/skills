@@ -2668,6 +2668,9 @@ echo "gh $*" >> "$GHS/log"
 case "$1 $2" in
   "api users/"*) echo 4242 ;;
   "api graphql")
+    # fail_dequeue_clears: the mutation reports failure, yet the PR ends out of the queue
+    # (someone else dequeued it): the push may go ahead, but the comment must not claim it.
+    if grep -q dequeuePullRequest <<<"$*" && [ -e "$GHS/fail_dequeue_clears" ]; then echo false > "$GHS/queued"; echo "dequeue failed" >&2; exit 1; fi
     if grep -q dequeuePullRequest <<<"$*"; then echo false > "$GHS/queued"; echo '{}'; exit 0; fi
     echo "PR_kwDO $(cat "$GHS/queued") $(cat "$GHS/armed")" ;;
   "pr merge")
@@ -2972,6 +2975,12 @@ STUBEOF
     grep -qF -- 'neither queued nor armed' "$GHS/comment" 2>/dev/null || cg_fail "a disable that failed: the comment does not fall back to 'nothing done'"
     grep -qF -- 'auto-merge disabled=false' "$CGW/out" || cg_fail "a disable that failed: the log claims a disable"
 
+    cg_push_repo push-failclearq true false; touch "$GHS/fail_dequeue_clears"
+    cg_run_push true || cg_fail "a dequeue that failed but left the PR out of the queue: the push step failed: $(tail -n1 "$CGW/out")"
+    if grep -qF -- 'dequeued' "$GHS/comment" 2>/dev/null; then cg_fail "a dequeue that failed: the comment claims it happened"; fi
+    grep -qF -- 'neither queued nor armed' "$GHS/comment" 2>/dev/null || cg_fail "a dequeue that failed: the comment does not fall back to 'nothing done'"
+    grep -qF -- 'dequeued=false' "$CGW/out" || cg_fail "a dequeue that failed: the log claims a dequeue"
+
     cg_push_repo push-faildisarm false true; touch "$GHS/fail_disable"
     if cg_run_push true; then cg_fail "a failed disarm did not fail the push step"; fi
     grep -qF "not pushing substantive generated code to an armed PR" "$CGW/out" || cg_fail "a failed disarm does not name the refusal"
@@ -3102,6 +3111,7 @@ cgmutate "the comment does not bind the arm command to the head" exec '--match-h
 cgmutate "the comment does not wait for every check" exec 'Once every check on' 'Once'
 cgmutate "the dequeue is not recorded" exec '                dequeued=true' '                :'
 cgmutate "the disable is not recorded" exec '                disabled=true' '                :'
+cgmutate "the dequeue is claimed before it succeeds" exec $'              if gh api graphql -f query=\'mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}\' -f id="$pr_id" >/dev/null; then\n                dequeued=true' $'              dequeued=true\n              if gh api graphql -f query=\'mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}\' -f id="$pr_id" >/dev/null; then\n                :'
 cgmutate "the disable is claimed before it succeeds" exec $'              if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then\n                disabled=true' $'              disabled=true\n              if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then\n                :'
 cgmutate "disarm skipped" exec 'if gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"; then' 'if true; then'
 cgmutate "disarm failure ignored" exec 'if [ "$queued" != false ] || [ "$armed" != false ]; then' 'if false; then'
