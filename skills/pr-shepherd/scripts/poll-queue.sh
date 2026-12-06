@@ -23,7 +23,7 @@
 #   {"prs":[{"pr":N,"result":"merged|ejected|not-enqueued|closed","queueEntryState":"..."}]}
 # "not-enqueued" is judged only from what THIS run saw: no removal event on the PR's timeline and
 # no queue entry on any tick. It cannot say WHY the enqueue did not happen (merge-shepherd.sh's
-# `BLOCKED BY GITHUB` line, exit 26, names GitHub's reason). The case it can misread: a
+# `BLOCKED BY GITHUB` line, exit 26, names GitHub's reason; its `EJECTED` line, exit 27, says the queue has removed the PR for failed checks twice at its head). The case it can misread: a
 # poller whose FIRST tick comes after the entry has already left the queue while the removal
 # event still lags (#234). Nothing was seen in the queue by this run and the timeline is still
 # empty, so a real eject or merge reads `not-enqueued`. (A long-ago eject is not this case: the

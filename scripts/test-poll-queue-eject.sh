@@ -307,6 +307,7 @@ all="$*"
 # MS_RATELIMIT=1 (#698): every state/head/rollup READ answers gh's rate-limit error body on STDOUT and exits
 # MS_RATELIMIT_RC (default 1; 0 models a body arriving with a success status). MS_HEAD_BODY does the same for
 # the head read alone, exiting MS_HEAD_BODY_RC.
+EH_EMPTY='{"data":{"repository":{"pullRequest":{"removed":{"nodes":[]},"commits":{"nodes":[]},"forces":{"nodes":[]}}}}}'
 RLBODY='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
 if [ -n "${MS_HEAD_BODY:-}" ]; then
     case "$all" in *headRefOid*) printf '%s' "$RLBODY"; exit "${MS_HEAD_BODY_RC:-1}" ;; esac
@@ -335,6 +336,11 @@ fi
 case "$1" in
     api)
         case "$all" in
+            # The eject-budget history read (#718). MS_HISTORY is the JSON it answers (default: no removals and no commits);
+            # MS_HISTORY_RC is its exit status; MS_HISTORY_BODY=1 answers the rate-limit error body instead.
+            *REMOVED_FROM_MERGE_QUEUE_EVENT*)
+                [ -z "${MS_HISTORY_BODY:-}" ] || { printf '%s' "$RLBODY"; exit "${MS_HISTORY_RC:-1}"; }
+                printf '%s\n' "${MS_HISTORY:-$EH_EMPTY}"; exit "${MS_HISTORY_RC:-0}" ;;
             *update-branch*)      [ "${MS_UPDATE_RC:-0}" = 0 ] && { echo '{}'; exit 0; }; echo "update refused" >&2; exit 1 ;;
             *enqueuePullRequest*)
                 # MS_LAG: the mutation succeeds but the queue entry is not visible yet (#592)
@@ -733,7 +739,7 @@ ms_mutant bound-run-arms-auto-fallback 'under --expected-head; re-run" >&2
 ms_mutant no-match-on-direct '          --match-head-commit "$EXPECTED_HEAD" 2>&1 >/dev/null)"; mg_rc=$?' '          2>&1 >/dev/null)"; mg_rc=$?'
 ms_mutant no-charset-check '*[!0-9a-f]*) echo' 'NEVER) echo'
 ms_mutant no-length-check '40|64) : ;;' '*) : ;;'
-ms_mutant 25-not-terminal '0|1|20|22|24|25|26) exit' '0|1|20|22|24|26) exit'
+ms_mutant 25-not-terminal '0|1|20|22|24|25|26|27) exit' '0|1|20|22|24|26|27) exit'
 ms_mutant empty-value-runs-unbound 'EXPECTED_HEAD="$2"; EXPECTED_HEAD_SET=1; shift 2' '[ -n "$2" ] && EXPECTED_HEAD_SET=1; EXPECTED_HEAD="$2"; shift 2'
 ms_mutant no-moved-check-after-bound-enqueue '      elif [ "$refused_head" != "$EXPECTED_HEAD" ]; then
         return 25' '      elif false; then
@@ -1585,7 +1591,7 @@ bl_mutant ratelimit-phrase-check-dropped ratephrase '    *RATE_LIMITED* | *'"'"'
 bl_mutant review-suffix-swapped-back review 'review required (reviewDecision=$rdec) $REVIEW_RULE"' 'review required (reviewDecision=$rdec) $BLOCKED_RULE"'
 bl_mutant transient-counts-as-refusal transient '  [ "$1" -ne 124 ] || return 1' '  true'
 bl_mutant unbound-probe-falls-back-to-auto refused '[ "$PROBE" = 1 ] && [ "$EXPECTED_HEAD_SET" != 1 ]' '[ "$PROBE" = 2 ]'
-bl_mutant exit-26-not-terminal watch '0|1|20|22|24|25|26) exit' '0|1|20|22|24|25) exit'
+bl_mutant exit-26-not-terminal watch '0|1|20|22|24|25|26|27) exit' '0|1|20|22|24|25|27) exit'
 bl_mutant cause-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"' 'echo "BLOCKED BY GITHUB — blocked $BLOCKED_RULE"'
 bl_mutant rerun-rule-dropped refused 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE $BLOCKED_RULE"' 'echo "BLOCKED BY GITHUB — $ENQ_CAUSE"'
 bl_mutant pending-clause-dropped pending '&& [ "${pend:-1}" -eq 0 ] && [ "${fails:-1}" -eq 0 ]; then' '&& [ "${fails:-1}" -eq 0 ]; then'
@@ -1750,6 +1756,149 @@ rl_mutant state-shape-dropped state '  [ -z "$extra" ] || return 1
 rl_mutant head-shape-dropped head "  grep -Eq '^([0-9a-f]{40}|[0-9a-f]{64})\$' <<<\"\$out\" || return 1" '  true'
 rl_mutant checks-shape-dropped checks "  grep -Eq '^[0-9]+ [0-9]+ [0-9]+\$' <<<\"\$out\" || return 1" '  true'
 rl_mutant checks-guard-dropped "checks blocked" '  if [ -z "${total:-}" ]; then' '  if false; then'
+
+# --- 12. merge-shepherd.sh: a failed-checks eject budget per head (issue #718) ---------
+# The merge queue removing a PR for failed checks leaves the PR head's own checks green (merge_group runs sit on
+# the queue's ref), so the PR is CLEAN and not queued again and the next pass re-enqueued it, without limit: 25
+# enqueues in 38 minutes on velovate, every one returned as the same 10/11 a healthy queued PR returns. The budget
+# is two failed-checks removals since the current head arrived, then exit 27 with no enqueue. Reuses part 7's stub,
+# whose history read answers MS_HISTORY. Shapes that stay with today's behaviour: one removal (the transient-eject
+# recovery), a head newer than the removals, a latest removal that is not failed checks, --direct. Shapes that
+# fail closed (11): an unreadable history, an error body, a malformed removal, and two failed-checks removals with
+# no readable arrival time. NOT covered: the BLOCKED probe's enqueue (unbudgeted by design), and a commit authored
+# before an earlier removal but pushed after it, which counts that removal (a false 27, never a missed one).
+echo "12. two failed-checks ejects at one head stop the re-enqueue, exit 27 (#718)" >&2
+eh_json() { # <arrival: commit date|-> <force-push date|-> <removal "time|reason">… — the history read's answer
+    local cd="$1" fd="$2"; shift 2
+    printf '%s\n' "$@" | jq -R -s --arg cd "$cd" --arg fd "$fd" '
+        {data:{repository:{pullRequest:{
+          removed:{nodes:(split("\n") | map(select(length > 0) | split("|") | {createdAt:.[0], reason:(if .[1] == "null" then null else .[1] end)}))},
+          commits:{nodes:(if $cd == "-" then [] else [{commit:{committedDate:$cd}}] end)},
+          forces:{nodes:(if $fd == "-" then [] else [{createdAt:$fd}] end)}}}}}'
+}
+EH_T1="2026-12-02T06:30:00Z"; EH_T2="2026-12-02T06:40:00Z"; EH_BEFORE="2026-12-02T06:00:00Z"; EH_AFTER="2026-12-02T07:00:00Z"
+eh_hist_calls() { grep -c REMOVED_FROM_MERGE_QUEUE_EVENT "$MS_CALLS" || true; }
+eh_no_enqueue() { ! grep -q 'enqueuePullRequest' "$MS_CALLS"; }
+eh_c_budget() { # two failed-checks removals after the head arrived: 27, no write
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two failed-checks ejects at this head: exit 27" 27
+    ms_expect "two ejects: no enqueue call" "$(eh_no_enqueue; echo $?)"
+    ms_expect "two ejects: the stable EJECTED line" "$(grep -q 'EJECTED — removed from the merge queue for failed checks 2 times at ' <<<"$MS_OUT"; echo $?)"
+    ms_expect "two ejects: no CLEAN-enqueuing line" "$(! grep -q 'CLEAN — enqueuing' <<<"$MS_OUT"; echo $?)"
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "two ejects, bound: exit 27" 27
+    ms_expect "two ejects, bound: no enqueue call" "$(eh_no_enqueue; echo $?)"
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|FAILED_CHECKS" "$EH_T2|Failed_Checks")" ms_run "$1" "$H1"
+    ms_rc "two ejects, reason in another case: exit 27" 27
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "2026-12-02T05:00:00Z|manual" "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "a manual removal before two failed ones does not reset the budget: exit 27" 27
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "2026-12-02T05:00:00Z|failed_checks" "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "three ejects, one of them before the head arrived: exit 27 on the two since" 27
+    ms_expect "three ejects, one before the head: the count names the two since" "$(grep -q 'failed checks 2 times' <<<"$MS_OUT"; echo $?)"
+}
+eh_c_once() { # one failed-checks removal: the transient-eject recovery stays
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "one failed-checks eject: re-enqueues (exit 10)" 10
+    ms_expect "one eject: the enqueue call was made" "$(grep -q 'enqueuePullRequest' "$MS_CALLS"; echo $?)"
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "2026-12-02T05:00:00Z|failed_checks" "$EH_T1|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two failed-checks ejects but only one since the head arrived: exit 10" 10
+}
+eh_c_newhead() { # two removals, then a new head
+    MS_HISTORY="$(eh_json "$EH_AFTER" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two ejects, then a newer commit: re-enqueues (exit 10)" 10
+    MS_HISTORY="$(eh_json "$EH_BEFORE" "$EH_AFTER" "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two ejects, then a force-push: re-enqueues (exit 10)" 10
+    MS_HISTORY="$(eh_json "$EH_AFTER" "$EH_BEFORE" "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two ejects, newer commit and older force-push: the later one wins (exit 10)" 10
+}
+eh_c_otherreason() { # the latest removal is not failed checks: today's behaviour
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|manual")" ms_run "$1" "$H1"
+    ms_rc "latest removal manual: re-enqueues (exit 10)" 10
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks" "2026-12-02T06:50:00Z|manual")" ms_run "$1" "$H1"
+    ms_rc "two failed then a manual removal: re-enqueues (exit 10)" 10
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|null")" ms_run "$1" "$H1"
+    ms_rc "latest removal with a null reason: re-enqueues (exit 10)" 10
+}
+eh_c_unreadable() { # fail closed: 11, no enqueue
+    MS_HISTORY_RC=1 ms_run "$1" "$H1"
+    ms_rc "history read fails: exit 11" 11
+    ms_expect "history read fails: no enqueue" "$(eh_no_enqueue; echo $?)"
+    ms_expect "history read fails: says so" "$(grep -q 'eject history unreadable' <<<"$MS_OUT"; echo $?)"
+    MS_HISTORY_BODY=1 MS_HISTORY_RC=0 ms_run "$1" "$H1"
+    ms_rc "history answers a rate-limit body (exit 0): exit 11" 11
+    ms_expect "rate-limit body (exit 0): no enqueue" "$(eh_no_enqueue; echo $?)"
+    MS_HISTORY_BODY=1 ms_run "$1" "$H1"
+    ms_rc "history answers a rate-limit body (exit 1): exit 11" 11
+    ms_expect "rate-limit body (exit 1): no enqueue" "$(eh_no_enqueue; echo $?)"
+    MS_HISTORY='{"data":{"repository":{"pullRequest":null}}}' ms_run "$1" "$H1"
+    ms_rc "history for a null pull request: exit 11" 11
+    MS_HISTORY='{"data":{"repository":{"pullRequest":{"removed":{"nodes":[{"createdAt":"yesterday","reason":"failed_checks"}]},"commits":{"nodes":[]},"forces":{"nodes":[]}}}}}' ms_run "$1" "$H1"
+    ms_rc "a removal with a malformed timestamp: exit 11" 11
+    MS_HISTORY='{"data":{"repository":{"pullRequest":{"removed":{"nodes":[{}]},"commits":{"nodes":[]},"forces":{"nodes":[]}}}}}' ms_run "$1" "$H1"
+    ms_rc "a removal node with no fields: exit 11" 11
+    MS_HISTORY='not json' ms_run "$1" "$H1"
+    ms_rc "history is not JSON: exit 11" 11
+    MS_HISTORY="$(eh_json - - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two failed ejects and no arrival time: exit 11" 11
+    ms_expect "two failed ejects and no arrival time: no enqueue" "$(eh_no_enqueue; echo $?)"
+    MS_HISTORY="$(eh_json "2026-12-02T06:00:00+01:00" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two failed ejects and a non-UTC arrival time: exit 11" 11
+    MS_HISTORY="$(eh_json - - "$EH_T1|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "one failed eject needs no arrival time: exit 10" 10
+}
+eh_c_watch() { # 27 is terminal: the loop does not poll on, and the history is read once
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1" --watch 5 --poll 1
+    ms_rc "--watch: 27 stops the loop" 27
+    ms_expect "--watch: no bounded-exit line" "$(! grep -q 'bounded-exit' <<<"$MS_OUT"; echo $?)"
+    ms_expect "--watch: the history was read once" "$([ "$(eh_hist_calls)" = 1 ]; echo $?)"
+}
+eh_c_direct() { # --direct has no queue: the budget is not read, the merge goes ahead
+    MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1" --direct
+    ms_rc "--direct with two ejects in the history: merges (exit 0)" 0
+    ms_expect "--direct: the history is never read" "$([ "$(eh_hist_calls)" = 0 ]; echo $?)"
+}
+EH_CASES="budget once newhead otherreason unreadable watch direct"
+eh_suite() { # <script> [case …]
+    local sc="$1" c cases; shift
+    cases="${*:-$EH_CASES}"
+    MS_FAILED=""
+    for c in $cases; do "eh_c_$c" "$sc"; done
+}
+eh_suite "$MS_SRC/merge-shepherd.sh"
+if [ -z "$MS_FAILED" ]; then ok "eject-budget cases all hold"; else bad "eject-budget cases failed:${MS_FAILED//|/
+    - }"; fi
+eh_mutant() { # <label> <case> <old text> <new text> — the mutated copy must fail the case that targets it
+    [ "${PREFLIGHT_BASH32_PASS:-}" = 1 ] && return 0   # the 3.2 pass runs the unmutated cases only (#690)
+    local label="$1" kill="$2" d="$MUT/eh-$1"
+    rm -rf "$d"; mkdir -p "$d"; cp "$MS_SRC"/*.sh "$d/"
+    if ! python3 -I -c '
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, "w").write(s.replace(old, new))
+' "$d/merge-shepherd.sh" "$3" "$4"; then
+        bad "eject-budget mutant '$label' did not apply (its anchor moved)"; return
+    fi
+    if ! bash -n "$d/merge-shepherd.sh" 2>/dev/null; then
+        bad "eject-budget mutant '$label' did not apply (the mutated copy does not parse)"; return
+    fi
+    eh_suite "$d/merge-shepherd.sh" $kill
+    if [ -n "$MS_FAILED" ]; then ok "eject-budget mutant '$label' fails case(s) $kill"
+    else bad "eject-budget mutant '$label' passes case(s) $kill — its case is vacuous"; fi
+}
+eh_mutant guard-removed budget 'if [ "${n_ejected:-0}" -ge "$EJECT_LIMIT" ] && [ "${latest_failed:-0}" = 1 ]; then' 'if false; then'
+eh_mutant limit-of-three budget 'EJECT_LIMIT=2' 'EJECT_LIMIT=3'
+eh_mutant limit-of-one once 'EJECT_LIMIT=2' 'EJECT_LIMIT=1'
+eh_mutant latest-clause-dropped otherreason ' && [ "${latest_failed:-0}" = 1 ]; then' '; then'
+eh_mutant arrival-ignored "newhead once" '| map(select(.createdAt > $arrived))' '| map(select(true))'
+eh_mutant arrival-max-becomes-min newhead '| ($arr | max) as $arrived' '| ($arr | min) as $arrived'
+eh_mutant reason-case-sensitive budget '((.reason // "") | ascii_downcase) == "failed_checks"' '(.reason // "") == "failed_checks"'
+eh_mutant unreadable-proceeds unreadable 'if ! hist="$(eject_history)"; then' 'if false; then'
+eh_mutant shape-check-dropped unreadable 'def must(c): if c then . else error("shape") end;' 'def must(c): .;'
+eh_mutant arrival-demand-dropped unreadable '| must(($arr | length) > 0 and ($arr | all(zt)))' ''
+eh_mutant 27-not-terminal watch '0|1|20|22|24|25|26|27) exit' '0|1|20|22|24|25|26) exit'
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

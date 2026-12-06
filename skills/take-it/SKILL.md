@@ -667,6 +667,13 @@ hold the PR for a human; a `review required` line goes straight to a human, with
 Report the cause by name and hold the PR; do not demote, spend no recovery, and do not count it as a
 re-review.
 
+**An exit `27` whose stdout carries `EJECTED — <cause>` is a red PR, on EITHER site (#718).** The merge
+queue removed the PR for failed checks twice at this head and `merge-shepherd.sh` enqueued nothing. The rule
+and its mechanism are `pr-shepherd`'s `EJECTED` paragraph, the one home. This site's own action: report the
+line and hold the PR; do not demote it, spend no recovery, or count it as a re-review, and do not re-run the
+shepherd for it until its head is not the one the line names. A new head goes back through review like any
+other.
+
 ### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
 
 **A Blocking review finding has no retry cap, on either `review_site`.** The coordinator keeps going
@@ -1058,6 +1065,9 @@ If `sassy-dog:pr-shepherd` is not in your available skills, STOP and tell the us
 the plugin (`claude plugin install sassy-dog`) — do not improvise the merge loop from memory.
 
 Run the coordinator synchronously; backgrounding it orphans PRs at "checks pending".
+Never wrap `merge-shepherd.sh` in a `for`/`while` loop that re-invokes it, least of all in the background: the
+wrapper overwrites its own log and outlives the coordinator's view, so a PR the queue keeps ejecting looks like one
+that is merely waiting (#718). One `--watch` run per PR per pass is the bounded form.
 Release non-Claude checkout ownership only after all local coordinator work, following the
 reference's release contract; a release refusal is a visible hold, never successful cleanup.
 
