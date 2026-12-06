@@ -29,7 +29,10 @@ global hook because a global one fires uselessly in repos whose stack it doesn't
    extracts the edited file path, and routes by extension to the tools the repo actually has.
    Contract: **formatters fix silently (exit 0); linters with unfixable findings exit 2** so the
    harness feeds the findings straight back for an immediate fix — defects surface at edit time,
-   not in the PR review loop.
+   not in the PR review loop. Only a linter's own findings exit (1) blocks; any other non-zero
+   exit (a bad config, an unreadable file) and shellcheck's SC1071 (a non-sh script named `*.sh`)
+   pass, because no edit to the file clears them. The probe does not count this skill's own
+   `sassydog-*.sh` hooks as tracked shell.
 2. **`.claude/hooks/sassydog-artifact-guard.sh`** — a stray-artifact guard rendered from
    `references/templates/sassydog-artifact-guard.template.sh`. Stack-agnostic, so it is always
    generated and has no conditional blocks. It keeps screenshots and other throwaway binaries out
