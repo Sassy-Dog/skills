@@ -668,8 +668,7 @@ Report the cause by name and hold the PR; do not demote, spend no recovery, and 
 re-review.
 
 **An exit `27` whose stdout carries `EJECTED — <cause>` is a hold, not a failure to fix, on EITHER site (#718).** What a coordinator does and does not do is
-`pr-shepherd`'s `EJECTED` paragraph, the one home; this site adds nothing to it. A pass re-runs its bound hand-off as for any other hold
-(a `27` makes no write) and reports the line.
+`pr-shepherd`'s `EJECTED` paragraph, the one home.
 
 ### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
 

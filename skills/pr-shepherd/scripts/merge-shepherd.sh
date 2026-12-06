@@ -103,7 +103,7 @@
 #             pr-shepherd's SKILL.md `BLOCKED` paragraph's, and this script's
 #             mechanism is the BLOCKED WITH GREEN CHECKS paragraph below)
 #             · 27 the merge queue removed the PR for failed checks twice at the
-#             current head (queue mode; no enqueue; prints `EJECTED — …`; the
+#             current head, the latest removal being one (queue mode; no enqueue; prints `EJECTED — …`; the
 #             caller rule is pr-shepherd's SKILL.md `EJECTED` paragraph's, and
 #             this script's mechanism is the EJECT BUDGET paragraph below)
 #             · 1 usage/error/closed, or (--direct) a repo that allows no
