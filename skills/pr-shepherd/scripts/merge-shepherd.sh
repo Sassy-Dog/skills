@@ -102,6 +102,10 @@
 #             mode; prints `BLOCKED BY GITHUB — <cause>`; the re-run rule is
 #             pr-shepherd's SKILL.md `BLOCKED` paragraph's, and this script's
 #             mechanism is the BLOCKED WITH GREEN CHECKS paragraph below)
+#             · 27 the merge queue removed the PR for failed checks twice at the
+#             current head, the latest removal being one (queue mode; no enqueue; prints `EJECTED — …`; the
+#             caller rule is pr-shepherd's SKILL.md `EJECTED` paragraph's, and
+#             this script's mechanism is the EJECT BUDGET paragraph below)
 #             · 1 usage/error/closed, or (--direct) a repo that allows no
 #             merge method at all
 #   The post-merge local teardown first runs checkout-guard.sh `check` (#486): a
@@ -224,13 +228,34 @@
 # SINGLE-WRITER CONTRACT: one owner per PR. Never point this writer and a
 # watcher session — or two writers — at the same PR from different sessions.
 #
-# NOTE on queue ejects: a stateless run cannot distinguish "ejected from the
-# queue" from "never enqueued" (head-commit checks stay green either way), so
-# an ejected-but-CLEAN PR is simply re-enqueued on the next pass — the right
-# recovery for transient/false ejects. A PR that keeps failing merge_group
-# checks on the rebased ref will ping-pong; that needs a human (rebase +
-# regenerate — see references/merge-queue.md "Eject recovery", and
-# poll-queue.sh for eject-aware watching).
+# NOTE on queue ejects: a stateless run cannot see an eviction in the PR head's own
+# checks (they stay green; `merge_group` runs sit on the queue's ref), so an
+# ejected-but-CLEAN PR is re-enqueued on the next pass: the right recovery for a
+# transient or false eject. See references/merge-queue.md "Eject recovery", and
+# poll-queue.sh for eject-aware watching.
+#
+# EJECT BUDGET (#718): a PR whose merge_group checks fail deterministically would
+# ping-pong in and out of the queue, every pass returning the same 10/11 a healthy
+# queued PR does. So before the CLEAN enqueue (queue mode only) the PR's
+# RemovedFromMergeQueueEvents are read (`eject_history`): with 2 or more removals for
+# `failed_checks` since the current head arrived, AND the latest removal of all being
+# one (a `manual` dequeue is a human acting, so today's re-enqueue stands), nothing is
+# enqueued: `EJECTED — … at <head>`, exit 27, terminal for --watch. One such removal still
+# re-enqueues, which keeps the transient-eject recovery. "Since the head arrived" is
+# the later of the newest PullRequestCommit's committedDate and the newest
+# HeadRefForcePushedEvent's createdAt, because the removal event's `beforeCommit` is
+# not the PR head. committedDate is set by the client, which errs in both directions:
+# one authored while the old head was still queued and pushed later can count that
+# head's removals toward the new one (a false 27; a human clears it by enqueueing by
+# hand), and a forward-dated committer date (clock skew, a pinned GIT_COMMITTER_DATE)
+# puts the arrival after the real removals, so the budget never fires. The history is read as ONE query and
+# fails closed (exit 11, no enqueue) when it cannot be read or does not validate
+# (an error body, a missing field, a timestamp that is not UTC `Z` form); the head's
+# arrival time is demanded only once two failed-checks removals exist, so a PR with
+# no eject history needs nothing but the removal list. Both enqueue sites run the same
+# gate (`eject_gate`): the CLEAN enqueue and the BLOCKED probe's, since a PR GitHub
+# holds BLOCKED can still enqueue and be ejected. An answer that is not "<count> <0|1>"
+# (an empty body included) is unreadable.
 #
 # Requires the sibling gh-retry.sh (transient/non-transient retry split) —
 # copy both files together if lifting this script out of the plugin.
@@ -739,6 +764,65 @@ stack_gate() {
   return 0
 }
 
+# Failed-checks removals since the current head arrived (#718; EJECT BUDGET above). Prints
+# "<count> <latest removal was failed_checks: 1|0>" and returns 0; returns 1 when the
+# history cannot be read or does not validate (the caller fails closed). One GraphQL
+# read, validated in jq: `error` on any shape drift, so a rate-limit or errors body (which
+# has no .data.repository.pullRequest) is unreadable, never an empty history.
+EJECT_LIMIT=2
+eject_history() {
+  local out res
+  out="$(gh api graphql \
+    -f query='query($owner:String!,$name:String!,$pr:Int!){
+        repository(owner:$owner,name:$name){pullRequest(number:$pr){
+          removed: timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT], last:50){
+            nodes{ ... on RemovedFromMergeQueueEvent { createdAt reason } }}
+          commits: timelineItems(itemTypes:[PULL_REQUEST_COMMIT], last:1){
+            nodes{ ... on PullRequestCommit { commit { committedDate } } }}
+          forces: timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT], last:1){
+            nodes{ ... on HeadRefForcePushedEvent { createdAt } }}}}}' \
+    -f owner="$OWNER" -f name="$NAME" -F pr="$PR" 2>/dev/null)" || return 1
+  res="$(jq -r --argjson limit "$EJECT_LIMIT" '
+    def zt: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+    def must(c): if c then . else error("shape") end;
+    def failed: ((.reason // "") | ascii_downcase) == "failed_checks";
+    .data.repository.pullRequest as $p
+    | must($p | type == "object")
+    | must([$p.removed.nodes, $p.commits.nodes, $p.forces.nodes] | all(type == "array"))
+    | must($p.removed.nodes | all(type == "object" and (.createdAt | zt) and (.reason == null or (.reason | type) == "string")))
+    | ($p.removed.nodes | sort_by(.createdAt)) as $sorted
+    | ($sorted | map(select(failed))) as $failed
+    | (if ($sorted | length) > 0 and ($sorted | last | failed) then 1 else 0 end) as $latest
+    | if ($failed | length) < $limit then "\($failed | length) \($latest)"
+      else
+        ([$p.commits.nodes[] | .commit.committedDate] + [$p.forces.nodes[] | .createdAt]) as $arr
+        | must(($arr | length) > 0 and ($arr | all(zt)))
+        | ($arr | max) as $arrived
+        | "\($failed | map(select(.createdAt > $arrived)) | length) \($latest)"
+      end' <<<"$out" 2>/dev/null)" || return 1
+  # Two numbers or nothing: jq prints nothing and exits 0 on an empty body (#718).
+  grep -Eq '^[0-9]+ [01]$' <<<"$res" || return 1
+  printf '%s\n' "$res"
+}
+
+# The budget gate for BOTH enqueue sites. Returns 0 proceed · 11 unreadable (nothing is
+# enqueued) · 27 spent. An unreadable head on the 27 path is 11 too: no placeholder head.
+eject_gate() {
+  local hist n latest head
+  if ! hist="$(eject_history)"; then
+    echo "eject history unreadable (transient) — not enqueueing this pass"; return 11
+  fi
+  read -r n latest <<<"$hist"
+  if [ "$n" -ge "$EJECT_LIMIT" ] && [ "$latest" = 1 ]; then
+    if ! head="$(pr_head)"; then
+      echo "head unreadable (transient) — not reporting EJECTED this pass"; return 11
+    fi
+    echo "EJECTED — removed from the merge queue for failed checks $n times at $head; not enqueueing again (push a fix, or decide by hand)"
+    return 27
+  fi
+  return 0
+}
+
 # The suffix of the refusal's BLOCKED BY GITHUB line (#678): the re-run rule, stated
 # in pr-shepherd's SKILL.md `BLOCKED` paragraph. The review-required line prints
 # REVIEW_RULE instead.
@@ -882,6 +966,9 @@ advance() { # one idempotent step against live state
       [ -n "$direct_cause" ] && echo "DIRECT MERGE FAILED — $direct_cause (re-run, and if the next pass prints this again a human merges it)"
       echo "  merge not confirmed — re-run"; return 11
     fi
+    # Eject budget (#718): after the DIRECT branch (which returned), so queue mode only.
+    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
     echo "CLEAN — enqueuing (GraphQL enqueuePullRequest)"
     enqueue; erc=$?
     if [ "$erc" -eq 25 ]; then
@@ -915,6 +1002,9 @@ advance() { # one idempotent step against live state
         echo "BLOCKED BY GITHUB — review required (reviewDecision=$rdec) $REVIEW_RULE"
         return 26 ;;
     esac
+    # The probe's enqueue can take: the same eject budget applies (#718).
+    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
     echo "BLOCKED — all checks green, GitHub holds the PR; asking GitHub why (enqueue attempt)"
     PROBE=1; enqueue; erc=$?; PROBE=0
     if [ "$erc" -eq 25 ]; then
@@ -944,7 +1034,8 @@ while :; do
   # 23 (blocked by a lower stack layer) is deliberately NOT terminal — it
   # clears on its own once the layer below merges. 24 needs a human, so it stops.
   # 25 (head moved) is terminal for THIS run: the caller must re-review first.
-  case "$rc" in 0|1|20|22|24|25|26) exit "$rc" ;; esac    # terminal — stop
+  # 27 (ejected for failed checks twice) is terminal: a re-run at the same head only reaches 27 again.
+  case "$rc" in 0|1|20|22|24|25|26|27) exit "$rc" ;; esac    # terminal — stop
   [ "$WATCH" -le 0 ] && exit "$rc"               # single-shot
   [ "$SECONDS" -ge "$deadline" ] && { echo "[bounded-exit] still in-flight — re-run to resume"; exit "$rc"; }
   sleep "$POLL"
