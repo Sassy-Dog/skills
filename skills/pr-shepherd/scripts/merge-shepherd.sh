@@ -244,14 +244,18 @@
 # re-enqueues, which keeps the transient-eject recovery. "Since the head arrived" is
 # the later of the newest PullRequestCommit's committedDate and the newest
 # HeadRefForcePushedEvent's createdAt, because the removal event's `beforeCommit` is
-# not the PR head. committedDate can precede the push, so a commit authored while
-# the old head was still queued can count that head's removals toward the new one: a
-# false 27 (a human decides), never a missed one. The history is read as ONE query and
+# not the PR head. committedDate is set by the client, which errs in both directions:
+# one authored while the old head was still queued and pushed later can count that
+# head's removals toward the new one (a false 27; a human clears it by enqueueing by
+# hand), and a forward-dated committer date (clock skew, a pinned GIT_COMMITTER_DATE)
+# puts the arrival after the real removals, so the budget never fires. The history is read as ONE query and
 # fails closed (exit 11, no enqueue) when it cannot be read or does not validate
 # (an error body, a missing field, a timestamp that is not UTC `Z` form); the head's
 # arrival time is demanded only once two failed-checks removals exist, so a PR with
-# no eject history needs nothing but the removal list. The BLOCKED probe's enqueue is
-# not budgeted: it only runs while GitHub holds the PR BLOCKED, and it is not the loop.
+# no eject history needs nothing but the removal list. Both enqueue sites run the same
+# gate (`eject_gate`): the CLEAN enqueue and the BLOCKED probe's, since a PR GitHub
+# holds BLOCKED can still enqueue and be ejected. An answer that is not "<count> <0|1>"
+# (an empty body included) is unreadable.
 #
 # Requires the sibling gh-retry.sh (transient/non-transient retry split) —
 # copy both files together if lifting this script out of the plugin.
@@ -767,7 +771,7 @@ stack_gate() {
 # has no .data.repository.pullRequest) is unreadable, never an empty history.
 EJECT_LIMIT=2
 eject_history() {
-  local out
+  local out res
   out="$(gh api graphql \
     -f query='query($owner:String!,$name:String!,$pr:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$pr){
@@ -778,7 +782,7 @@ eject_history() {
           forces: timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT], last:1){
             nodes{ ... on HeadRefForcePushedEvent { createdAt } }}}}}' \
     -f owner="$OWNER" -f name="$NAME" -F pr="$PR" 2>/dev/null)" || return 1
-  jq -r --argjson limit "$EJECT_LIMIT" '
+  res="$(jq -r --argjson limit "$EJECT_LIMIT" '
     def zt: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
     def must(c): if c then . else error("shape") end;
     def failed: ((.reason // "") | ascii_downcase) == "failed_checks";
@@ -795,7 +799,28 @@ eject_history() {
         | must(($arr | length) > 0 and ($arr | all(zt)))
         | ($arr | max) as $arrived
         | "\($failed | map(select(.createdAt > $arrived)) | length) \($latest)"
-      end' <<<"$out" 2>/dev/null
+      end' <<<"$out" 2>/dev/null)" || return 1
+  # Two numbers or nothing: jq prints nothing and exits 0 on an empty body (#718).
+  grep -Eq '^[0-9]+ [01]$' <<<"$res" || return 1
+  printf '%s\n' "$res"
+}
+
+# The budget gate for BOTH enqueue sites. Returns 0 proceed · 11 unreadable (nothing is
+# enqueued) · 27 spent. An unreadable head on the 27 path is 11 too: no placeholder head.
+eject_gate() {
+  local hist n latest head
+  if ! hist="$(eject_history)"; then
+    echo "eject history unreadable (transient) — not enqueueing this pass"; return 11
+  fi
+  read -r n latest <<<"$hist"
+  if [ "$n" -ge "$EJECT_LIMIT" ] && [ "$latest" = 1 ]; then
+    if ! head="$(pr_head)"; then
+      echo "head unreadable (transient) — not reporting EJECTED this pass"; return 11
+    fi
+    echo "EJECTED — removed from the merge queue for failed checks $n times at $head; not enqueueing again (push a fix, or decide by hand)"
+    return 27
+  fi
+  return 0
 }
 
 # The suffix of the refusal's BLOCKED BY GITHUB line (#678): the re-run rule, stated
@@ -807,7 +832,7 @@ BLOCKED_RULE="(re-run once, since a refusal can come from a required check that 
 REVIEW_RULE="(only an approving review, or resolving the requested changes, clears this; a re-run will not; hold the PR for a human)"
 
 advance() { # one idempotent step against live state
-  local st ms inq fails pend total grc bb live_head erc method mrc rdec hist n_ejected latest_failed eh_head
+  local st ms inq fails pend total grc bb live_head erc method mrc rdec
   read -r st ms inq <<<"$(pr_state)"
   [ -z "$st" ] && { echo "state unavailable (transient) — retry later"; return 11; }
   case "$st" in
@@ -942,15 +967,8 @@ advance() { # one idempotent step against live state
       echo "  merge not confirmed — re-run"; return 11
     fi
     # Eject budget (#718): after the DIRECT branch (which returned), so queue mode only.
-    if ! hist="$(eject_history)"; then
-      echo "eject history unreadable (transient) — not enqueueing this pass"; return 11
-    fi
-    read -r n_ejected latest_failed <<<"$hist"
-    if [ "${n_ejected:-0}" -ge "$EJECT_LIMIT" ] && [ "${latest_failed:-0}" = 1 ]; then
-      eh_head="$(pr_head)"
-      echo "EJECTED — removed from the merge queue for failed checks $n_ejected times at ${eh_head:-the current head}; not enqueueing again (push a fix, or decide by hand)"
-      return 27
-    fi
+    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
     echo "CLEAN — enqueuing (GraphQL enqueuePullRequest)"
     enqueue; erc=$?
     if [ "$erc" -eq 25 ]; then
@@ -984,6 +1002,9 @@ advance() { # one idempotent step against live state
         echo "BLOCKED BY GITHUB — review required (reviewDecision=$rdec) $REVIEW_RULE"
         return 26 ;;
     esac
+    # The probe's enqueue can take: the same eject budget applies (#718).
+    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
     echo "BLOCKED — all checks green, GitHub holds the PR; asking GitHub why (enqueue attempt)"
     PROBE=1; enqueue; erc=$?; PROBE=0
     if [ "$erc" -eq 25 ]; then

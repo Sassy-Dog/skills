@@ -340,6 +340,7 @@ case "$1" in
             # MS_HISTORY_RC is its exit status; MS_HISTORY_BODY=1 answers the rate-limit error body instead.
             *REMOVED_FROM_MERGE_QUEUE_EVENT*)
                 [ -z "${MS_HISTORY_BODY:-}" ] || { printf '%s' "$RLBODY"; exit "${MS_HISTORY_RC:-1}"; }
+                [ -z "${MS_HISTORY_EMPTY:-}" ] || exit "${MS_HISTORY_RC:-0}"
                 printf '%s\n' "${MS_HISTORY:-$EH_EMPTY}"; exit "${MS_HISTORY_RC:-0}" ;;
             *update-branch*)      [ "${MS_UPDATE_RC:-0}" = 0 ] && { echo '{}'; exit 0; }; echo "update refused" >&2; exit 1 ;;
             *enqueuePullRequest*)
@@ -1765,8 +1766,10 @@ rl_mutant checks-guard-dropped "checks blocked" '  if [ -z "${total:-}" ]; then'
 # whose history read answers MS_HISTORY. Shapes that stay with today's behaviour: one removal (the transient-eject
 # recovery), a head newer than the removals, a latest removal that is not failed checks, --direct. Shapes that
 # fail closed (11): an unreadable history, an error body, a malformed removal, and two failed-checks removals with
-# no readable arrival time. NOT covered: the BLOCKED probe's enqueue (unbudgeted by design), and a commit authored
-# before an earlier removal but pushed after it, which counts that removal (a false 27, never a missed one).
+# no readable arrival time, or an empty body with a success status. The BLOCKED probe's enqueue runs the same gate.
+# NOT covered, because committedDate is set by the client: a commit authored before an earlier removal but pushed
+# after it counts that removal (a false 27), and a forward-dated committer date puts the arrival after the real
+# removals, so the budget never fires (a missed 27). Nor is sort_by(createdAt) given an out-of-order fixture.
 echo "12. two failed-checks ejects at one head stop the re-enqueue, exit 27 (#718)" >&2
 eh_json() { # <arrival: commit date|-> <force-push date|-> <removal "time|reason">… — the history read's answer
     local cd="$1" fd="$2"; shift 2
@@ -1845,6 +1848,28 @@ eh_c_unreadable() { # fail closed: 11, no enqueue
     ms_rc "two failed ejects and a non-UTC arrival time: exit 11" 11
     MS_HISTORY="$(eh_json - - "$EH_T1|failed_checks")" ms_run "$1" "$H1"
     ms_rc "one failed eject needs no arrival time: exit 10" 10
+    MS_HISTORY_EMPTY=1 ms_run "$1" "$H1"
+    ms_rc "history answers an empty body with exit 0: exit 11" 11
+    ms_expect "empty body (exit 0): no enqueue" "$(eh_no_enqueue; echo $?)"
+    MS_HISTORY_EMPTY=1 ms_run "$1" "$H1" --expected-head "$H1"
+    ms_rc "empty body (exit 0), bound: exit 11" 11
+    ms_expect "empty body (exit 0), bound: no enqueue" "$(eh_no_enqueue; echo $?)"
+}
+eh_c_nohead() { # the budget is spent but the head cannot be read: 11, no placeholder head, no enqueue
+    MS_HEAD_RC=1 MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "two ejects, head unreadable: exit 11 (not 27)" 11
+    ms_expect "two ejects, head unreadable: no EJECTED line with a placeholder head" "$(! grep -q 'EJECTED —' <<<"$MS_OUT"; echo $?)"
+    ms_expect "two ejects, head unreadable: no enqueue" "$(eh_no_enqueue; echo $?)"
+}
+eh_c_probe() { # the BLOCKED probe's enqueue is budgeted too
+    MS_INIT_STATE="OPEN BLOCKED false" MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "BLOCKED, two ejects: exit 27" 27
+    ms_expect "BLOCKED, two ejects: the probe enqueue is never made" "$(eh_no_enqueue; echo $?)"
+    MS_INIT_STATE="OPEN BLOCKED false" MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks")" ms_run "$1" "$H1"
+    ms_rc "BLOCKED, one eject: the probe enqueues (exit 10)" 10
+    MS_INIT_STATE="OPEN BLOCKED false" MS_HISTORY_RC=1 ms_run "$1" "$H1"
+    ms_rc "BLOCKED, history unreadable: exit 11" 11
+    ms_expect "BLOCKED, history unreadable: no enqueue" "$(eh_no_enqueue; echo $?)"
 }
 eh_c_watch() { # 27 is terminal: the loop does not poll on, and the history is read once
     MS_HISTORY="$(eh_json "$EH_BEFORE" - "$EH_T1|failed_checks" "$EH_T2|failed_checks")" ms_run "$1" "$H1" --watch 5 --poll 1
@@ -1857,7 +1882,7 @@ eh_c_direct() { # --direct has no queue: the budget is not read, the merge goes 
     ms_rc "--direct with two ejects in the history: merges (exit 0)" 0
     ms_expect "--direct: the history is never read" "$([ "$(eh_hist_calls)" = 0 ]; echo $?)"
 }
-EH_CASES="budget once newhead otherreason unreadable watch direct"
+EH_CASES="budget once newhead otherreason unreadable nohead probe watch direct"
 eh_suite() { # <script> [case …]
     local sc="$1" c cases; shift
     cases="${*:-$EH_CASES}"
@@ -1888,16 +1913,24 @@ open(p, "w").write(s.replace(old, new))
     if [ -n "$MS_FAILED" ]; then ok "eject-budget mutant '$label' fails case(s) $kill"
     else bad "eject-budget mutant '$label' passes case(s) $kill — its case is vacuous"; fi
 }
-eh_mutant guard-removed budget 'if [ "${n_ejected:-0}" -ge "$EJECT_LIMIT" ] && [ "${latest_failed:-0}" = 1 ]; then' 'if false; then'
+eh_mutant guard-removed budget 'if [ "$n" -ge "$EJECT_LIMIT" ] && [ "$latest" = 1 ]; then' 'if false; then'
 eh_mutant limit-of-three budget 'EJECT_LIMIT=2' 'EJECT_LIMIT=3'
 eh_mutant limit-of-one once 'EJECT_LIMIT=2' 'EJECT_LIMIT=1'
-eh_mutant latest-clause-dropped otherreason ' && [ "${latest_failed:-0}" = 1 ]; then' '; then'
+eh_mutant latest-clause-dropped otherreason ' && [ "$latest" = 1 ]; then' '; then'
 eh_mutant arrival-ignored "newhead once" '| map(select(.createdAt > $arrived))' '| map(select(true))'
 eh_mutant arrival-max-becomes-min newhead '| ($arr | max) as $arrived' '| ($arr | min) as $arrived'
 eh_mutant reason-case-sensitive budget '((.reason // "") | ascii_downcase) == "failed_checks"' '(.reason // "") == "failed_checks"'
 eh_mutant unreadable-proceeds unreadable 'if ! hist="$(eject_history)"; then' 'if false; then'
 eh_mutant shape-check-dropped unreadable 'def must(c): if c then . else error("shape") end;' 'def must(c): .;'
 eh_mutant arrival-demand-dropped unreadable '| must(($arr | length) > 0 and ($arr | all(zt)))' ''
+eh_mutant empty-body-accepted unreadable "  grep -Eq '^[0-9]+ [01]\$' <<<\"\$res\" || return 1" '  true'
+eh_mutant placeholder-head nohead '    if ! head="$(pr_head)"; then' '    if ! head="$(pr_head)" && false; then'
+eh_mutant clean-gate-removed budget '    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
+    echo "CLEAN — enqueuing' '    echo "CLEAN — enqueuing'
+eh_mutant probe-gate-removed probe '    eject_gate; grc=$?
+    [ "$grc" -ne 0 ] && return "$grc"
+    echo "BLOCKED — all checks green' '    echo "BLOCKED — all checks green'
 eh_mutant 27-not-terminal watch '0|1|20|22|24|25|26|27) exit' '0|1|20|22|24|25|26) exit'
 
 # ------------------------------------------------------------------------------

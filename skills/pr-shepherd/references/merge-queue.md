@@ -76,7 +76,7 @@ Don't hand-roll the loop — improvised versions tend to poll only for `MERGED` 
 
 The queue rebuilds each queued PR onto the real tip (main + earlier-queued entries) and re-runs required checks there. A PR that was green standalone can fail on the rebased ref (stale codegen, migration ordering — see `serialization.md`). Recovery: rebase the PR onto the new main, re-run the repo's regeneration step so generated artifacts reflect the *union* state, `git push --force-with-lease`, re-enqueue. If a sub-agent still holds the PR's worktree and context, delegate the recovery to it.
 
-`merge-shepherd.sh` re-enqueues an ejected PR once, because one eject can be transient; a second removal for failed checks at the same head exits `27` (`EJECTED`) with nothing enqueued. That means the checks fail on the rebased ref for a reason a retry will not change, so do the recovery above rather than re-running the shepherd. A new head resets the budget. The rule and what a caller does with `27` are `SKILL.md`'s `EJECTED` paragraph.
+`merge-shepherd.sh` re-enqueues an ejected PR once, because one eject can be transient. A second removal for failed checks at the same head, with that removal the latest (a manual dequeue after them still re-enqueues), exits `27` (`EJECTED`) with nothing enqueued. That usually means the checks fail on the rebased ref for a reason a retry will not change, so do the recovery above. An infrastructure cause (a `merge_group` runner outage, a red base spanning two queue cycles) can produce `27` too: once it is cleared, enqueueing by hand is the sanctioned reset at an unchanged head. A new head resets the budget. The rule and what a caller does with `27` are `SKILL.md`'s `EJECTED` paragraph.
 
 ### Stuck-lock note
 

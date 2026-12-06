@@ -667,12 +667,9 @@ hold the PR for a human; a `review required` line goes straight to a human, with
 Report the cause by name and hold the PR; do not demote, spend no recovery, and do not count it as a
 re-review.
 
-**An exit `27` whose stdout carries `EJECTED — <cause>` is a red PR, on EITHER site (#718).** The merge
-queue removed the PR for failed checks twice at this head and `merge-shepherd.sh` enqueued nothing. The rule
-and its mechanism are `pr-shepherd`'s `EJECTED` paragraph, the one home. This site's own action: report the
-line and hold the PR; do not demote it, spend no recovery, or count it as a re-review, and do not re-run the
-shepherd for it until its head is not the one the line names. A new head goes back through review like any
-other.
+**An exit `27` whose stdout carries `EJECTED — <cause>` is a hold, not a failure to fix, on EITHER site (#718).** What a coordinator does and does not do is
+`pr-shepherd`'s `EJECTED` paragraph, the one home; this site adds nothing to it. A pass re-runs its bound hand-off as for any other hold
+(a `27` makes no write) and reports the line.
 
 ### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
 
