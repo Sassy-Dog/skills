@@ -1961,7 +1961,10 @@ jobs:
             exit 1
           fi
           held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$2 == s && $3 != "true"' <<<"$commits")"
-          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
+          if ! comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"; then
+            echo "::error::Could not read the comments of $PR_URL, so a codegen review hold cannot be announced; not enqueuing."
+            exit 1
+          fi
           if [ -n "$held" ]; then
             echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and, once every check on $GATE_SHA has passed, arms it with: gh pr merge --auto --match-head-commit $GATE_SHA $PR_URL"
             # The hold is silent unless codegen's own review comment, posted after its

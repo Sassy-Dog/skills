@@ -917,7 +917,7 @@ token's hour. The cadence enqueue step also fails closed on the codegen review h
 if every commit with the codegen subject carries the `Codegen-Review: not-required` trailer (a
 commit list it cannot read fails the step, and so does a list that does not END at the gated head,
 because a list read from a different head is no evidence about the gated one), and it still
-refuses a PR carrying codegen's review comment. A trailer hold with no codegen review comment on the PR also gets a comment of its own, through the same comment step (one per gated head, marker `codegen-hold`), because codegen posts that comment after its push and a failed post would otherwise leave the PR waiting with a green run and nothing said; the run stays green. The cadence enqueue step re-reads `headRefOid` and
+refuses a PR carrying codegen's review comment. A trailer hold with no codegen review comment on the PR also gets a comment of its own, through the same comment step (one per gated head, marker `codegen-hold`), because codegen posts that comment after its push and a failed post would otherwise leave the PR waiting with a green run and nothing said; the run stays green (an unreadable comment list fails the run with an `::error::` and still enqueues nothing). The cadence enqueue step re-reads `headRefOid` and
 refuses a head that is not the gated one, and its arm is bound to the gated head too:
 `gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL"`, still with no method flag, so a
 push that lands between the re-read and the arm is refused by GitHub (impl version 13, the same
@@ -975,8 +975,8 @@ for a repo whose own slow checks (a non-required end-to-end run, say) need more 
 `scripts/test-deps-cadence-render.sh`.
 
 **Re-render and ownership.** Both files carry the `generated-by:` marker, and each has its own
-`template-version` (`deps-cadence.yml` is `4`, `deps-cadence-impl.yml` is `14`, and the optional
-`deps-cadence-codegen.yml` is `6`). Impl history: impl version 1 ran on the fleet and minted the token first;
+`template-version` (`deps-cadence.yml` is `4`, `deps-cadence-impl.yml` is `16`, and the optional
+`deps-cadence-codegen.yml` is `7`). Impl history: impl version 1 ran on the fleet and minted the token first;
 impl version 2 ran the package managers and the token in one job; impl version 3 split the token from the
 package managers; impl version 4 adds the pub and cargo exact-pin section; impl version 5 passes the
 hook-disabling `nohooks` to the validator's `git ls-files -s`, the one git call in `open-pr` that
