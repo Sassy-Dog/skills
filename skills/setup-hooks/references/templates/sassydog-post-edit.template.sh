@@ -75,8 +75,11 @@ case "$file" in
         npx -y "markdownlint-cli2" --fix "$file" >/dev/null 2>&1 || true
 # {{IF:MARKDOWNLINT_BLOCKING}}
         out=$(npx -y "markdownlint-cli2" "$file" 2>&1); rc=$?
-        if [ "$rc" -eq 1 ]; then
-            lint_fail "markdownlint (unfixable)" "$(echo "$out" | grep -v '^npm')"
+        # npx that cannot fetch the package (offline) also exits 1, with only `npm ...`
+        # lines: nothing left after the filter means no findings, so do not block.
+        md_findings=$(printf '%s\n' "$out" | grep -v '^npm')
+        if [ "$rc" -eq 1 ] && [ -n "$md_findings" ]; then
+            lint_fail "markdownlint (unfixable)" "$md_findings"
         fi
 # {{ENDIF:MARKDOWNLINT_BLOCKING}}
         ;;

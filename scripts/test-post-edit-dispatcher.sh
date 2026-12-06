@@ -32,13 +32,16 @@
 # markdownlint and shellcheck routes each put back to "any non-zero exit blocks",
 # and the shellcheck SC1071 exemption removed.
 #
-# Not covered: npx itself failing with exit 1 (offline, registry down) is
-# indistinguishable from markdownlint's findings exit and still blocks; the
-# markdownlint route's "npm" output filter is untouched here.
+# npx that cannot fetch markdownlint-cli2 (offline, registry down) exits 1 with
+# only `npm ...` lines. The route filters those lines and blocks only when
+# something is left, so that case passes, and npm lines beside a real finding
+# still block. Mutant: the non-empty requirement removed.
 #
 # Scratch space only (its own mktemp -d): no network, no repo mutation, no fixed
 # path, so it is safe beside every other gate.
 set -uo pipefail
+# The real-shellcheck rows must not inherit the caller's options; the --bogus row sets its own.
+unset SHELLCHECK_OPTS
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEMPLATE="$ROOT/skills/setup-hooks/references/templates/sassydog-post-edit.template.sh"
@@ -103,6 +106,10 @@ matrix() {
             [ "$got" = "$want" ] || echo "FAIL $name linter exit $rc -> hook exit $got, want $want"
         done
     done
+    got=$(run_case "$s" "$STUBS" "$TARGETS/a.md" STUB_RC=1 STUB_OUT="npm error code ENOTFOUND"$'\n'"npm error network offline")
+    [ "$got" = 0 ] || echo "FAIL markdownlint exit 1 with only npm lines -> hook exit $got, want 0"
+    got=$(run_case "$s" "$STUBS" "$TARGETS/a.md" STUB_RC=1 STUB_OUT="npm warn x"$'\n'"a.md:1 MD041 first line")
+    [ "$got" = 2 ] || echo "FAIL markdownlint exit 1 with npm lines and a finding -> hook exit $got, want 2"
     got=$(run_case "$s" "$STUBS" "$TARGETS/a.sh" STUB_RC=1 STUB_OUT="$sc1071")
     [ "$got" = 0 ] || echo "FAIL shellcheck exit 1 with only SC1071 -> hook exit $got, want 0"
     got=$(run_case "$s" "$STUBS" "$TARGETS/a.sh" STUB_RC=1 STUB_OUT="$sc1071"$'\n'"$other")
@@ -156,10 +163,11 @@ mutant() {
     fi
 }
 # nth <n>: the nth `if [ "$rc" -eq 1 ]; then` goes back to "any non-zero exit blocks".
-nth() { awk -v n="$1" '/if \[ "\$rc" -eq 1 \]; then/ { c++; if (c == n) sub(/-eq 1/, "-ne 0") } { print }' "$TEMPLATE"; }
+nth() { awk -v n="$1" '/if \[ "\$rc" -eq 1 \]/ { c++; if (c == n) sub(/-eq 1/, "-ne 0") } { print }' "$TEMPLATE"; }
 nth 1 | mutant 'ruff route blocks on any non-zero exit'
 nth 2 | mutant 'markdownlint route blocks on any non-zero exit'
 nth 3 | mutant 'shellcheck route blocks on any non-zero exit'
+sed 's/ && \[ -n "\$md_findings" \]//' "$TEMPLATE" | mutant 'markdownlint npm-only output blocks'
 sed 's/\[ "\$codes" = "\[SC1071\]" \] || //' "$TEMPLATE" | mutant 'SC1071 exemption removed'
 
 if [ "$fail" -eq 0 ]; then

@@ -349,18 +349,31 @@ sh_repo() { # <name> -> a fresh git repo dir; the caller writes files, then sh_t
 }
 sh_track() { git -C "$1" add -A >/dev/null 2>&1; }
 sh_verdict() { ( cd "$2" && bash "$1" ) | jq -c '.tools.shellcheck'; }
+sh_wf() { # <name> <yes|no> <printf-format workflow>; $s is sh_matrix's script
+    local d v want="tracked *.sh"
+    d=$(sh_repo "wf-$1"); mkdir -p "$d/.github/workflows"; : >"$d/build.sh"
+    printf "$3" >"$d/.github/workflows/ci.yml"; sh_track "$d"
+    [ "$2" = yes ] && want="tracked *.sh + shellcheck in CI"
+    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .why <<<"$v")" = "$want" ] || echo "FAIL workflow shape '$1' (want ci=$2): $v"
+}
 sh_matrix() { # <detect-script> -> a FAIL line per wrong verdict
-    local s="$1" d v
+    s="$1"; local d v
     d=$(sh_repo own); mkdir -p "$d/.claude/hooks"; : >"$d/.claude/hooks/sassydog-post-edit.sh"; : >"$d/.claude/hooks/sassydog-artifact-guard.sh"; sh_track "$d"
     v=$(sh_verdict "$s" "$d"); [ "$(jq -r .detected <<<"$v")" = false ] || echo "FAIL generator-only *.sh counted as evidence: $v"
     d=$(sh_repo real); mkdir -p "$d/.claude/hooks" "$d/scripts"; : >"$d/.claude/hooks/sassydog-post-edit.sh"; : >"$d/scripts/build.sh"; sh_track "$d"
     v=$(sh_verdict "$s" "$d"); [ "$(jq -r .detected <<<"$v")" = true ] || echo "FAIL a real tracked *.sh next to the hooks not detected: $v"
-    d=$(sh_repo directive); mkdir -p "$d/.github/workflows"; : >"$d/build.sh"
-    printf 'jobs:\n  a:\n    steps:\n      - run: |\n          # shellcheck disable=SC2016\n          echo hi\n  # shellcheck source=x\n' >"$d/.github/workflows/ci.yml"; sh_track "$d"
-    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .why <<<"$v")" = "tracked *.sh" ] || echo "FAIL a directive-only workflow reported as shellcheck in CI: $v"
-    d=$(sh_repo cmd); mkdir -p "$d/.github/workflows"; : >"$d/build.sh"
-    printf 'jobs:\n  a:\n    steps:\n      - run: shellcheck -S warning build.sh\n' >"$d/.github/workflows/ci.yml"; sh_track "$d"
-    v=$(sh_verdict "$s" "$d"); [ "$(jq -r .why <<<"$v")" = "tracked *.sh + shellcheck in CI" ] || echo "FAIL a workflow running shellcheck not reported: $v"
+    # Workflow shapes: yes must report "shellcheck in CI", no must stay "tracked *.sh".
+    sh_wf run-block yes 'jobs:\n  a:\n    steps:\n      - run: |\n          set -e\n          shellcheck -S warning build.sh\n'
+    sh_wf run-inline yes 'jobs:\n  a:\n    steps:\n      - run: shellcheck -S warning build.sh\n'
+    sh_wf xargs yes 'jobs:\n  a:\n    steps:\n      - run: find . -name "*.sh" | xargs shellcheck\n'
+    sh_wf action yes 'jobs:\n  a:\n    steps:\n      - uses: ludeeus/action-shellcheck@0123456789abcdef\n'
+    sh_wf dir-indented no 'jobs:\n  a:\n    steps:\n      - run: |\n          # shellcheck disable=SC2016\n          echo hi\n'
+    sh_wf dir-top no '# shellcheck source=x\njobs: {}\n'
+    sh_wf dir-nospace no 'jobs:\n  a:\n    steps:\n      - run: |\n          #shellcheck disable=SC2016\n          echo hi\n'
+    sh_wf dir-trailing no 'jobs:\n  a:\n    steps:\n      - run: echo hi # shellcheck disable=SC2016\n'
+    sh_wf path-script no 'jobs:\n  a:\n    steps:\n      - run: ./shellcheck.sh\n'
+    sh_wf wrapper-name no 'jobs:\n  a:\n    steps:\n      - run: shellcheck_wrapper build.sh\n'
+    sh_wf action-comment no 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4 # shellcheck\n'
 }
 out=$(sh_matrix "$REPO_ROOT/$DETECT")
 if [ -z "$out" ]; then ok "shellcheck evidence: generator hooks excluded, directive comments ignored, a shellcheck command still reported"; else bad "shellcheck evidence: $out"; fi
@@ -376,6 +389,13 @@ sh_mutant() { # <label> <sed-expr>
 }
 sh_mutant 'generator hooks counted' "s#sh_own=\$(grep -E '\\\\.sh\$' <<<\"\$ALL_TRACKED\" | grep -vE .*\$#sh_own=\$(grep -E '\\\\.sh\$' <<<\"\$ALL_TRACKED\")#"
 sh_mutant 'bare-word workflow grep' "s#sh_ci=\$(grep -rhE '[^']*'#sh_ci=\$(grep -rhE 'shellcheck'#"
+# the pre-round-1 regex (needs a character before the word, so bare lines and `uses:` miss)
+sh_mutant 'one char required before the word' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*[^#[:space:]][^#]*(^|[^[:alnum:]_.-])shellcheck([^[:alnum:]_.-]|\$)' .github/workflows/ 2>/dev/null)"
+sh_mutant 'uses: alternative dropped' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*(([^#[:space:]][^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$))' .github/workflows/ 2>/dev/null)"
+sh_mutant 'trailing-comment guard dropped' "/^    sh_ci=/c\\
+    sh_ci=\$(grep -rhE '^[[:space:]]*(([^[:space:]].*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$)|-?[[:space:]]*uses:.*shellcheck)' .github/workflows/ 2>/dev/null)"
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then
