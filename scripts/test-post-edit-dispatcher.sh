@@ -52,7 +52,9 @@ WORK=$(mktemp -d)
 trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 # The real-shellcheck rows must not inherit the caller's options or config: shellcheck
 # reads SHELLCHECK_OPTS, ~/.shellcheckrc and $XDG_CONFIG_HOME/shellcheckrc. The --bogus
-# row sets its own SHELLCHECK_OPTS per case.
+# row sets its own SHELLCHECK_OPTS per case. shellcheck also searches the script's own
+# directory and every parent for a `.shellcheckrc`; that is not isolated here, so one above
+# $TMPDIR still applies and would fail these rows loudly.
 unset SHELLCHECK_OPTS
 mkdir -p "$WORK/home"
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home"

@@ -342,9 +342,10 @@ rust_mutant 'rustfmt.toml wins over dotfile' 's|\[ "\${cfg##\*/}" = "rustfmt.tom
 # workflow line with no `#` before it, or a `uses:` line naming a shellcheck
 # action; a `# shellcheck disable=` directive (actionlint reading a `run:` block,
 # as setup-deps' own templates carry) is not a `*.sh` lint. Cases: only generated
-# hooks -> not detected; a real script too -> detected; then eleven workflow
-# shapes: four that must say "in CI" (a bare line in a `run: |` block, an inline
-# `run:`, `xargs shellcheck`, a `uses:` action) and seven that must stay
+# hooks -> not detected; a real script too -> detected; then twelve workflow
+# shapes: five that must say "in CI" (a bare line in a `run: |` block, an inline
+# `run:`, `xargs shellcheck`, a `uses:` action, a line opening with a punctuation
+# mark glued to the word, `(shellcheck build.sh)`) and seven that must stay
 # "tracked *.sh" (directives indented, top-level, `#shellcheck`, trailing;
 # `./shellcheck.sh`, `shellcheck_wrapper`, a `uses:` line with a trailing
 # comment). Five mutants: the exclusion removed; the bare-word grep; the old
@@ -374,6 +375,7 @@ sh_matrix() { # <detect-script> -> a FAIL line per wrong verdict
     sh_wf run-inline yes 'jobs:\n  a:\n    steps:\n      - run: shellcheck -S warning build.sh\n'
     sh_wf xargs yes 'jobs:\n  a:\n    steps:\n      - run: find . -name "*.sh" | xargs shellcheck\n'
     sh_wf action yes 'jobs:\n  a:\n    steps:\n      - uses: ludeeus/action-shellcheck@0123456789abcdef\n'
+    sh_wf run-paren yes 'jobs:\n  a:\n    steps:\n      - run: |\n          (shellcheck build.sh)\n'
     sh_wf dir-indented no 'jobs:\n  a:\n    steps:\n      - run: |\n          # shellcheck disable=SC2016\n          echo hi\n'
     sh_wf dir-top no '# shellcheck source=x\njobs: {}\n'
     sh_wf dir-nospace no 'jobs:\n  a:\n    steps:\n      - run: |\n          #shellcheck disable=SC2016\n          echo hi\n'
@@ -400,9 +402,9 @@ sh_mutant 'bare-word workflow grep' "s#sh_ci=\$(grep -rhE '[^']*'#sh_ci=\$(grep 
 sh_mutant 'one char required before the word' "/^    sh_ci=/c\\
     sh_ci=\$(grep -rhE '^[[:space:]]*[^#[:space:]][^#]*(^|[^[:alnum:]_.-])shellcheck([^[:alnum:]_.-]|\$)' .github/workflows/ 2>/dev/null)"
 sh_mutant 'uses: alternative dropped' "/^    sh_ci=/c\\
-    sh_ci=\$(grep -rhE '^[[:space:]]*(([^#[:space:]][^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$))' .github/workflows/ 2>/dev/null)"
+    sh_ci=\$(grep -rhE '^[[:space:]]*(([^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$))' .github/workflows/ 2>/dev/null)"
 sh_mutant 'trailing-comment guard dropped' "/^    sh_ci=/c\\
-    sh_ci=\$(grep -rhE '^[[:space:]]*(([^[:space:]].*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$)|-?[[:space:]]*uses:.*shellcheck)' .github/workflows/ 2>/dev/null)"
+    sh_ci=\$(grep -rhE '^[[:space:]]*((.*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|\$)|-?[[:space:]]*uses:[^#]*shellcheck)' .github/workflows/ 2>/dev/null)"
 
 # ------------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

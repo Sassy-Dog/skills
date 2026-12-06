@@ -204,7 +204,7 @@ why=""; det=0
 sh_own=$(grep -E '\.sh$' <<<"$ALL_TRACKED" | grep -vE '^\.claude/hooks/sassydog-[^/]*\.sh$')
 if [ -n "$sh_own" ]; then
     det=1; why="tracked *.sh"
-    sh_ci=$(grep -rhE '^[[:space:]]*(([^#[:space:]][^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|$)|-?[[:space:]]*uses:[^#]*shellcheck)' .github/workflows/ 2>/dev/null)
+    sh_ci=$(grep -rhE '^[[:space:]]*(([^#]*[^[:alnum:]_.#-])?shellcheck([^[:alnum:]_.-]|$)|-?[[:space:]]*uses:[^#]*shellcheck)' .github/workflows/ 2>/dev/null)
     [ -n "$sh_ci" ] && why="tracked *.sh + shellcheck in CI"
 else
     why="no tracked *.sh"
