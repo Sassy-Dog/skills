@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 15
+# TEMPLATE: deps-cadence-impl · version 16
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -111,7 +111,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 15
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 16
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -1961,11 +1961,24 @@ jobs:
             exit 1
           fi
           held="$(awk -F'\t' -v s="$CODEGEN_SUBJECT" '$2 == s && $3 != "true"' <<<"$commits")"
+          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
           if [ -n "$held" ]; then
             echo "::notice::$PR_URL carries a codegen commit without the Codegen-Review: not-required trailer; not enqueuing. A person reviews it and, once every check on $GATE_SHA has passed, arms it with: gh pr merge --auto --match-head-commit $GATE_SHA $PR_URL"
+            # The hold is silent unless codegen's own review comment, posted after its
+            # push and so able to fail, is on the PR (#721). Say so here, for the comment
+            # step below; the hold itself stays a green run.
+            if ! grep -qF -- 'Regenerated code needs a human review before this PR is enqueued' <<<"$comments"; then
+              held_oids="$(awk -F'\t' '{ printf "%s%s", sep, substr($1, 1, 7); sep = ", " }' <<<"$held")"
+              {
+                echo "<!-- all-checks-gate sha=${GATE_SHA} codegen-hold -->"
+                echo "**${GATE_WHO}: not armed, the codegen commit \`${held_oids}\` has no \`Codegen-Review: not-required\` trailer, so this PR waits for a person to review the regenerated code.** The codegen review comment is not on this PR."
+                echo
+                echo "Review the codegen commit. If you approve it, and once every check on \`${GATE_SHA:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}\`."
+              } > "$RUNNER_TEMP/all-checks-gate.md"
+              echo "result=held" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
-          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
           if grep -qF -- 'Regenerated code needs a human review before this PR is enqueued' <<<"$comments"; then
             echo "::notice::$PR_URL carries a codegen human-review request; not enqueuing. A person, once every check on $GATE_SHA has passed, arms it with: gh pr merge --auto --match-head-commit $GATE_SHA $PR_URL"
             exit 0
@@ -1992,14 +2005,15 @@ jobs:
           gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { arm_refused; echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). The PR comment names the command that arms the current head."; exit 1; }
           echo "Enqueued: $PR_URL merges when the queue goes green."
 
-      # Not green, refused by the pusher step, or refused by GitHub at the bound
-      # arm: say which check, which head and pusher, or which head, and how to
+      # Not green, refused by the pusher step, held for a codegen review that
+      # codegen's own comment may not have announced, or refused by GitHub at the
+      # bound arm: say which check, which head and pusher, or which head, and how to
       # arm. One comment per head SHA and kind (the body's first line is a
       # marker), so a re-run does not repeat it. `!cancelled()` is what lets this
       # run after the arm step failed; every other clause reads an output only a
       # step that ran can set, so a new kind adds one clause and one marker.
       - name: Comment why the PR was not enqueued
-        if: ${{ !cancelled() && (steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' || steps.arm.outputs.result == 'refused') }}
+        if: ${{ !cancelled() && (steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' || steps.arm.outputs.result == 'held' || steps.arm.outputs.result == 'refused') }}
         env:
           GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}
