@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-codegen · version 6
+# TEMPLATE: deps-cadence-codegen · version 7
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand, and ONLY when the caller supplies all three codegen facts
 # (--codegen-command, --codegen-toolchain, --codegen-globs). It is opt-in:
@@ -21,7 +21,7 @@
 #                         refusals as deps-cadence-impl).
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-codegen | template-version: 6
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-codegen | template-version: 7
 #
 # Regenerate committed codegen on the monthly deps-cadence PR.
 #
@@ -59,7 +59,7 @@
 # is SUBSTANTIVE: auto-merge is disabled and the PR dequeued BEFORE the push,
 # nothing is pushed if the re-read PR state is still armed or queued, and one PR
 # comment lists the changed generated files and the lockfile changes, asking for
-# a human review before anyone re-arms it. Fail closed: a classification error,
+# a human review before anyone arms it. Fail closed: a classification error,
 # or any value other than an explicit "false", is substantive.
 #
 # Loop safety: the App's push fires `synchronize`, so this runs again on the
@@ -446,7 +446,7 @@ jobs:
             {
               echo "**Regenerated code needs a human review before this PR is enqueued.**"
               echo
-              echo "\`deps-cadence-codegen\` regenerated committed codegen for this refresh, and $reason. Generated code is app code produced by generators this refresh just bumped, so auto-merge has been **disabled**. Review the \`$CODEGEN_SUBJECT\` commit, then re-arm it with \`gh pr merge --auto $PR_NUMBER\`."
+              echo "\`deps-cadence-codegen\` regenerated committed codegen for this refresh, and $reason. Generated code is app code produced by generators this refresh just bumped, so a person must review it before it is armed. Review the \`$CODEGEN_SUBJECT\` commit."
               echo
               echo "### Changed generated files"
               echo
@@ -537,20 +537,24 @@ jobs:
 
           # Substantive: disarm BEFORE pushing, so the new code is never on an
           # armed PR, and push nothing if disarming fails.
+          hold_note=""
           if [ "$substantive" = true ]; then
             # shellcheck disable=SC2016  # GraphQL variables, not shell
             q='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){id isInMergeQueue autoMergeRequest{enabledAt}}}}'
+            dequeued=false disabled=false
             state() {
               gh api graphql -f query="$q" -f o="${GITHUB_REPOSITORY%%/*}" -f r="${GITHUB_REPOSITORY#*/}" -F n="$PR_NUMBER" \
                 --jq '.data.repository.pullRequest | "\(.id) \(.isInMergeQueue) \(.autoMergeRequest != null)"'
             }
             read -r pr_id queued armed < <(state)
             if [ "$queued" = true ]; then
+              dequeued=true
               # shellcheck disable=SC2016  # GraphQL variables, not shell
               gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' -f id="$pr_id" >/dev/null \
                 || echo "::warning::dequeuePullRequest failed; the re-check below decides."
             fi
             if [ "$armed" = true ]; then
+              disabled=true
               gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
                 || echo "::warning::gh pr merge --disable-auto failed; the re-check below decides."
             fi
@@ -560,7 +564,15 @@ jobs:
               echo "::error::Could not disarm PR #$PR_NUMBER (queued=$queued, auto-merge=$armed); not pushing substantive generated code to an armed PR."
               exit 1
             fi
-            echo "Auto-merge disarmed on #$PR_NUMBER: substantive generated change needs a human review."
+            # Say what was actually done: the state read above is the evidence, and
+            # the review comment claims only this (version 7, #720).
+            case "$dequeued $disabled" in
+              "true true")   hold_note="This workflow dequeued the PR and disabled its auto-merge before pushing." ;;
+              "true false")  hold_note="This workflow dequeued the PR before pushing; it had no auto-merge request to disable." ;;
+              "false true")  hold_note="This workflow disabled the PR's auto-merge before pushing; it was not in the queue." ;;
+              *)             hold_note="The PR was neither queued nor armed when this workflow pushed, so there was nothing to disable." ;;
+            esac
+            echo "Substantive generated change on #$PR_NUMBER: dequeued=$dequeued, auto-merge disabled=$disabled. $hold_note"
           fi
 
           # Non-force push of the commit on top of the head that was
@@ -577,9 +589,18 @@ jobs:
           if [ "$substantive" = true ]; then
             body="$RUNNER_TEMP/codegen-review.md"
             if [ ! -s "$body" ]; then
-              printf '%s\n' "**Regenerated code needs a human review before this PR is enqueued.** Its change could not be classified as empty-lines-only, so auto-merge has been disabled. Review the \`$CODEGEN_SUBJECT\` commit, then re-arm with \`gh pr merge --auto $PR_NUMBER\`." > "$body"
+              printf '%s\n' "**Regenerated code needs a human review before this PR is enqueued.** Its change could not be classified as empty-lines-only, so a person must review it before it is armed. Review the \`$CODEGEN_SUBJECT\` commit." > "$body"
             fi
+            # The footer is written here, after the push, because the head the
+            # arm command binds does not exist until the commit does (#720).
+            new_head="$(git "${nohooks[@]}" rev-parse HEAD)"
+            {
+              echo
+              echo "$hold_note"
+              echo
+              echo "Once every check on \`${new_head:0:7}\` has passed, arm it with \`gh pr merge --auto --match-head-commit $new_head $PR_NUMBER\`. A plain \`--auto\` waits only for the required checks."
+            } >> "$body"
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$body"
-            echo "::warning::Substantive generated change: auto-merge disabled on #$PR_NUMBER pending human review."
+            echo "::warning::Substantive generated change on #$PR_NUMBER pending human review; $hold_note"
           fi
           # END push-codegen

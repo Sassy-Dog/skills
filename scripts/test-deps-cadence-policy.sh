@@ -2893,8 +2893,13 @@ STUBEOF
     printf 'const injected = 2;\n' >> "$R/$CG_REQ"; git -C "$R" add -A
     cg_sub "new generated code" "$R"
     body="$(cat "$R.rt/codegen-review.md" 2>/dev/null)"
-    for name in "needs a human review" 'auto-merge has been **disabled**' "$CG_REQ" 'gh pr merge --auto 2401' '```diff'; do
+    for name in "needs a human review" 'before it is armed' "$CG_REQ" '```diff'; do
         grep -qF -- "$name" <<<"$body" || cg_fail "the review body lacks: $name"
+    done
+    # #720: the classifier cannot know what the push step will do, so its body claims no
+    # disable and names no arm command (the push step appends both, from what it did).
+    for name in 're-arm' 'has been **disabled**' 'gh pr merge --auto'; do
+        ! grep -qF -- "$name" <<<"$body" || cg_fail "the classifier's review body says '$name', before anything was done or pushed"
     done
     grep -qF -- "$CG_MOCKS" <<<"$body" && cg_fail "the review body lists a file that is not staged"
     R="$CGW/c-body2"; rm -rf "$R" "$R.rt" "$R.out"; cg_lock_repo "$R"
@@ -2925,6 +2930,14 @@ STUBEOF
     [ "$(cat "$GHS/remote_at_disable" 2>/dev/null)" = "$OLD_HEAD" ] || cg_fail "substantive: auto-merge was not disarmed BEFORE the push"
     [ "$(cg_remote_head)" = "$(git -C "$PR_R" rev-parse HEAD)" ] || cg_fail "substantive: the commit was not pushed after disarming"
     grep -qx 'REVIEW BODY' "$GHS/comment" 2>/dev/null || cg_fail "substantive: the classifier's review body was not posted"
+    # #720: what the comment and the log claim is what was done (here: armed, not queued).
+    new_head="$(git -C "$PR_R" rev-parse HEAD)"
+    grep -qF -- "gh pr merge --auto --match-head-commit $new_head 2401" "$GHS/comment" 2>/dev/null || cg_fail "substantive: the comment does not name the bound arm command of the pushed head"
+    grep -qF -- 'every check on' "$GHS/comment" 2>/dev/null || cg_fail "substantive: the comment does not say to wait for every check"
+    grep -qF -- "disabled the PR's auto-merge" "$GHS/comment" 2>/dev/null || cg_fail "substantive, armed: the comment does not say auto-merge was disabled"
+    ! grep -qF -- 'dequeued the PR' "$GHS/comment" 2>/dev/null || cg_fail "substantive, armed but not queued: the comment claims a dequeue"
+    ! grep -qiF -- 're-arm' "$GHS/comment" 2>/dev/null || cg_fail "substantive: the comment says re-arm for a PR this workflow never armed"
+    grep -qF -- 'dequeued=false, auto-merge disabled=true' "$CGW/out" || cg_fail "substantive, armed: the log does not say what was done"
 
     cg_push_repo push-unset false true; cg_run_push UNSET || cg_fail "no classification output: the push step failed"
     cg_called 'pr merge --disable-auto' || cg_fail "a missing classification was not treated as substantive"
@@ -2934,7 +2947,21 @@ STUBEOF
 
     cg_push_repo push-queued true false; cg_run_push true || cg_fail "queued: the push step failed: $(tail -n1 "$CGW/out")"
     cg_called dequeuePullRequest || cg_fail "substantive while queued: the PR was not dequeued"
+    grep -qF -- 'dequeued the PR before pushing' "$GHS/comment" 2>/dev/null || cg_fail "substantive while queued: the comment does not say the PR was dequeued"
+    ! grep -qF -- 'disabled' "$GHS/comment" 2>/dev/null || cg_fail "substantive while queued (not armed): the comment claims a disable that never happened"
+    grep -qF -- 'dequeued=true, auto-merge disabled=false' "$CGW/out" || cg_fail "substantive while queued: the log does not say what was done"
     [ "$(cg_remote_head)" = "$(git -C "$PR_R" rev-parse HEAD)" ] || cg_fail "substantive while queued: not pushed after dequeuing"
+
+    cg_push_repo push-both true true; cg_run_push true || cg_fail "queued and armed: the push step failed: $(tail -n1 "$CGW/out")"
+    grep -qF -- 'dequeued the PR and disabled its auto-merge' "$GHS/comment" 2>/dev/null || cg_fail "queued and armed: the comment does not say both were done"
+    grep -qF -- 'dequeued=true, auto-merge disabled=true' "$CGW/out" || cg_fail "queued and armed: the log does not say both were done"
+    cg_push_repo push-neither false false; cg_run_push true || cg_fail "neither queued nor armed: the push step failed: $(tail -n1 "$CGW/out")"
+    grep -qF -- 'neither queued nor armed' "$GHS/comment" 2>/dev/null || cg_fail "neither queued nor armed: the comment does not say there was nothing to disable"
+    for name in 'disabled' 'dequeued the PR'; do
+        ! grep -qF -- "$name" "$GHS/comment" 2>/dev/null || cg_fail "neither queued nor armed: the comment claims '$name', which never happened"
+    done
+    ! cg_called dequeuePullRequest && ! cg_called 'pr merge' || cg_fail "neither queued nor armed: the push step ran a disarm anyway"
+    grep -qF -- 'dequeued=false, auto-merge disabled=false' "$CGW/out" || cg_fail "neither queued nor armed: the log does not say nothing was done"
 
     cg_push_repo push-faildisarm false true; touch "$GHS/fail_disable"
     if cg_run_push true; then cg_fail "a failed disarm did not fail the push step"; fi
@@ -3061,10 +3088,15 @@ cgmutate "classifier accepts an empty diff" exec 'if (!bad && hunks > 0 && chang
 cgmutate "classifier trusts a hunk-less file" exec '/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ && mode != "none"' '/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/'
 cgmutate "classifier defaults to auto-mergeable (executed)" exec $'          substantive=true\n          reason="classification failed' $'          substantive=false\n          reason="classification failed'
 cgmutate "classifier forgets the error path" exec '--no-textconv --no-renames)"; then' '--no-textconv --no-renames || true)"; then'
+cgmutate "the comment always claims a disable" exec 'hold_note="The PR was neither queued nor armed when this workflow pushed, so there was nothing to disable."' 'hold_note="This workflow dequeued the PR and disabled its auto-merge before pushing."'
+cgmutate "the comment does not bind the arm command to the head" exec '--match-head-commit $new_head $PR_NUMBER' '$PR_NUMBER'
+cgmutate "the comment does not wait for every check" exec 'Once every check on' 'Once'
+cgmutate "the dequeue is not recorded" exec '              dequeued=true' '              :'
+cgmutate "the disable is not recorded" exec '              disabled=true' '              :'
 cgmutate "disarm skipped" exec 'gh pr merge --disable-auto "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \' 'true \'
 cgmutate "disarm failure ignored" exec 'if [ "$queued" != false ] || [ "$armed" != false ]; then' 'if false; then'
 cgmutate "dequeue skipped" exec 'if [ "$queued" = true ]; then' 'if false; then'
-cgmutate "push before the disarm" exec $'          # Substantive: disarm BEFORE pushing, so the new code is never on an\n          # armed PR, and push nothing if disarming fails.\n          if [ "$substantive" = true ]; then' $'          git "${nohooks[@]}" -c credential.helper= -c \'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f\' push "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"\n          if [ "$substantive" = true ]; then'
+cgmutate "push before the disarm" exec $'          # Substantive: disarm BEFORE pushing, so the new code is never on an\n          # armed PR, and push nothing if disarming fails.\n          hold_note=""\n          if [ "$substantive" = true ]; then' $'          git "${nohooks[@]}" -c credential.helper= -c \'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f\' push "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"\n          if [ "$substantive" = true ]; then'
 cgmutate "trailer written on a substantive commit" exec '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' 'trailer=(-m "Codegen-Review: not-required")'
 cgmutate "trailer never written" exec '[ "$substantive" = true ] || trailer=(-m "Codegen-Review: not-required")' ':'
 cgmutate "garbage classification stays armed" exec '[ "${SUBSTANTIVE:-}" = "false" ] && substantive=false' '[ "${SUBSTANTIVE:-}" != "true" ] && substantive=false'

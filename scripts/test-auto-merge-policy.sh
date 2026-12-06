@@ -441,7 +441,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # unfinished run passing, the two-identical-polls rule gone, the settle time
 # gone, a timeout read as green, a deadline with failures read as a timeout, a red
 # head that ends the wait at once (f3: a repair push must be gated), an
-# unreadable head tolerated, the job's own check not ignored, the re-arm line
+# unreadable head tolerated, the job's own check not ignored, the arm line
 # gone from the comment, the head left out of the stability signature. And in
 # the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
 # once-per-head guards each removed, and each Dependabot merge step losing its green
@@ -503,6 +503,9 @@ case "$*" in
         # viewhead (when present) is the head the re-read reports; prhead is the head a
         # bound arm is checked against: they differ when a push lands between the two.
         if [ -f "$d/viewhead" ]; then echo "$(cat "$d/state") $(cat "$d/viewhead")"; else echo "$(cat "$d/state") $(cat "$d/prhead")"; fi ;;
+    "pr view "*"--json headRefOid"*)
+        # The head as it stands now (the refused-arm path reads it for the comment).
+        cat "$d/prhead" ;;
     "pr merge "*)
         # Models GitHub: a bound arm (--match-head-commit X) is refused when the PR's
         # head ($d/prhead) is not X; an unbound arm is accepted whatever the head.
@@ -633,7 +636,8 @@ gate_exec_check() {
         d="$(scen b)"
         printf 'lint\tcompleted\tsuccess\nmaestro-e2e / Maestro e2e (iOS simulator)\tcompleted\tfailure\nunit\tin_progress\t\n' > "$d/runs.tsv"
         g_case "a failing run" "$d" red 1 GATE_TIMEOUT_SECS=0 || rc=1
-        g_body "a failing run" "$d" 'all-checks-gate sha=abc1234def5678' 'maestro-e2e / Maestro e2e (iOS simulator)' '(failure)' 'gh pr merge --auto 7' 'abc1234' || rc=1
+        g_body "a failing run" "$d" 'all-checks-gate sha=abc1234def5678' 'maestro-e2e / Maestro e2e (iOS simulator)' '(failure)' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' 'abc1234' || rc=1
+        ! grep -qiF 're-arm' "$d/tmp/all-checks-gate.md" || { echo "a failing run: the comment says re-arm for a PR this workflow never armed"; rc=1; }
         gate_ff && return 0
         # C. every other non-passing conclusion is red.
         local c
@@ -671,7 +675,7 @@ gate_exec_check() {
         # H. pending at the timeout: not green, named in the comment.
         d="$(scen h)"; printf 'lint\tcompleted\tsuccess\nslow-e2e\tqueued\t\n' > "$d/runs.tsv"
         g_case "pending at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
-        g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto 7' || rc=1
+        g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
         gate_ff && return 0
         # I. the checks cannot be read at all: timeout, never green.
         d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
@@ -710,7 +714,7 @@ gate_exec_check() {
         local t0=$SECONDS
         g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
         [ $((SECONDS - t0)) -ge 2 ] || { echo "a red head that stays put: back after $((SECONDS - t0)) clock second(s), before its 2s deadline: it gave up instead of waiting for the head to move"; rc=1; }
-        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto 7' || rc=1
+        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
         gate_ff && return 0
         # O. a red head with every check completed and no repair coming: red
         # after the red grace (1s here), long before the 10s deadline (#696 d1).
@@ -749,7 +753,7 @@ gate_exec_check() {
 
 # enqueue_exec_check <cadence-template> — the enqueue step's guards.
 enqueue_exec_check() {
-    local f="$1" rc=0 d s="$WORK/enqueue-run.sh" url=https://github.com/o/r/pull/7 subj
+    local f="$1" rc=0 d b s="$WORK/enqueue-run.sh" url=https://github.com/o/r/pull/7 subj
     subj="$(sed -n 's/^ *CODEGEN_SUBJECT: "\(.*\)"$/\1/p' "$CODEGEN")"
     [ -n "$subj" ] || { echo "no CODEGEN_SUBJECT in the codegen template"; return 1; }
     step_run "$f" "$ENQ_STEP" > "$s"
@@ -801,7 +805,27 @@ enqueue_exec_check() {
     # the gated one but whose merge head is another.
     printf 'abc1234\n' > "$d/viewhead"; printf 'fff9999\n' > "$d/prhead"
     if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved after the re-read: the step succeeded, it must not arm"; rc=1
-    elif ! grep -q '::error::Not armed' "$d/stdout"; then echo "enqueue, head moved after the re-read: no ::error::Not armed saying why"; rc=1; fi
+    elif ! grep -q '::error::Not armed' "$d/stdout"; then echo "enqueue, head moved after the re-read: no ::error::Not armed saying why"; rc=1
+    elif grep -qF 'Re-run' "$d/stdout"; then echo "enqueue, head moved after the re-read: the error still prescribes a re-run, which cannot arm a PR"; rc=1; fi
+    # #720: GitHub's refusal is also a PR comment body (the comment step posts it): the
+    # marker is per gated head, the command is the bound arm of the head as it now
+    # stands, and the step still reports through its outputs.
+    b="$d/tmp/all-checks-gate.md"
+    if [ ! -s "$b" ]; then echo "enqueue, refused bound arm: no comment body was written (the run log was the only record)"; rc=1
+    else
+        [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=abc1234 arm-refused -->" ] || { echo "enqueue, refused bound arm: the marker is not the gated head's own: $(head -n1 "$b")"; rc=1; }
+        grep -qF -- 'gh pr merge --auto --match-head-commit fff9999 7' "$b" || { echo "enqueue, refused bound arm: the comment does not name the bound arm of the current head"; rc=1; }
+        grep -qF -- 'every check on' "$b" || { echo "enqueue, refused bound arm: the comment does not say to wait for every check"; rc=1; }
+        ! grep -qF 'Re-run' "$b" || { echo "enqueue, refused bound arm: the comment prescribes a re-run"; rc=1; }
+    fi
+    [ "$(sed -n 's/^result=//p' "$d/out")" = refused ] || { echo "enqueue, refused bound arm: the step did not output result=refused"; rc=1; }
+    # An unreadable current head still yields a comment, with the placeholder form.
+    d="$(scen q11)"; printf 'OPEN\n' > "$d/state"
+    printf 'abc1234\n' > "$d/viewhead"; printf 'fff9999\n' > "$d/prhead"
+    printf '#!/usr/bin/env bash\nif grep -q headRefOid <<<"$*" && ! grep -q state <<<"$*"; then exit 1; fi\nexec "%s/gh" "$@"\n' "$FBIN" > "$d/gh-wrap"
+    mkdir -p "$d/bin"; cp "$d/gh-wrap" "$d/bin/gh"; chmod +x "$d/bin/gh"
+    if run_step "$s" "$d" PATH="$d/bin:$FBIN:$PATH" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, refused bound arm, head unreadable: the step succeeded"; rc=1
+    elif ! grep -qF -- "gh pr merge --auto --match-head-commit <that head's sha> 7" "$d/tmp/all-checks-gate.md" 2>/dev/null; then echo "enqueue, refused bound arm, head unreadable: no placeholder arm command in the comment body"; rc=1; fi
     return "$rc"
 }
 
@@ -809,7 +833,7 @@ enqueue_exec_check() {
 # executed against the fake gh's activity API. The head the run started on is
 # aaa1111; the allowed pushers are dependabot[bot] and the-app[bot] (dep) or
 # the-app[bot] alone (cad). A refusal must end with result=refused, a comment
-# body naming the head, the pusher when known and how to re-arm, a ::warning::,
+# body naming the head, the pusher when known and the bound arm command, a ::warning::,
 # and no `gh pr merge` from this step.
 pusher_exec_check() {
     local f="$1" which="$2" rc=0 d s="$WORK/pusher-run.sh" allowed trusted=aaa1111 zeros
@@ -835,7 +859,12 @@ pusher_exec_check() {
         local b="$d/tmp/all-checks-gate.md"
         [ -s "$b" ] || { echo "$which: $label: refused, but no comment body was written (a silent hold)"; return 1; }
         [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=$gate refused -->" ] || { echo "$which: $label: the comment marker is not the head's own: $(head -n1 "$b")"; return 1; }
-        grep -qF -- "$gate" "$b" && grep -qF -- 'gh pr merge --auto 7' "$b" || { echo "$which: $label: the comment does not name the head and how to re-arm"; return 1; }
+        grep -qF -- "$gate" "$b" && grep -qF -- "gh pr merge --auto --match-head-commit $gate 7" "$b" && grep -qF -- 'every check on' "$b" \
+            || { echo "$which: $label: the comment does not name the head and the bound arm command after every check has passed"; return 1; }
+        ! grep -qiF 're-arm' "$b" || { echo "$which: $label: the comment says re-arm for a PR this workflow never armed"; return 1; }
+        if [ "$which" = dep ]; then
+            grep -qF -- "gh pr merge --auto --squash --match-head-commit $gate 7" "$b" || { echo "$which: $label: the direct-merge arm command lost its method flag or its head binding"; return 1; }
+        fi
         if [ -n "$wp" ]; then grep -qF -- "pusher: \`$wp\`" "$b" || { echo "$which: $label: the comment does not name the pusher $wp"; return 1; }
         else grep -qF -- 'pusher: unknown' "$b" || { echo "$which: $label: the comment does not say the pusher is unknown"; return 1; }; fi
         grep -q '::warning::' "$d/stdout" || { echo "$which: $label: refused, but no ::warning:: was logged"; return 1; }
@@ -977,6 +1006,15 @@ gate_static_check() {
         done
         grep -qF -- "steps.pusher.outputs.result == 'refused'" <<<"$(step_text "$f" "$COMMENT_STEP" | grep -E '^        if:')" \
             || { echo "$which: the comment step does not run on a refused head, so a refusal would end silently"; rc=1; }
+        # #720: GitHub's refusal of the cadence's bound arm is a comment too. The arm
+        # step carries the id the comment step reads, and `!cancelled()` is what lets
+        # the comment step run after that step failed.
+        if [ "$which" = cad ]; then
+            grep -qE '^        id: arm$' <<<"$(step_text "$f" "$ENQ_STEP")" || { echo "cad: the enqueue step has no 'id: arm'"; rc=1; }
+            cif="$(step_text "$f" "$COMMENT_STEP" | grep -E '^        if:')"
+            grep -qF -- "steps.arm.outputs.result == 'refused'" <<<"$cif" || { echo "cad: the comment step does not run on a refused bound arm, so GitHub's refusal would end in the run log only"; rc=1; }
+            grep -qF -- '!cancelled()' <<<"$cif" || { echo "cad: the comment step's if has no !cancelled(), so it is skipped after the arm step fails"; rc=1; }
+        fi
     fi
     for t in 'checks: read' 'statuses: read'; do
         grep -qF -- "$t" <<<"$(grep -vE '^[[:space:]]*#' "$f")" || { echo "$which: no '$t' permission for the gate"; rc=1; }
@@ -1123,7 +1161,11 @@ for w in dep cad; do
     gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
     gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
-    gmutate "no re-arm line in the comment" $w '\`gh pr merge --auto ${PR_NUMBER}\`' 'it' gate_exec_check
+    gmutate "no arm line in the comment" $w '\`gh pr merge --auto --match-head-commit ${head_sha} ${PR_NUMBER}\`' 'it' gate_exec_check
+    gmutate "the comment's arm line is not bound to the head" $w '--match-head-commit ${head_sha} ${PR_NUMBER}\`' '${PR_NUMBER}\`' gate_exec_check
+    gmutate "the comment does not wait for every check" $w 'Fix or re-run the check. Once every check on' 'Fix or re-run the check. Once' gate_exec_check
+    gmutate "the pusher comment's arm line is not bound to the head" $w '--match-head-commit ${GATE_SHA} ${PR_NUMBER}\`' '${PR_NUMBER}\`' pusher_exec_check
+    gmutate "the pusher comment says re-arm" $w 'and once every check on' 'and re-arm, once every check on' pusher_exec_check
     gmutate "the head left out of the signature" $w 'sig="$head_sha"$'"'"'\n'"'"'"$rows"' 'sig="$rows"' gate_exec_check
     gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
 done
@@ -1150,14 +1192,20 @@ gmutate "gate deadline ignores the per-repo setting" cad 'GATE_TIMEOUT_SECS:-$((
 gmutate "gate timeout past the job's timeout" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
 gmutate "open-pr's timeout is a literal again" cad 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
 gmutate "the enqueue arm is not bound to the gated head" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto "$PR_URL" ||' enqueue_exec_check
+gmutate "a refused bound arm leaves no comment body" cad '|| { arm_refused; echo' '|| { echo' enqueue_exec_check
+gmutate "the refused-arm marker is not per gated head" cad '<!-- all-checks-gate sha=${GATE_SHA} arm-refused -->' '<!-- all-checks-gate arm-refused -->' enqueue_exec_check
+gmutate "the refused-arm comment names the stale head" cad 'arm with \`gh pr merge --auto --match-head-commit ${new_head} ${PR_NUMBER}' 'arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}' enqueue_exec_check
+gmutate "the refused-arm comment prescribes a re-run" cad 'Usually a commit landed after the gate read the checks.' 'Re-run once the new head checks pass.' enqueue_exec_check
 gmutate "the enqueue arm gains a method flag" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto --squash --match-head-commit "$GATE_SHA" "$PR_URL" ||' enqueue_exec_check
 gmutate "the codegen-hold read is not pinned to the gated head" cad 'if [ "$last_oid" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
 gmutate "the enqueue uses the token minted before the push" cad $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
-gmutate "the comment uses the token minted before the push" cad $'|| steps.pusher.outputs.result == \'refused\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'|| steps.pusher.outputs.result == \'refused\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
+gmutate "the comment uses the token minted before the push" cad $'|| steps.arm.outputs.result == \'refused\') }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'|| steps.arm.outputs.result == \'refused\') }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
 gmutate "the enqueue step not gated on the pusher step" cad $'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' $'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' gate_static_check
+gmutate "the refused bound arm dropped from the comment step's if" cad " || steps.arm.outputs.result == 'refused'" '' gate_static_check
+gmutate "the comment step's if loses !cancelled()" cad '!cancelled() && ' '' gate_static_check
 for w in dep cad; do
     # The comment step must run on a refused head (a refusal that ends silently is the defect).
-    gmutate "the refused result dropped from the comment step's if" $w " || steps.pusher.outputs.result == 'refused' }}" ' }}' gate_static_check
+    gmutate "the refused result dropped from the comment step's if" $w " || steps.pusher.outputs.result == 'refused'" '' gate_static_check
     gmutate "the pusher check skipped for a moved head" $w 'elif [ "$GATE_SHA" != "$TRUSTED_SHA" ]; then' 'elif false; then' pusher_exec_check
     gmutate "a pusher outside the allow-list accepted" $w 'if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then' 'if false; then' pusher_exec_check
     gmutate "the commit author taken as the pusher" $w '(.actor.login // "-")' '(.commit_author // "-")' pusher_exec_check
