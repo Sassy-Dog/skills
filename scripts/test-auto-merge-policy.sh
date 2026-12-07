@@ -139,6 +139,14 @@
 #     open-pr's timeout-minutes is GATE_MINUTES + 15, and the enqueue and comment
 #     steps use a token minted after the gate, so the token minted before the push
 #     no longer caps the wait. Pinned in gate_static_check.
+#   - THE AUTO-MERGE DEADLINE IS THE SAME SETTING (#719). dependabot-auto-merge's
+#     gate also defaults to GATE_MINUTES * 60, GATE_MINUTES rides one line a
+#     re-render reads back, and the job's timeout-minutes is the render's
+#     GATE_JOB_MINUTES (GATE_MINUTES + 15). It was a fixed 2700 s in a fixed
+#     60-minute job through template version 11. Pinned in gate_static_check, with
+#     a mutant for each literal coming back; render-auto-merge.sh's substitution
+#     and its precedence are pinned by test-deps-cadence-render.sh, because this
+#     gate is in BASH32_EXEMPT and the script must run under bash 3.2.
 #
 # No real gh, no network, no actionlint; perl for the literal-string mutations.
 set -uo pipefail
@@ -435,7 +443,7 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # PR step (cadence); every step that runs `gh pr merge` is gated on
 # `steps.gate.outputs.result == 'green'`; the gate reads with the built-in
 # token (read-only), never the App token; checks and statuses are `read`
-# permissions; the cadence deadline is GATE_MINUTES * 60, open-pr's timeout follows the render setting, and the enqueue and comment steps use `arm_token`, minted after the gate;
+# permissions; both gates' deadline is GATE_MINUTES * 60 and their job's timeout follows the render setting, and the enqueue and comment steps use `arm_token`, minted after the gate;
 # the codegen workflow still writes the phrase the cadence enqueue step looks
 # for.
 #
@@ -1065,17 +1073,12 @@ gate_static_check() {
     if grep -qE 'app_token' <<<"$txt"; then echo "$which: the gate step reads the App token; it reads with the built-in token"; rc=1; fi
     grep -qE '^          GH_TOKEN: \$\{\{ (secrets\.GITHUB_TOKEN|github\.token) \}\}$' <<<"$txt" \
         || { echo "$which: the gate step's GH_TOKEN is not the built-in token"; rc=1; }
-    if [ "$which" = dep ]; then
-        n="$(grep -oE 'GATE_TIMEOUT_SECS:-[0-9]+' <<<"$(step_run "$f" "$GATE_STEP")" | grep -oE '[0-9]+$')"
-        if [ -z "$n" ] || [ "$n" -ge 3300 ] || [ "$n" -lt 600 ]; then
-            echo "dep: the gate's default timeout (${n:-none}s) must be under the job's 60-minute timeout (and long enough to be useful)"; rc=1
-        fi
-    else
-        # #706: the cadence deadline is the per-repo setting, not a literal.
-        grep -qF 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' <<<"$(step_run "$f" "$GATE_STEP")" \
-            || { echo "cad: the gate's default deadline is not GATE_MINUTES * 60 (the per-repo setting)"; rc=1; }
-        grep -qF 'GATE_MINUTES: "{{GATE_MINUTES}}"' "$f" || { echo "cad: open-pr does not carry the GATE_MINUTES render setting"; rc=1; }
-    fi
+    # #706 (cadence), #719 (auto-merge): the deadline is the per-repo setting, not a
+    # literal. The job's timeout-minutes is the same setting plus 15 (the checks
+    # below), so the gate's wait always fits inside its job.
+    grep -qF 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' <<<"$(step_run "$f" "$GATE_STEP")" \
+        || { echo "$which: the gate's default deadline is not GATE_MINUTES * 60 (the per-repo setting)"; rc=1; }
+    grep -qF 'GATE_MINUTES: "{{GATE_MINUTES}}"' "$f" || { echo "$which: the gate does not carry the GATE_MINUTES render setting"; rc=1; }
     # #706: the pusher step. Ordered after the gate, before every arm; reads with
     # the built-in token; the allowed list is exactly the pushers each template
     # legitimately has; the result reaches every arm step and the comment step.
@@ -1121,7 +1124,7 @@ gate_static_check() {
         for t in "Enqueue minor/patch" "Auto-merge minor/patch once checks pass"; do
             grep -qF -- "$green" <<<"$(step_text "$f" "$t")" || { echo "dep: step '$t' is not gated on $green"; rc=1; }
         done
-        grep -qE '^    timeout-minutes: [0-9]+' "$f" || { echo "dep: the job has no timeout-minutes covering the gate's wait"; rc=1; }
+        grep -qE '^    timeout-minutes: \{\{GATE_JOB_MINUTES\}\}( |$)' "$f" || { echo "dep: the job's timeout-minutes does not follow the gate's deadline (GATE_MINUTES + 15)"; rc=1; }
         # n2: the concurrency group is on the JOB (4-space indent), keyed on the PR
         # number, cancelling superseded runs; never at workflow level.
         grep -qE '^    concurrency:$' "$f" || { echo "dep: no job-level concurrency"; rc=1; }
@@ -1288,7 +1291,9 @@ gmutate "enqueue reads the trailer from the wrong key" cad 'Codegen-Review: not-
 gmutate "enqueue step not gated on green" cad "if: \${{ steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}" "if: \${{ always() }}" gate_static_check
 gmutate "gate reads with the App token" cad $'          GH_TOKEN: ${{ github.token }}\n          REPO:' $'          GH_TOKEN: ${{ steps.app_token.outputs.token }}\n          REPO:' gate_static_check
 gmutate "gate deadline ignores the per-repo setting" cad 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' 'GATE_TIMEOUT_SECS:-2700' gate_static_check
-gmutate "gate timeout past the job's timeout" dep 'GATE_TIMEOUT_SECS:-2700' 'GATE_TIMEOUT_SECS:-7200' gate_static_check
+gmutate "gate deadline is a literal again" dep 'GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))' 'GATE_TIMEOUT_SECS:-2700' gate_static_check
+gmutate "gate deadline is not carried on a GATE_MINUTES line" dep 'GATE_MINUTES: "{{GATE_MINUTES}}"' 'GATE_MINUTES: "45"' gate_static_check
+gmutate "the job's timeout is a literal again" dep 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
 gmutate "open-pr's timeout is a literal again" cad 'timeout-minutes: {{GATE_JOB_MINUTES}}' 'timeout-minutes: 60' gate_static_check
 gmutate "the enqueue arm is not bound to the gated head" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto "$PR_URL" ||' enqueue_exec_check
 gmutate "an arm message in the enqueue step loses its head binding" cad 'arm it with: gh pr merge --auto --match-head-commit $pr_head $PR_URL' 'arm it with: gh pr merge --auto $PR_URL' arm_wording_check

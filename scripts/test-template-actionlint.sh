@@ -38,6 +38,13 @@
 # cannot express — the leftover-token assertion below fails loudly rather than
 # emitting `'./ios'`.
 #
+# The auto-merge template is also rendered by skills/setup-deps/scripts/
+# render-auto-merge.sh (#719), which a consumer runs instead of this recipe: a
+# check after the matrix lints that script's output (both arms, the default
+# and a raised deadline) and requires the 45-minute render to equal this
+# recipe's, byte for byte. Its precedence and failure paths are pinned in
+# test-deps-cadence-render.sh, which runs under bash 3.2.
+#
 # Five vacuous-green guards, because every way this gate could cover nothing
 # looks identical to a pass:
 #
@@ -88,8 +95,8 @@ echo "template-actionlint tests (work: $WORK)" >&2
 # the deps-cadence trigger and impl render as a pair per shape, and the optional
 # codegen workflow renders beside them (one toolchain per shape).
 VARIANTS=(
-    "auto-merge-queue|dependabot-auto-merge.template.yml|MERGE_QUEUE|"
-    "auto-merge-direct|dependabot-auto-merge.template.yml|DIRECT_MERGE|"
+    "auto-merge-queue|dependabot-auto-merge.template.yml|MERGE_QUEUE|GATE_MINUTES=45;GATE_JOB_MINUTES=60"
+    "auto-merge-direct|dependabot-auto-merge.template.yml|DIRECT_MERGE|GATE_MINUTES=45;GATE_JOB_MINUTES=60"
     "bun-nested|lockfile-sync-bun.template.yml|NESTED_PKG,BUN_PIN_FILE|PKG_DIR=web;BUN_VERSION_FILE=.bun-version"
     "bun-root|lockfile-sync-bun.template.yml|BUN_PIN_LITERAL|PKG_DIR=.;BUN_VERSION=1.3.5"
     "pod-nested|lockfile-sync-pod.template.yml|NESTED_APP|APP_DIR=app;FLUTTER_VERSION=3.35.1"
@@ -300,6 +307,42 @@ if [ "${#lint_targets[@]}" -gt 0 ] && [ "$HAVE_AL" -eq 1 ]; then
     fi
 fi
 
+# --- 3b. render-auto-merge.sh (#719) renders what the matrix renders ----------
+# The auto-merge workflow is rendered by a script, not by hand, so the matrix's own
+# render above is only a stand-in for what a consumer gets. Pin that they agree
+# byte for byte at the default deadline, and that a raised deadline lints too.
+# (Its precedence and its failure paths: test-deps-cadence-render.sh, which runs
+# under bash 3.2 where this gate does not.)
+AM_SCRIPT="$REPO_ROOT/skills/setup-deps/scripts/render-auto-merge.sh"
+am_lint=()
+for arm in queue direct; do
+    gate=merge-queue; [ "$arm" = direct ] && gate=direct
+    for minutes in 45 120; do
+        d="script-auto-merge-$arm-$minutes"
+        rel="renders/$d/.github/workflows/dependabot-auto-merge.yml"
+        if ! bash "$AM_SCRIPT" --merge-gate "$gate" --gate-minutes "$minutes" --out-dir "$WORK/renders/$d/.github/workflows" >/dev/null 2>"$WORK/am-script.err"; then
+            bad "render-auto-merge.sh $arm $minutes — failed: $(tail -n1 "$WORK/am-script.err")"; continue
+        fi
+        if ! reason=$(assert_complete "$WORK/$rel"); then bad "render-auto-merge.sh $arm $minutes — $reason"; continue; fi
+        am_lint+=("$rel")
+        if [ "$minutes" = 45 ]; then
+            if cmp -s "$WORK/$rel" "$WORK/renders/auto-merge-$arm/.github/workflows/dependabot-auto-merge.yml"; then
+                ok "render-auto-merge.sh $arm at 45 equals the matrix render of the template"
+            else
+                bad "render-auto-merge.sh $arm at 45 differs from the matrix render of the template"
+            fi
+        fi
+    done
+done
+if [ "${#am_lint[@]}" -gt 0 ] && [ "$HAVE_AL" -eq 1 ]; then
+    if out=$(lint "${am_lint[@]}"); then
+        ok "actionlint clean across ${#am_lint[@]} renders from render-auto-merge.sh"
+    else
+        echo "$out" | head -40 >&2
+        bad "actionlint reported findings in render-auto-merge.sh's output (above)"
+    fi
+fi
+
 # --- 4. base-lock restore is credential-free after checkout -----------------
 # `persist-credentials: false` removes checkout's auth before later commands.
 # Execute the ACTUAL rendered step with origin made unreachable: it must restore
@@ -358,7 +401,7 @@ if cmp -s "$MUT_TPL" "$AUTO_MERGE"; then
     bad "mutation (expression) — the mutation changed nothing, so it proves nothing (template reworded?)"
 elif [ "$HAVE_AL" -eq 1 ]; then
     mkdir -p "$WORK/mut-expr/.github/workflows"
-    render "$MUT_TPL" "MERGE_QUEUE" "" \
+    render "$MUT_TPL" "MERGE_QUEUE" "GATE_MINUTES=45;GATE_JOB_MINUTES=60" \
         > "$WORK/mut-expr/.github/workflows/dependabot-auto-merge.yml"
     if lint "mut-expr/.github/workflows/dependabot-auto-merge.yml" >/dev/null 2>&1; then
         bad "mutation (expression) — actionlint PASSED a render with an undefined context variable; the gate cannot fail"

@@ -1,13 +1,15 @@
-# TEMPLATE: dependabot-auto-merge · version 11
+# TEMPLATE: dependabot-auto-merge · version 12
 # Rendered by sassy-dog:setup-deps.
-#   {{FACT}}              → replace with the detected/confirmed value
-#   # {{IF:FLAG}} ... # {{ENDIF}}
-#                         → keep the block or delete it entirely; rendering only
-#                           DELETES lines, so the template is valid YAML as-is
-#                           and every render is valid by construction.
+#   {{GATE_MINUTES}}      the all-checks gate's deadline in minutes (default 45, set
+#                         per repo, 5 to 300)
+#   {{GATE_JOB_MINUTES}}  the job's timeout-minutes: GATE_MINUTES + 15.
+#   # {{IF:MERGE_QUEUE}} / # {{IF:DIRECT_MERGE}} ... # {{ENDIF}}
+#                         → keep the one merge-strategy block, delete the other.
+# scripts/render-auto-merge.sh does all of this (the arm, the two tokens and the
+# header strip); do not render by hand.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 11
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 12
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
@@ -23,8 +25,8 @@
 # so while any check is still running the gate keeps polling and gates the
 # repaired head; once every check has completed, one failed and the head stayed
 # put for a 5 minute red grace, it reports red. The settle time counts from when
-# the current head was first seen; the 45 minute deadline is fixed from the
-# start of the step. The required checks still gate the merge itself.
+# the current head was first seen; the deadline (45 minutes unless the repo sets
+# it, version 12) is fixed from the start of the step. The required checks still gate the merge itself.
 #
 # WHO PUSHED THE HEAD (template version 9, #706). The gate follows a head that
 # moves while it waits, because that is how a repair is gated. But it used to
@@ -94,10 +96,10 @@ jobs:
   auto-merge:
     if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # the gate waits up to 45 minutes for the checks to conclude
+    timeout-minutes: {{GATE_JOB_MINUTES}} # the gate's deadline (GATE_MINUTES below) plus 15
     # On the JOB, not the workflow (n2, #696): a newer run for the same PR
     # (Dependabot rebased it) cancels the one still gating the old head, so
-    # superseded runs do not each hold a runner for up to 45 minutes or race
+    # superseded runs do not each hold a runner for up to the gate's deadline or race
     # the comment marker. A workflow-level group would also let the run an App
     # push starts (whose job is skipped by the `if:` above) cancel the run that
     # is gating.
@@ -156,6 +158,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GATE_WHO: dependabot-auto-merge
           GATE_IGNORE: ${{ github.job }}
+          GATE_MINUTES: "{{GATE_MINUTES}}"
         run: |
           set -euo pipefail
           # Every check run and commit status on the PR head must be in a passing
@@ -174,7 +177,7 @@ jobs:
           # check on that head has passed it needs
           # `gh pr merge --auto --match-head-commit <sha> <N>`, with the repo's
           # method flag (`--squash`, `--merge` or `--rebase`) in a direct-merge repo.
-          timeout_secs="${GATE_TIMEOUT_SECS:-2700}"
+          timeout_secs="${GATE_TIMEOUT_SECS:-$((GATE_MINUTES * 60))}"
           interval="${GATE_INTERVAL_SECS:-30}"
           settle="${GATE_SETTLE_SECS:-120}"
           red_grace="${GATE_RED_GRACE_SECS:-300}"

@@ -160,7 +160,6 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-gate_minutes_ok() { [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -ge 5 ] && [ "$1" -le 300 ]; }
 if [ "$GATE_N" -gt 1 ]; then die "--gate-minutes was given $GATE_N times; give it once"; fi
 if [ "$GATE_N" -eq 1 ] && ! gate_minutes_ok "$GATE_MINUTES_ARG"; then
     die "--gate-minutes '$GATE_MINUTES_ARG' is not a whole number of minutes from 5 to 300 (open-pr's timeout-minutes is that plus 15, and a GitHub-hosted job stops at 360)"
@@ -778,12 +777,9 @@ GATE_SOURCE=default
 if [ "$GATE_N" -eq 1 ]; then
     GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag
 elif [ -n "$COMPARE_TO" ] && [ -r "$COMPARE_TO" ]; then
-    gm_lines="$(grep -E '^[[:space:]]*GATE_MINUTES:' "$COMPARE_TO" || true)"
-    if [ -n "$gm_lines" ]; then
-        # Any GATE_MINUTES: line is a set value: double-quoted, single-quoted or
-        # unquoted, with an optional trailing comment. One that does not validate
-        # is bad input, never a silent reset to 45.
-        carried="$(printf '%s\n' "$gm_lines" | head -1 | sed -E 's/^[[:space:]]*GATE_MINUTES:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')"
+    if carried="$(gate_minutes_committed "$COMPARE_TO")"; then
+        # Any GATE_MINUTES: line is a set value (see gate_minutes_committed). One
+        # that does not validate is bad input, never a silent reset to 45.
         gate_minutes_ok "$carried" || die "--compare-to '$COMPARE_TO' carries a GATE_MINUTES line whose value '$carried' is not a whole number of minutes from 5 to 300; fix it or pass --gate-minutes"
         GATE_MINUTES="$carried"; GATE_SOURCE=carried
     fi

@@ -2,7 +2,8 @@
 # shellcheck shell=bash
 # lib-ecosystems.sh — the ONE ecosystem table for setup-deps, sourced by
 # detect-ecosystems.sh, render-dependabot.sh, validate-dependabot.sh and
-# render-cadence.sh.
+# render-cadence.sh. render-auto-merge.sh sources it for the gate-deadline range rule
+# alone (gate_minutes_ok, gate_minutes_committed, at the end), not the table.
 # Sourced, never executed.
 #
 # Why a shared lib: detection ("does this repo have npm?"), location derivation
@@ -619,4 +620,22 @@ dir_holds_manifest() {
         [[ "$rest" =~ $re ]] && return 0
     done <<<"$FILES"
     return 1
+}
+
+# gate_minutes_ok <value> — the ONE range rule for the all-checks gate's
+# deadline (#706, #719): a whole number of minutes from 5 to 300, no zero
+# padding. render-cadence.sh and render-auto-merge.sh both call it, so the two
+# gates cannot drift apart on what a deadline may be.
+gate_minutes_ok() { [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -ge 5 ] && [ "$1" -le 300 ]; }
+
+# gate_minutes_committed <file> — the value of the first `GATE_MINUTES:` line of a
+# committed workflow, on stdout; returns 1 (printing nothing) when it has none.
+# Any such line is a set value: double-quoted, single-quoted or bare, with an
+# optional trailing comment. The value is NOT validated here; the caller runs it
+# through gate_minutes_ok, so a bad one is bad input and never a silent 45.
+gate_minutes_committed() {
+    local lines
+    lines="$(grep -E '^[[:space:]]*GATE_MINUTES:' "$1" || true)"
+    [ -n "$lines" ] || return 1
+    printf '%s\n' "$lines" | head -1 | sed -E 's/^[[:space:]]*GATE_MINUTES:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
 }
