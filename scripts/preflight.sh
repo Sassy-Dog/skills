@@ -1883,7 +1883,7 @@ scripts/test-sentry-counts.sh :: runs no shipped script (reads prose, tracked te
 scripts/test-sentry-verification.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-stale-cache-diagnostic.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-template-action-pins.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
-scripts/test-template-actionlint.sh :: the gate itself is bash 4+ (arrays, its own render recipe, a sourced shipped lib), and the templates target GitHub's runners; it also runs the shipped render-auto-merge.sh, which test-deps-cadence-render.sh (in BASH32_SET) covers under 3.2
+scripts/test-template-actionlint.sh :: runs workflow-template shell (a rendered lockfile-sync-bun step, targeting GitHub's bash 5 runners) and sources a shipped lib into its own shell; it also runs the shipped render-auto-merge.sh, which test-deps-cadence-render.sh (in BASH32_SET) runs under 3.2
 scripts/test-testflight-jwt.sh :: sources the shipped signer into its own bash 4+ shell instead of running it
 scripts/test-update-plugin-everywhere.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-versioning.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)

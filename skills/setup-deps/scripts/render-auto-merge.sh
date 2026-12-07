@@ -29,8 +29,11 @@
 #             has a `GATE_MINUTES:` line: one value per repo, because both gates
 #             wait on the same PR CI
 #   carried   --compare-to FILE, the committed dependabot-auto-merge.yml, when it
-#             has a `GATE_MINUTES:` line: a re-sync cannot quietly reset a raised
-#             deadline to 45
+#             has a `GATE_MINUTES:` line: with no flag and no cadence value, a
+#             re-sync keeps the committed deadline instead of resetting it to
+#             45. A cadence value outranks it: on a flagless re-sync that passes
+#             a cadence impl carrying one, a raise made only on this workflow
+#             returns to the cadence value (SKILL.md, "The gate deadline")
 #   default   45
 # The range (5 to 300) is gate_minutes_ok in lib-ecosystems.sh, the same function
 # render-cadence.sh calls. It applies to every source that is USED: a committed
