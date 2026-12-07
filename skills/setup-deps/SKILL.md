@@ -511,9 +511,10 @@ otherwise unprotected. Put the lane in the plan the user approves; only after th
 holds the `bun` lane.
 
 **Never write a render the validator rejected**, and never "fix" a rejection by editing the output:
-a failing lane means the derivation is wrong, so fix `lib-ecosystems.sh` and re-render. The three
-Dependabot workflow templates stay hand-rendered — they carry no per-location repeat. The
-`deps-cadence` pair does not: `render-cadence.sh` renders it (below).
+a failing lane means the derivation is wrong, so fix `lib-ecosystems.sh` and re-render. The two
+lockfile-sync workflow templates stay hand-rendered — they carry no per-location repeat.
+`render-auto-merge.sh` renders `dependabot-auto-merge.yml` (above) and `render-cadence.sh` the
+`deps-cadence` pair (below).
 
 Every template already carries the current `generated-by: sassy-dog:setup-deps` marker, so a
 render normalises a pre-rename file's marker for free — keep the template's marker line verbatim
@@ -997,8 +998,12 @@ trailing `# comment`; a value that is not a whole number of minutes from 5 to 30
 `render-auto-merge.sh` takes the same `--gate-minutes N` and applies one precedence, highest first:
 `--gate-minutes`; else the committed `deps-cadence-impl.yml`'s `GATE_MINUTES:` line
 (`--cadence-impl`), so a repo that raised the cadence's deadline gets the same one here; else the
-value the committed `dependabot-auto-merge.yml` carries (`--compare-to`), so a re-sync cannot reset a
-raised deadline; else 45. Its summary's `gate_minutes_source` is `flag`, `cadence`, `carried` or
+value the committed `dependabot-auto-merge.yml` carries (`--compare-to`); else 45. A source is read only
+when no higher one supplied the value, so a malformed lower file does not block a render the flag or
+the cadence impl decides, and a malformed file that would be the source is refused (exit 1). A raise
+made only on the auto-merge workflow survives a re-sync only when the cadence impl carries no
+`GATE_MINUTES` line: otherwise the cadence value outranks it, so raise it in the cadence too
+(re-render that first) or pass `--gate-minutes` every time. Its summary's `gate_minutes_source` is `flag`, `cadence`, `carried` or
 `default`. Pass both committed files whenever they exist. A file from before template version 12 has
 no `GATE_MINUTES` line, so it contributes nothing. The cadence renderer does not read the
 auto-merge file in return: re-render the cadence first when raising both, then pass it as

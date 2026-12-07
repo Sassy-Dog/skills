@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # render-dependabot.sh — render .github/dependabot.yml from the template and a
 # detect-ecosystems.sh report. Writes to stdout; renders nothing else (the
-# workflow templates have no per-location repeat and stay hand-rendered).
+# two lockfile-sync workflow templates have no per-location repeat and stay
+# hand-rendered; render-auto-merge.sh and render-cadence.sh render the others).
 #
 # Why a script rather than "substitute and delete by hand": v3 of the template
 # repeats a block PER (ecosystem, directory) pair, and getting that wrong is

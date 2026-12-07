@@ -33,9 +33,14 @@
 #             deadline to 45
 #   default   45
 # The range (5 to 300) is gate_minutes_ok in lib-ecosystems.sh, the same function
-# render-cadence.sh calls. It applies to every source: a committed file whose
-# value does not validate is bad input, never a silent reset to 45. A repeated
-# --gate-minutes is bad input too.
+# render-cadence.sh calls. It applies to every source that is USED: a committed
+# file whose value does not validate is bad input, never a silent reset to 45.
+# Precedence is applied lazily, as render-cadence.sh does: a source is read only
+# when no higher one supplied the value, so a valid flag never reads either file
+# and a valid cadence impl never reads --compare-to. A malformed file that would
+# NOT be the source is therefore not refused; one that would be, is. A named file
+# that is not a readable regular file (a typo, a directory) is bad input when it
+# is read. A repeated --gate-minutes is bad input too.
 #
 # Usage:
 #   render-auto-merge.sh --merge-gate merge-queue|direct --out-dir DIR
@@ -69,6 +74,10 @@ die() { echo "render-auto-merge: $1" >&2; exit "${2:-1}"; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --merge-gate|--out-dir|--gate-minutes|--cadence-impl|--compare-to|--template)
+            [ "$#" -ge 2 ] || die "$1 needs a value" ;;
+    esac
+    case "$1" in
         --merge-gate)    MERGE_GATE="${2:-}"; shift 2 || exit 1 ;;
         --out-dir)       OUT_DIR="${2:-}"; shift 2 || exit 1 ;;
         --gate-minutes)  GATE_MINUTES_ARG="${2:-}"; GATE_N=$((GATE_N + 1)); shift 2 || exit 1 ;;
@@ -94,12 +103,13 @@ fi
 
 # read_committed <flag-name> <file> — the committed value, validated. Sets
 # COMMITTED_FOUND=1 and COMMITTED_VALUE, or COMMITTED_FOUND=0 when the file is
-# not named, unreadable or carries no GATE_MINUTES line. A named file that does
-# not exist is bad input: a typo must not read as "no setting" and reset to 45.
+# not named or carries no GATE_MINUTES line. A named path that is not a readable
+# regular file is bad input: a typo, or a directory (grep on one fails and would
+# read as "no setting"), must not reset the deadline to 45.
 read_committed() {
     COMMITTED_FOUND=0; COMMITTED_VALUE=""
     [ -n "$2" ] || return 0
-    [ -r "$2" ] || die "cannot read $1 '$2'"
+    { [ -f "$2" ] && [ -r "$2" ]; } || die "$1 '$2' is not a readable file"
     local v
     if v="$(gate_minutes_committed "$2")"; then
         gate_minutes_ok "$v" || die "$1 '$2' carries a GATE_MINUTES line whose value '$v' is not a whole number of minutes from 5 to 300; fix it or pass --gate-minutes"
@@ -109,11 +119,15 @@ read_committed() {
 
 GATE_MINUTES=45
 GATE_SOURCE=default
-read_committed "--compare-to" "$COMPARE_TO"
-if [ "$COMMITTED_FOUND" -eq 1 ]; then GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=carried; fi
-read_committed "--cadence-impl" "$CADENCE_IMPL"
-if [ "$COMMITTED_FOUND" -eq 1 ]; then GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=cadence; fi
 if [ "$GATE_N" -eq 1 ]; then GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag; fi
+if [ "$GATE_SOURCE" = default ]; then
+    read_committed "--cadence-impl" "$CADENCE_IMPL"
+    if [ "$COMMITTED_FOUND" -eq 1 ]; then GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=cadence; fi
+fi
+if [ "$GATE_SOURCE" = default ]; then
+    read_committed "--compare-to" "$COMPARE_TO"
+    if [ "$COMMITTED_FOUND" -eq 1 ]; then GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=carried; fi
+fi
 
 WORK="$(mktemp -d)" || die "cannot create a scratch directory"
 trap 'rm -rf "$WORK"' EXIT
