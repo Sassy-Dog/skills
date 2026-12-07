@@ -68,8 +68,35 @@
 #      `GATE_MINUTES:` is carried over (an impl from before version 13 has none,
 #      so it is the default); an explicit flag wins over the committed value; a
 #      repeated, non-numeric, zero-padded or out-of-range value is bad input
-#      (exit 1, nothing written), as is an unreadable committed value. Four
+#      (exit 1, nothing written), as is an unreadable committed value. Five
 #      renderer mutations each flip the case that pins them.
+#
+#   9. render-auto-merge.sh (#719), the auto-merge workflow's renderer: it picks the
+#      MERGE_QUEUE or DIRECT_MERGE arm, strips the template header and sets the
+#      same per-repo deadline. Precedence, highest first, each source with its own
+#      case: --gate-minutes, the committed deps-cadence-impl.yml's GATE_MINUTES,
+#      the value the committed auto-merge file carries, 45. The value rides one
+#      `GATE_MINUTES: "N"` line (a re-render of the script's own output keeps it),
+#      the job's timeout-minutes is N + 15, and the range is the one function the
+#      cadence renderer calls (lib-ecosystems.sh). A source is read only when no
+#      higher one supplied the value (as render-cadence.sh does), so a malformed
+#      lower file does not block a render the flag or the cadence impl decides;
+#      a malformed file that would be the source is refused. Bad input (a value
+#      outside 5 to 300, a repeated flag, an unknown argument, a flag with no
+#      value, an unparseable committed file, a path that is not a readable regular
+#      file such as a typo or a directory, no --merge-gate, a template that is
+#      unreadable, carries a stray token or an unknown arm, has no or two
+#      GATE_MINUTES lines or no document start) exits 1 with nothing written, and
+#      each case asserts its OWN guard's stderr fragment, so one guard deleted
+#      turns exactly its case red. Failures that leave no out dir to inspect (no
+#      --out-dir, an out dir that cannot be created or written, a missing jq, a
+#      failing mktemp first on PATH) are asserted on exit and message the same
+#      way; the unwritable case is skipped when run as root. Fifteen mutations of
+#      the script and the shared lib each flip the check that pins them. The script
+#      ships to users' Macs, and this gate is in preflight's BASH32_SET, so the
+#      cases run under bash 3.2. NOT covered here: that the rendered file lints
+#      (test-template-actionlint.sh lints this script's output) or that its gate
+#      behaves (test-auto-merge-policy.sh reads the template, not the output).
 #
 # Mutation-proof: the arms check must fail on a template with an arm removed,
 # and a template carrying an unknown token must fail the render.
@@ -829,12 +856,12 @@ run_render cg
 rm -f "$WORK/cg/.github/workflows/deps-cadence-codegen.yml"
 
 # Mutations of the renderer itself. Each must flip the case that pins it.
-mutate_render() { # <name> <from> <to> <case-fn> <expect-rc-without-the-rule: not this>
-    local name="$1" from="$2" to="$3" fn="$4" want_not="$5" real="$RENDER"
+mutate_render() { # <name> <from> <to> <case-fn> <expect-rc-without-the-rule: not this> [file, default render-cadence.sh]
+    local name="$1" from="$2" to="$3" fn="$4" want_not="$5" file="${6:-render-cadence.sh}" real="$RENDER"
     local mp="$WORK/mutcg-$RANDOM/skills/setup-deps"
     mkdir -p "$mp"; cp -R "$ROOT/skills/setup-deps/scripts" "$ROOT/skills/setup-deps/references" "$mp/"
-    FROM="$from" TO="$to" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$mp/scripts/render-cadence.sh"
-    if cmp -s "$mp/scripts/render-cadence.sh" "$real"; then
+    FROM="$from" TO="$to" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$mp/scripts/$file"
+    if cmp -s "$mp/scripts/$file" "$SCRIPTS/$file"; then
         bad "mutation ($name) changed nothing, so it proves nothing"; return
     fi
     RENDER="$mp/scripts/render-cadence.sh"
@@ -878,7 +905,202 @@ mutate_render "gate setting ignored" 'GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOU
 mutate_render "carry-over dropped" 'GATE_MINUTES="$carried"; GATE_SOURCE=carried' 'GATE_MINUTES=45; GATE_SOURCE=carried' case_gate_carry 0
 mutate_render "job timeout not deadline + 15" '$((GATE_MINUTES + 15))' '60' case_gate_set 0
 mutate_render "unparseable committed value tolerated" '|| die "--compare-to '"'"'$COMPARE_TO'"'"' carries a GATE_MINUTES line' '|| GATE_MINUTES=45; true || die "--compare-to '"'"'$COMPARE_TO'"'"' carries a GATE_MINUTES line' case_gate_bad 1
-mutate_render "range check dropped" '[ "$1" -ge 5 ] && [ "$1" -le 300 ]' 'true' case_gate_range 1
+mutate_render "range check dropped (it lives in lib-ecosystems.sh)" '[ "$1" -ge 5 ] && [ "$1" -le 300 ]' 'true' case_gate_range 1 lib-ecosystems.sh
+
+
+# --- 9. render-auto-merge.sh (#719) ------------------------------------------------
+# The auto-merge workflow's renderer: the merge-strategy arm, the header strip and
+# the all-checks gate's deadline. Same range rule as --gate-minutes (one function in
+# lib-ecosystems.sh). This script ships to users' Macs and this gate is in
+# preflight's BASH32_SET, so every case below also runs under bash 3.2 there.
+AM="$SCRIPTS/render-auto-merge.sh"
+AMOUT="$WORK/am.out"
+
+# run_am [args…] — sets RC, OUT, ERR; renders into $AMOUT (removed first).
+run_am() {
+    rm -rf "$AMOUT"
+    OUT="$(bash "$AM" --out-dir "$AMOUT" "$@" 2>"$WORK/am.err")"
+    RC=$?
+    ERR="$(cat "$WORK/am.err")"
+}
+am_file() { echo "$AMOUT/dependabot-auto-merge.yml"; }
+am_gate() { sed -n 's/^ *GATE_MINUTES: "\([^"]*\)"$/\1/p' "$(am_file)" | head -1; }
+am_job() { sed -n 's/^    timeout-minutes: \([0-9]*\).*$/\1/p' "$(am_file)" | head -1; }
+am_src() { jq -r .gate_minutes_source <<<"$OUT"; }
+am_sum() { jq -r .gate_minutes <<<"$OUT"; }
+# am_is <minutes> <source> — the render carries the value, its job timeout (+15), and reports both.
+am_is() {
+    [ "$RC" -eq 0 ] && [ "$(am_gate)" = "$1" ] && [ "$(am_job)" = "$(($1 + 15))" ] && [ "$(am_sum)" = "$1" ] && [ "$(am_src)" = "$2" ]
+}
+# committed files carrying a value, and one carrying none
+printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n      GATE_MINUTES: "120"\n' > "$WORK/am-cadence-120.yml"
+printf -- '---\njobs:\n  open-pr:\n    env:\n      LANES: "bun:/"\n' > "$WORK/am-cadence-none.yml"
+printf -- '---\njobs:\n  auto-merge:\n    steps:\n      - env:\n          GATE_MINUTES: "60"\n' > "$WORK/am-committed-60.yml"
+printf -- '---\njobs:\n  auto-merge:\n    steps:\n      - env:\n          GATE_MINUTES: forty\n' > "$WORK/am-committed-bad.yml"
+printf -- '---\njobs:\n  open-pr:\n    env:\n      GATE_MINUTES: "301"\n' > "$WORK/am-cadence-bad.yml"
+
+# The arms: the queue render keeps the plain-arm step and drops the direct one, and
+# the other way round; both strip the header and keep the generated-by line.
+run_am --merge-gate merge-queue
+if [ "$RC" -eq 0 ] && grep -qF 'name: Enqueue minor/patch' "$(am_file)" && ! grep -qF 'Auto-merge minor/patch once checks pass' "$(am_file)"; then
+    ok "--merge-gate merge-queue renders the MERGE_QUEUE arm and drops DIRECT_MERGE"
+else bad "queue arm: exit $RC ($ERR)"; fi
+run_am --merge-gate direct
+if [ "$RC" -eq 0 ] && grep -qF 'Auto-merge minor/patch once checks pass' "$(am_file)" && ! grep -qF 'name: Enqueue minor/patch' "$(am_file)"; then
+    ok "--merge-gate direct renders the DIRECT_MERGE arm and drops MERGE_QUEUE"
+else bad "direct arm: exit $RC ($ERR)"; fi
+if [ "$(head -1 "$(am_file)")" = "---" ] && grep -qF 'generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: ' <<<"$(sed -n 2p "$(am_file)")" \
+    && ! grep -qE '^# (TEMPLATE|Rendered by)|\{\{[A-Za-z_:]+\}\}' "$(am_file)"; then
+    ok "the render starts at the --- line with the generated-by marker second, and carries no header or {{TOKEN}}"
+else bad "the render's header was not stripped, or a token survived"; fi
+
+# The four sources of the deadline, one case each, then the order between them.
+run_am --merge-gate direct
+am_is 45 default && ok "no source renders 45, job timeout-minutes 60, source default" \
+    || bad "default: GATE_MINUTES '$(am_gate)', job '$(am_job)', summary '$(am_sum)/$(am_src)' (wanted 45, 60, 45/default)"
+run_am --merge-gate direct --compare-to "$WORK/am-committed-60.yml"
+am_is 60 carried && ok "source 3: the committed auto-merge file's value is carried (60, job 75)" \
+    || bad "carried: GATE_MINUTES '$(am_gate)', job '$(am_job)', summary '$(am_sum)/$(am_src)' (wanted 60, 75, 60/carried)"
+run_am --merge-gate direct --cadence-impl "$WORK/am-cadence-120.yml"
+am_is 120 cadence && ok "source 2: the committed deps-cadence-impl.yml's GATE_MINUTES is used (120, job 135)" \
+    || bad "cadence: GATE_MINUTES '$(am_gate)', job '$(am_job)', summary '$(am_sum)/$(am_src)' (wanted 120, 135, 120/cadence)"
+run_am --merge-gate direct --gate-minutes 90
+am_is 90 flag && ok "source 1: --gate-minutes 90 renders 90, job 105, source flag" \
+    || bad "flag: GATE_MINUTES '$(am_gate)', job '$(am_job)', summary '$(am_sum)/$(am_src)' (wanted 90, 105, 90/flag)"
+run_am --merge-gate direct --compare-to "$WORK/am-committed-60.yml" --cadence-impl "$WORK/am-cadence-120.yml"
+am_is 120 cadence && ok "the cadence impl wins over the committed auto-merge file" \
+    || bad "cadence over carried: '$(am_gate)/$(am_src)' (wanted 120/cadence)"
+run_am --merge-gate direct --compare-to "$WORK/am-committed-60.yml" --cadence-impl "$WORK/am-cadence-none.yml"
+am_is 60 carried && ok "a cadence impl with no GATE_MINUTES line falls through to the committed auto-merge file" \
+    || bad "cadence without a value: '$(am_gate)/$(am_src)' (wanted 60/carried)"
+run_am --merge-gate direct --compare-to "$WORK/am-committed-60.yml" --cadence-impl "$WORK/am-cadence-120.yml" --gate-minutes 30
+am_is 30 flag && ok "an explicit --gate-minutes wins over both committed files" \
+    || bad "flag over committed: '$(am_gate)/$(am_src)' (wanted 30/flag)"
+# A re-render of its own output keeps the value: it is read back from the line it wrote.
+run_am --merge-gate merge-queue --gate-minutes 90
+cp "$(am_file)" "$WORK/am-rendered-90.yml"
+run_am --merge-gate merge-queue --compare-to "$WORK/am-rendered-90.yml"
+am_is 90 carried && ok "a re-render of the script's own output keeps the raised deadline (read back from its GATE_MINUTES line)" \
+    || bad "re-render of its own output: '$(am_gate)/$(am_src)' (wanted 90/carried)"
+
+# Bad input: exit 1, nothing written, and the message that guard writes. Each case
+# names a fragment of its OWN guard's stderr, so deleting one guard turns exactly
+# its case red even when a later guard would still exit 1 (rule 7).
+am_bad() { # <label> <stderr fragment> <args…>
+    local label="$1" frag="$2"; shift 2
+    run_am "$@"
+    if [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ] && grep -qF -- "$frag" <<<"$ERR"; then ok "$label is bad input (exit 1, nothing written, says '$frag')"
+    else bad "$label: exit $RC, out dir present: $([ -e "$AMOUT" ] && echo yes || echo no), stderr: $ERR (wanted '$frag')"; fi
+}
+for v in 4 301 0 045 abc 4.5 ''; do am_bad "--gate-minutes '$v'" "is not a whole number of minutes" --merge-gate direct --gate-minutes "$v"; done
+am_bad "a repeated --gate-minutes" "was given 2 times" --merge-gate direct --gate-minutes 60 --gate-minutes 70
+am_bad "an unknown argument" "unknown argument '--bogus'" --merge-gate direct --bogus
+am_bad "a trailing --gate-minutes with no value" "--gate-minutes needs a value" --merge-gate direct --gate-minutes
+am_bad "a trailing --compare-to with no value" "--compare-to needs a value" --merge-gate direct --compare-to
+am_bad "a committed auto-merge file with an unparseable value" "carries a GATE_MINUTES line" --merge-gate direct --compare-to "$WORK/am-committed-bad.yml"
+am_bad "a cadence impl with an out-of-range value" "carries a GATE_MINUTES line" --merge-gate direct --cadence-impl "$WORK/am-cadence-bad.yml"
+am_bad "an unreadable --compare-to" "is not a readable file" --merge-gate direct --compare-to "$WORK/does-not-exist.yml"
+am_bad "an unreadable --cadence-impl" "is not a readable file" --merge-gate direct --cadence-impl "$WORK/does-not-exist.yml"
+mkdir -p "$WORK/am-adir"
+am_bad "a directory as --compare-to" "--compare-to '$WORK/am-adir' is not a readable file" --merge-gate direct --compare-to "$WORK/am-adir"
+am_bad "a directory as --cadence-impl" "--cadence-impl '$WORK/am-adir' is not a readable file" --merge-gate direct --cadence-impl "$WORK/am-adir"
+am_bad "no --merge-gate" "is not merge-queue or direct" --gate-minutes 60
+am_bad "--merge-gate none" "is not merge-queue or direct" --merge-gate none
+am_bad "no --out-dir" "--out-dir needs a value" --merge-gate direct --out-dir
+am_bad "an unreadable template" "cannot read the template" --merge-gate direct --template "$WORK/does-not-exist.yml"
+
+# Lazy precedence (as render-cadence.sh does): a source is read only when no higher
+# one supplied the value, so a malformed LOWER file does not block the render.
+run_am --merge-gate direct --gate-minutes 30 --compare-to "$WORK/am-committed-bad.yml"
+am_is 30 flag && ok "a valid --gate-minutes never reads a malformed --compare-to" || bad "flag over a bad --compare-to: exit $RC, '$(am_gate)/$(am_src)', $ERR (wanted 30/flag)"
+run_am --merge-gate direct --gate-minutes 30 --cadence-impl "$WORK/am-cadence-bad.yml"
+am_is 30 flag && ok "a valid --gate-minutes never reads a malformed --cadence-impl" || bad "flag over a bad --cadence-impl: exit $RC, '$(am_gate)/$(am_src)', $ERR (wanted 30/flag)"
+run_am --merge-gate direct --cadence-impl "$WORK/am-cadence-120.yml" --compare-to "$WORK/am-committed-bad.yml"
+am_is 120 cadence && ok "a valid --cadence-impl never reads a malformed --compare-to" || bad "cadence over a bad --compare-to: exit $RC, '$(am_gate)/$(am_src)', $ERR (wanted 120/cadence)"
+run_am --merge-gate direct --cadence-impl "$WORK/does-not-exist.yml" --gate-minutes 30
+am_is 30 flag && ok "a valid --gate-minutes never reads an unreadable --cadence-impl" || bad "flag over a missing --cadence-impl: exit $RC (wanted 30/flag)"
+# A cadence impl with no GATE_MINUTES line does not stop the next source being read.
+am_bad "a cadence impl with no value and a malformed --compare-to" "carries a GATE_MINUTES line" --merge-gate direct --cadence-impl "$WORK/am-cadence-none.yml" --compare-to "$WORK/am-committed-bad.yml"
+
+# Failures outside the arguments: run the script directly (no out dir to assert on).
+am_fail() { # <label> <stderr fragment> <command words…>
+    local label="$1" frag="$2"; shift 2
+    OUT="$(env "$@" 2>&1)"; RC=$?
+    if [ "$RC" -eq 1 ] && grep -qF -- "$frag" <<<"$OUT"; then ok "$label is a failure (exit 1, says '$frag')"
+    else bad "$label: exit $RC, output: $OUT (wanted '$frag')"; fi
+}
+am_fail "no --out-dir" "--out-dir is required" bash "$AM" --merge-gate direct
+: > "$WORK/am-blocker"
+am_fail "an out dir that cannot be created" "cannot create '$WORK/am-blocker/sub'" bash "$AM" --merge-gate direct --out-dir "$WORK/am-blocker/sub"
+am_fail "a missing jq" "jq not on PATH" PATH=/nonexistent-bin /bin/bash "$AM" --merge-gate direct --out-dir "$WORK/am-nojq"
+mkdir -p "$WORK/am-fakebin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/am-fakebin/mktemp"; chmod +x "$WORK/am-fakebin/mktemp"
+am_fail "a scratch directory that cannot be created (a failing mktemp first on PATH)" "cannot create a scratch directory" PATH="$WORK/am-fakebin:$PATH" bash "$AM" --merge-gate direct --out-dir "$WORK/am-nomk"
+# An out dir that exists but cannot be written (root ignores the mode, so skipped there).
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$WORK/am-ro"; chmod 555 "$WORK/am-ro"
+    am_fail "an unwritable out dir" "cannot write '$WORK/am-ro/dependabot-auto-merge.yml'" bash "$AM" --merge-gate direct --out-dir "$WORK/am-ro"
+    chmod 755 "$WORK/am-ro"
+    [ ! -e "$WORK/am-ro/dependabot-auto-merge.yml" ] && ok "an unwritable out dir leaves no file behind" || bad "an unwritable out dir left a file"
+fi
+# A template with a token this script does not set, an arm it does not know, no
+# GATE_MINUTES line, two of them, or no document start refuses the render rather than
+# shipping it. Each case has its own guard's message.
+printf -- '---\nname: x {{UNKNOWN_FACT}}\nenv:\n  GATE_MINUTES: "{{GATE_MINUTES}}"\n' >"$WORK/am-tpl-token.yml"
+printf -- '---\nenv:\n  GATE_MINUTES: "{{GATE_MINUTES}}"\n# {{IF:OTHER}}\nx: 1\n# {{ENDIF}}\n' > "$WORK/am-tpl-arm.yml"
+printf -- '---\nname: x\n' > "$WORK/am-tpl-noline.yml"
+printf -- '---\nenv:\n  GATE_MINUTES: "{{GATE_MINUTES}}"\n  GATE_MINUTES: "{{GATE_MINUTES}}"\n' > "$WORK/am-tpl-twolines.yml"
+printf -- 'no document start\n' > "$WORK/am-tpl-nodoc.yml"
+am_bad "a template with a token no substitution sets" "unsubstituted token" --merge-gate direct --template "$WORK/am-tpl-token.yml"
+am_bad "a template with an arm the script does not know" "this script does not know" --merge-gate direct --template "$WORK/am-tpl-arm.yml"
+am_bad "a template with no GATE_MINUTES line" "exactly one 'GATE_MINUTES" --merge-gate direct --template "$WORK/am-tpl-noline.yml"
+am_bad "a template with two GATE_MINUTES lines" "exactly one 'GATE_MINUTES" --merge-gate direct --template "$WORK/am-tpl-twolines.yml"
+am_bad "a template with no document start" "the render is empty" --merge-gate direct --template "$WORK/am-tpl-nodoc.yml"
+
+# Mutations: break one rule in a COPY of the scripts, confirm the check that pins it
+# fails. Each check passes on the real script (the cases above).
+am_mutate() { # <name> <file> <from> <to> <check-fn>
+    local name="$1" file="$2" from="$3" to="$4" fn="$5" mp="$WORK/mutam-$RANDOM/skills/setup-deps" real="$AM"
+    mkdir -p "$mp"; cp -R "$ROOT/skills/setup-deps/scripts" "$ROOT/skills/setup-deps/references" "$mp/"
+    FROM="$from" TO="$to" perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$mp/scripts/$file"
+    if cmp -s "$mp/scripts/$file" "$SCRIPTS/$file"; then bad "mutation ($name) changed nothing, so it proves nothing"; return; fi
+    AM="$mp/scripts/render-auto-merge.sh"
+    if "$fn"; then bad "mutation ($name) still passes its check; no case pins that rule"; else ok "mutation ($name) fails its check"; fi
+    AM="$real"
+}
+amc_flag() { run_am --merge-gate direct --gate-minutes 90 --cadence-impl "$WORK/am-cadence-120.yml" --compare-to "$WORK/am-committed-60.yml"; am_is 90 flag; }
+amc_cadence() { run_am --merge-gate direct --cadence-impl "$WORK/am-cadence-120.yml" --compare-to "$WORK/am-committed-60.yml"; am_is 120 cadence; }
+amc_carried() { run_am --merge-gate direct --compare-to "$WORK/am-committed-60.yml"; am_is 60 carried; }
+amc_default() { run_am --merge-gate direct; am_is 45 default; }
+amc_job() { run_am --merge-gate direct --gate-minutes 90; am_is 90 flag; }
+amc_range() { run_am --merge-gate direct --gate-minutes 301; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_committed_range() { run_am --merge-gate direct --cadence-impl "$WORK/am-cadence-bad.yml"; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_arm() { run_am --merge-gate merge-queue; [ "$RC" -eq 0 ] && grep -qF 'name: Enqueue minor/patch' "$(am_file)" && ! grep -qF 'Auto-merge minor/patch once checks pass' "$(am_file)"; }
+amc_header() { run_am --merge-gate direct; [ "$RC" -eq 0 ] && [ "$(head -1 "$(am_file)")" = "---" ]; }
+amc_token() { run_am --merge-gate direct --template "$WORK/am-tpl-token.yml"; [ "$RC" -eq 1 ]; }
+amc_missing() { run_am --merge-gate direct --compare-to "$WORK/does-not-exist.yml"; [ "$RC" -eq 1 ]; }
+amc_dir() { run_am --merge-gate direct --compare-to "$WORK/am-adir"; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_lazy_flag() { run_am --merge-gate direct --gate-minutes 30 --cadence-impl "$WORK/am-cadence-bad.yml"; am_is 30 flag; }
+amc_lazy_cadence() { run_am --merge-gate direct --cadence-impl "$WORK/am-cadence-120.yml" --compare-to "$WORK/am-committed-bad.yml"; am_is 120 cadence; }
+am_mutate "the flag no longer wins" render-auto-merge.sh 'if [ "$GATE_N" -eq 1 ]; then GATE_MINUTES="$GATE_MINUTES_ARG"; GATE_SOURCE=flag; fi' 'true' amc_flag
+am_mutate "the cadence impl is ignored" render-auto-merge.sh 'GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=cadence' 'true' amc_cadence
+am_mutate "the cadence impl loses to the committed file" render-auto-merge.sh 'read_committed "--cadence-impl" "$CADENCE_IMPL"' 'read_committed "--cadence-impl" ""' amc_cadence
+am_mutate "the committed file's value is dropped" render-auto-merge.sh 'GATE_MINUTES="$COMMITTED_VALUE"; GATE_SOURCE=carried' 'true' amc_carried
+am_mutate "the default is not 45" render-auto-merge.sh 'GATE_MINUTES=45' 'GATE_MINUTES=30' amc_default
+am_mutate "the job timeout is not the deadline + 15" render-auto-merge.sh '$((GATE_MINUTES + 15))' '60' amc_job
+am_mutate "the range rule is dropped (in the shared lib)" lib-ecosystems.sh '[ "$1" -ge 5 ] && [ "$1" -le 300 ]; }' 'true; }' amc_range
+am_mutate "a committed value is not range-checked" render-auto-merge.sh 'gate_minutes_ok "$v" || die' 'true || die' amc_committed_range
+am_mutate "the arms are swapped" render-auto-merge.sh 'merge-queue) ARM=MERGE_QUEUE; DROP=DIRECT_MERGE ;;' 'merge-queue) ARM=DIRECT_MERGE; DROP=MERGE_QUEUE ;;' amc_arm
+am_mutate "the header is not stripped" render-auto-merge.sh '[ "$line" = "---" ] || continue' 'true' amc_header
+am_mutate "a leftover token is shipped" render-auto-merge.sh 'if grep -qE '"'"'\{\{[A-Za-z_]+(:[A-Za-z_]+)?\}\}'"'"' "$WORK/out.yml"; then' 'if false; then' amc_token
+am_mutate "an unreadable committed file reads as no setting" render-auto-merge.sh '{ [ -f "$2" ] && [ -r "$2" ]; } || die "$1 '"'"'$2'"'"' is not a readable file"' 'true' amc_missing
+am_mutate "a directory passes for a committed file" render-auto-merge.sh '{ [ -f "$2" ] && [ -r "$2" ]; }' '[ -r "$2" ]' amc_dir
+am_mutate "the cadence impl is read even when the flag supplied the value" render-auto-merge.sh 'if [ "$GATE_SOURCE" = default ]; then
+    read_committed "--cadence-impl"' 'if true; then
+    read_committed "--cadence-impl"' amc_lazy_flag
+am_mutate "--compare-to is read even when the cadence impl supplied the value" render-auto-merge.sh 'if [ "$GATE_SOURCE" = default ]; then
+    read_committed "--compare-to"' 'if true; then
+    read_committed "--compare-to"' amc_lazy_cadence
 
 
 [ -e "$WORK/.failed" ] && fail=1
