@@ -124,6 +124,8 @@ path. On failed verification stop, preserve everything and report the guard and 
 
 - **Claude Code** (the worker dispatch tool is `Agent`, which takes `isolation: "worktree"`): that parameter is the confirmation. **Stop reading: nothing below applies and the dispatch is unchanged.**
 - **omp** (the worker dispatch tool is `task`): continue.
+- **Codex**: parallel isolation is unconfirmed. Go to "Fail closed" below and use the
+  Codex foreground binding for any permitted serial run.
 - **Anything else:** isolation is **unconfirmed**. Go to "Fail closed" below.
 
 ## 1. Read the three settings (omp)
@@ -199,7 +201,17 @@ foreground supervision mechanism, stop with `serial runner unavailable`.
 ## Synchronous serial execution
 
 This is the shared serial lifecycle; callers reuse it rather than inventing branch or cleanup
-rules. Check runner availability and resolve its model before claiming. omp 18.8.5's CLI
+rules. Check runner availability and resolve its model before claiming.
+
+**Codex.** From the guarded checkout run
+`bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/codex-worker.sh" check`. Stop with
+`serial runner unavailable` on failure. Use the locally configured Codex model.
+If the configured review site requires a nested worker reviewer, stop before claiming.
+The worker runs non-interactively in the guarded checkout, with workspace-write access,
+the checkout's Git metadata directories, and network access for the assigned Git and
+GitHub operations. Nested Codex worker tools are disabled.
+
+**omp.** omp 18.8.5's CLI
 does not accept `@task` as `--model` (it reports `Model "@task" not found`). Read
 `omp config get modelRoles --json`: use the configured `value.task`, or the configured
 `value.default` when task has no override, and retain that concrete selector as `TASK_MODEL`.
@@ -251,6 +263,18 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
      omp --print --no-session --no-pty --tools read,write,edit,grep,glob,bash \
        --model "$TASK_MODEL" --cwd "$CHECKOUT" "@$WORKER_PROMPT"
    ```
+
+   On Codex use this same guard with the Codex binding:
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
+     --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" -- \
+     bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/codex-worker.sh" run "$WORKER_PROMPT"
+   ```
+
+   The Codex binding reads its prompt from the saved file because the guard supplies
+   an empty standard input. If the shell tool yields a session ID, wait on it until
+   exit and keep the guard held throughout.
 
    `run` may take `--timeout <seconds>` before `--`; timeout is a retained safety hold, not
    successful worker completion. dispatch-ready always passes `--timeout 3600`, because an

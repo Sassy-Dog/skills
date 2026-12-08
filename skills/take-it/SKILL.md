@@ -256,6 +256,8 @@ after-every-batch check. On omp the probe's and every worker's `task` entry carr
 tree: either run **serial** (plain independent list only, using the **Serial variant** below) or Stop and report `isolation unconfirmed`. On omp a configured
 `review_site: agent` is unsatisfiable, so use `coordinator` for this invocation and **report the
 override in §7**; the config itself is never edited, and the override is never silent.
+On Codex use the reference's serial runner check before claiming any issue. If it cannot run
+or the configured review site requires a nested worker reviewer, stop before claiming.
 
 **On Claude Code, or once the confirmation above passed, issue ALL Agent calls in a single message**
 with `isolation: "worktree"`. In serial mode instead, use the reference's supervised foreground

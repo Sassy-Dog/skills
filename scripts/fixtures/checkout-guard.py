@@ -16,6 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / "skills/pr-shepherd/scripts/checkout-guard.sh"
+CODEX_WORKER = GUARD.with_name("codex-worker.sh")
 
 
 class Scratch(unittest.TestCase):
@@ -562,6 +563,53 @@ class Check(Scratch):
 
 
 class Lifecycle(Scratch):
+    def test_codex_runner_hands_guarded_prompt_to_foreground_cli(self):
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        receipt = self.home / "codex-receipt.json"
+        shim = bin_dir / "codex"
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "if sys.argv[1:] == ['exec', '--help']:\n"
+            "    print('--ephemeral --add-dir --disable --sandbox')\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:] == ['login', 'status']:\n"
+            "    sys.exit(0)\n"
+            f"with open({str(receipt)!r}, 'w') as result:\n"
+            "    json.dump({'args': sys.argv[1:], 'prompt': sys.stdin.read(), "
+            "'cwd': os.getcwd(), 'token': os.environ.get('SASSY_DOG_CHECKOUT_TOKEN')}, result)\n"
+            "sys.exit(17)\n",
+        )
+        shim.chmod(0o755)
+        env = dict(self.env, PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",
+                   SASSY_DOG_CHECKOUT_TOKEN="must-not-reach-worker")
+        subprocess.run(["bash", str(CODEX_WORKER), "check"], cwd=self.repo, env=env, check=True)
+        prompt = self.home / "worker prompt.md"
+        prompt.write_text("Literal prompt.\n")
+        token = self.acquire()
+        outcome = self.call("run", "--token", token, "--branch", "fixture",
+                            "--", "bash", str(CODEX_WORKER), "run", str(prompt), env=env)
+        self.assertEqual(outcome.returncode, 20, outcome.stdout + outcome.stderr)
+        result = json.loads(outcome.stdout)
+        self.assertEqual(result["worker_exit"], 17)
+        self.assertTrue(result["termination_verified"])
+        observed = json.loads(receipt.read_text())
+        self.assertEqual(observed["prompt"], prompt.read_text())
+        self.assertEqual(Path(observed["cwd"]).resolve(), self.repo.resolve())
+        self.assertIsNone(observed["token"])
+        self.assertIn("workspace-write", observed["args"])
+        self.assertIn(self.git("rev-parse", "--absolute-git-dir"), observed["args"])
+        for flag in ("multi_agent", "multi_agent_v2"):
+            self.assertEqual(observed["args"][observed["args"].index(flag) - 1], "--disable")
+        verified = self.call("verify", "--token", token)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertFalse(json.loads(verified.stdout)["verified_branches"][0]["created"])
+        released = self.call("release", "--token", token)
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_foreground_tool_group_is_verified_after_exit(self):
         token = self.acquire()
         result = self.call("run", "--token", token, "--branch", "main", "--",
