@@ -80,10 +80,6 @@ class CodexSkillsTest(unittest.TestCase):
             "opencode": json.dumps([
                 {"name": p.parent.name, "location": str(p)} for p in paths
             ]),
-            "gemini": "\n\n".join(
-                f"{p.parent.name} [Enabled]\n  Description: Fixture\n  Location:    {p}"
-                for p in paths
-            ),
             "claude": json.dumps({
                 "provides": {"skills": [f"sassy-dog:{p.parent.name}" for p in paths]},
             }),
@@ -92,10 +88,31 @@ class CodexSkillsTest(unittest.TestCase):
             shim = self.temp / name
             shim.write_text(f"#!{sys.executable}\nprint({reply!r})\n")
             shim.chmod(0o755)
+        skills = [{"name": p.parent.name} for p in paths]
+        notification = {
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "fixture", "update": {
+                "sessionUpdate": "available_commands_update", "availableCommands": skills,
+            }},
+        }
+        agy = self.temp / "agy"
+        agy.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "assert sys.argv[1:] == ['acp']\n"
+            "initialize = json.loads(input())\n"
+            "assert initialize['jsonrpc'] == '2.0' and initialize['method'] == 'initialize'\n"
+            "print(json.dumps({'id': initialize['id'], 'result': {}}), flush=True)\n"
+            "start = json.loads(input())\n"
+            "assert start['method'] == 'session/new'\n"
+            f"print({json.dumps(notification)!r}, flush=True)\n"
+            "print(json.dumps({'id': start['id'], 'result': {'sessionId': 'fixture'}}), flush=True)\n"
+        )
+        agy.chmod(0o755)
         args = ("verify", "--harness", "all", "--cwd", str(self.temp))
         result = self.run_tool(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for harness in ("Copilot CLI", "OpenCode", "Gemini CLI", "Claude Code"):
+        for harness in ("Copilot CLI", "OpenCode", "Antigravity CLI", "Claude Code"):
             self.assertIn(f"PASS {harness}", result.stdout)
         for harness in ("Codex", "OMP"):
             self.assertIn(f"SKIP {harness}", result.stdout)
