@@ -1625,6 +1625,23 @@ drain's terminal-state judgement. The existing parallel settings/probe and Claud
 remain unchanged; neither received a new model-backed execution in this verification. The
 README therefore keeps full-flow support untested rather than certifying it from this smoke.
 
+## Codex foreground worker
+
+`take-it` and `dispatch-ready` use the shared checkout guard for serial Codex
+workers. The runner checks that the local Codex CLI supports the required flags
+and has an active login. Each worker reads its saved prompt on standard input
+and runs with workspace-write access, network access, and explicit access to the
+checkout's Git metadata. The coordinator waits for the guard to verify process
+exit and match the local commit to the remote tip before releasing ownership.
+
+With Codex CLI 0.174.0, a scripted disposable coordinator recorded a fixture
+claim, launched a real worker, and received a fixture PR receipt after the worker
+pushed to a local bare remote. The guard verified the exact pushed tip and
+reported no surviving processes. The coordinator returned to a clean `main`
+and released ownership. The checkout-guard gate also covers a nonzero CLI exit
+before branch creation. The scripted fixture does not cover model-driven issue
+selection, live GitHub claims, or PR review and merge.
+
 ## Not read
 
 The four pages the first pass skipped were read in #424 and are summarized under "What omp's remaining

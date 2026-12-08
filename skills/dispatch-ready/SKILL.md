@@ -780,8 +780,8 @@ section restates none of them and states only what a tick changes:
    The override is per tick, never silent, and the config is never edited.
 
 **Serial is synchronous, not an in-flight shared-checkout task.** Write the complete cold-worker
-prompt prescribed by take-it's reference, then invoke its guarded foreground `omp --print`
-command, always with `--timeout 3600`: an unattended tick must end. Make that omp bash call with
+prompt prescribed by take-it's reference, then invoke its harness-specific foreground
+guard command, always with `--timeout 3600`: an unattended tick must end. Make that omp bash call with
 `timeout: 0`, so omp's own 300s default tool deadline cannot kill the supervisor first and leave
 its worker unsupervised; the guard's bound must be the only one. Exit 21 is reported on the
 tick (`serial worker timed out after 3600s — guard retained`), and the retained guard then follows
@@ -789,6 +789,8 @@ tick (`serial worker timed out after 3600s — guard retained`), and the retaine
 successful tick. Await actual process termination, not a PR, RESULT or terminal-failure comment.
 The durable guard survives timeout, coordinator interruption and uncertain child termination;
 a later tick cannot reconcile underneath it. `max_in_flight: 1` alone provides no such protection.
+On Codex use the same guard timeout, and check runner availability and the configured review
+site before claiming.
 
 **A §2 redispatch on omp is dispatched within §2, not deferred to this batch.** §3's capacity stop
 ends a tick before this section whenever every slot is held, and a pending redispatch's issue already
@@ -814,6 +816,8 @@ leaves it started and held, never eligible for another dispatch. This consumes t
 serial-worker quota even on failure: no second §2 repair and no §5 claim/worker this tick.
 Remaining reservations stay pending. A recovery needing a stack, an unsafe checkout or unavailable
 supervision is held with the specific reason, not demoted for disabled isolation.
+On Codex apply these same in-§2 recovery gates with the serial-only runner before the capacity
+stop, and count an actual recovery launch against the tick's single serial-worker quota.
 On Claude Code recovery dispatch remains in §2 as before.
 
 **Reach and holds.** Ownership gates all local reconciliation, not just dispatch. Once acquired,
