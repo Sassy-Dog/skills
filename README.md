@@ -2,9 +2,40 @@
 
 Sassy Dog AI agent skills marketplace for Claude Code, Gemini CLI, and other AI coding tools.
 
-Everything here is plain Markdown plus Bash (and one stdlib-only Python hook under `hooks/`). Claude Code consumes it as a plugin via the marketplace below; any other agent that can read a Markdown instruction file and run a shell script can use the same `skills/` directory directly. Model choice is harness-neutral: every dispatch site names a tier, bound per harness in [`docs/MODEL-TIERS.md`](docs/MODEL-TIERS.md). The dispatch *mechanics* are still Claude-Code-shaped (the Agent tool, `isolation: "worktree"`, `${CLAUDE_PLUGIN_ROOT}`), so another harness has to supply those.
+The catalog lives in `skills/` as Markdown instructions with bundled scripts. Claude Code consumes it as a plugin via the marketplace below. Other agents can use the same skill directories directly when their runtime supports the workflow. Model choice is harness-neutral: every dispatch site names a tier, bound per harness in [`docs/MODEL-TIERS.md`](docs/MODEL-TIERS.md). The dispatch *mechanics* are still Claude-Code-shaped (the Agent tool, `isolation: "worktree"`, `${CLAUDE_PLUGIN_ROOT}`), so another harness has to supply those.
 
 **[Contributing](CONTRIBUTING.md)** · **[Security](SECURITY.md)** · **[Versioning](docs/VERSIONING.md)** · Licensed [Apache-2.0](LICENSE)
+
+## Codex local catalog
+
+From a stable checkout of this repository, use Python 3.9 or newer:
+
+```bash
+python3 scripts/codex-skills.py link --dry-run
+python3 scripts/codex-skills.py link
+python3 scripts/codex-skills.py verify --cwd /path/to/consuming-repo
+```
+
+The linker installs one directory symlink per skill in `~/.agents/skills/`. It
+works on machines without Codex, and an existing conflicting entry stops the
+install before any links are created. Use `link --destination .agents/skills`
+from a consuming repository for a project-local install. Keep the skills
+checkout at a stable path so existing links keep working as it updates.
+
+The verifier asks Codex for the enabled skill list for the consumer repository
+and checks the source path of each entry. It reports a skip when the Codex CLI
+is missing. This checks discovery only. The catalog includes workflows that
+depend on Claude-specific hooks, config injection, and worker orchestration.
+See [Harness portability](docs/HARNESS-PORTABILITY.md) for those dependencies.
+Use the Claude Code marketplace for workflows that rely on its plugin hooks.
+
+Codex CLI 0.174.0 discovered the full catalog from a separate fixture repository
+and ran the bundled read-only `repo-health` tech debt scan. A second run
+loaded `survey-work`, read the fixture's config, and applied its scan scope
+through `repo-health`. A Codex worker started in a separate Git worktree changed
+the fixture in that worktree and left the coordinator checkout clean.
+`take-it` and `dispatch-ready` still need end-to-end Codex orchestration checks.
+Run the installer's local tests with `python3 scripts/test-codex-skills.py`.
 
 ## Plugins
 
