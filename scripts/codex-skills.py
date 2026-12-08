@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the Sassy Dog skill catalog and check discovery from a consumer repo."""
+"""Link the Sassy Dog catalog and verify discovery in Codex or Oh My Pi."""
 
 import argparse
 import json
@@ -75,26 +75,50 @@ def discover(codex, cwd):
                 process.kill()
 
 
-def verify(catalog, cwd):
-    codex = shutil.which("codex")
-    if codex is None:
-        print("SKIP Codex discovery (codex is absent from PATH)")
+def discover_omp(omp, cwd):
+    result = subprocess.run(
+        [omp, "skill", "list", "--json"], cwd=cwd, capture_output=True,
+        text=True, timeout=30,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"OMP exited {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def verify(catalog, cwd, harness):
+    label = {"codex": "Codex", "omp": "OMP"}[harness]
+    executable = shutil.which(harness)
+    if executable is None:
+        print(f"SKIP {label} discovery ({harness} is absent from PATH)")
         return 0
-    entry = discover(codex, cwd)
-    enabled = {
-        (skill["name"].removeprefix("sassy-dog:"), Path(skill["path"]).resolve())
-        for skill in entry["skills"] if skill["enabled"]
-    }
+    if harness == "codex":
+        entry = discover(executable, cwd)
+        enabled = {
+            (skill["name"].removeprefix("sassy-dog:"), Path(skill["path"]).resolve())
+            for skill in entry["skills"] if skill["enabled"]
+        }
+        diagnostics = entry["errors"]
+    else:
+        entry = discover_omp(executable, cwd)
+        enabled = {
+            (skill["name"], Path(skill["filePath"]).resolve())
+            for skill in entry["skills"] if not skill["hide"]
+        }
+        diagnostics = entry["warnings"]
     missing = [
         skill.name for skill in catalog
         if (skill.name, skill / "SKILL.md") not in enabled
     ]
     if missing:
-        for error in entry["errors"]:
-            print(error, file=sys.stderr)
-        print("FAIL Codex discovery: " + ", ".join(missing), file=sys.stderr)
+        for diagnostic in diagnostics:
+            print(diagnostic, file=sys.stderr)
+        print(f"FAIL {label} discovery: " + ", ".join(missing), file=sys.stderr)
+        if harness == "omp":
+            for name, path in sorted(enabled):
+                if name in missing:
+                    print(f"OMP selected {name} from {path}", file=sys.stderr)
         return 1
-    print(f"PASS Codex discovered all {len(catalog)} catalog skills from {cwd}")
+    print(f"PASS {label} discovered all {len(catalog)} catalog skills from {cwd}")
     return 0
 
 
@@ -106,6 +130,7 @@ def main():
     link.add_argument("--dry-run", action="store_true")
     check = subcommands.add_parser("verify")
     check.add_argument("--cwd", type=Path, default=Path.cwd())
+    check.add_argument("--harness", choices=("codex", "omp"), default="codex")
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1] / "skills"
     catalog = sorted(path.parent for path in source.glob("*/SKILL.md") if path.is_file())
@@ -114,9 +139,11 @@ def main():
     try:
         if args.command == "link":
             return sync(catalog, args.destination.expanduser(), args.dry_run)
-        return verify(catalog, args.cwd.resolve(strict=True))
+        return verify(catalog, args.cwd.resolve(strict=True), args.harness)
     except queue.Empty:
         print("FAIL Codex app-server timed out", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("FAIL OMP skill list timed out", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, KeyError, IndexError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
     return 1

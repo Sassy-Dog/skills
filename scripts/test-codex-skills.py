@@ -1,4 +1,4 @@
-"""Hermetic tests for the local Codex catalog installer."""
+"""Hermetic tests for the local skill catalog installer."""
 
 import json
 import os
@@ -62,6 +62,42 @@ class CodexSkillsTest(unittest.TestCase):
         result = self.run_tool("verify")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP Codex discovery", result.stdout)
+
+    def test_verify_skips_without_omp(self):
+        result = self.run_tool("verify", "--harness", "omp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP OMP discovery", result.stdout)
+
+    def test_omp_checks_the_source_used_for_the_bare_skill_name(self):
+        result = self.link()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        skills = [
+            {"name": link.name, "filePath": str(link / "SKILL.md"), "hide": False}
+            for link in sorted(self.destination.iterdir())
+        ]
+        fake_omp = self.temp / "omp"
+        for shadowed in (False, True):
+            with self.subTest(shadowed=shadowed):
+                entries = [skill.copy() for skill in skills]
+                if shadowed:
+                    entries[0]["name"] = f"agents/{skills[0]['name']}"
+                    entries.append({
+                        **skills[0], "filePath": str(self.temp / "cache" / "SKILL.md"),
+                    })
+                reply = json.dumps({"skills": entries, "warnings": []})
+                fake_omp.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "assert sys.argv[1:] == ['skill', 'list', '--json']\n"
+                    f"print({reply!r})\n"
+                )
+                fake_omp.chmod(0o755)
+                result = self.run_tool("verify", "--harness", "omp", "--cwd", str(self.temp))
+                self.assertEqual(result.returncode, int(shadowed), result.stderr)
+                if shadowed:
+                    self.assertIn("cache/SKILL.md", result.stderr)
+                else:
+                    self.assertIn("PASS OMP discovered", result.stdout)
 
     def test_verify_rejects_a_disabled_skill_or_a_same_name_override(self):
         source = SCRIPT.parents[1] / "skills"
