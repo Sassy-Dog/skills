@@ -73,6 +73,18 @@
 # the two runner mutants (a render-fact runner and a self-hosted runs-on; the
 # runner is hard-coded ubuntu-latest), and the #628 mutants listed above.
 #
+# Version 13 (#730) executes the hold step too (`hold_exec_check`): a held PR gets one
+# comment per update type however often it is rebased (first run posts, a second run
+# with that comment present posts nothing, another update type still posts, an
+# unreadable comment list fails with an ::error:: and posts nothing), the comment's
+# first line still STARTS with the held-for-a-human text (a downstream reducer matches
+# that prefix, so a marker may only be appended), and both gates' failed head read
+# leaves the head empty (case I2: the fake gh prints GitHub's error JSON on stdout as
+# the real one does, and the timeout comment's marker is exactly `sha=` with nothing
+# after it). Five hold mutants and one head-read mutant per template. NOT covered: the
+# credential wording in the header and the missing-secret error, which no case executes
+# (both names are only read by a person).
+#
 # Version 8 (#696) adds the all-checks gate, which is EXECUTED rather than read:
 # see the long comment above the "all-checks gate" section below. That section
 # reads three tracked templates (this one, the deps-cadence impl, and the
@@ -500,7 +512,8 @@ cat > "$FBIN/gh" <<'SH'
 #!/usr/bin/env bash
 # A scenario directory ($FAKE_DIR) holds the answers: head (and head.N for the
 # Nth poll), runs.tsv / stats.tsv (and runs.N.tsv), state and prhead for
-# `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads. Each head
+# `pr view`, comments. FAKE_FAIL_POLLS=N fails the first N head reads (FAKE_FAIL_JSON=1
+# also prints GitHub's error JSON body on stdout, as the real gh does). Each head
 # read appends its time (seconds, 3 decimals) and its whole second to polltimes.
 d="$FAKE_DIR"
 printf '%s\n' "$*" >> "$d/gh.log"
@@ -508,7 +521,11 @@ case "$*" in
     "api repos/o/r/pulls/7 "*)
         n=$(( $(cat "$d/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/polls"
         perl -MTime::HiRes=time -e '$t = time; printf "%.3f %d\n", $t, int($t)' >> "$d/polltimes"
-        if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+        if [ "$n" -le "${FAKE_FAIL_POLLS:-0}" ]; then
+            # FAKE_FAIL_JSON: like the real gh, print GitHub's error JSON on STDOUT too.
+            [ -z "${FAKE_FAIL_JSON:-}" ] || echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/pulls/pulls#get-a-pull-request","status":"404"}'
+            echo "gh: HTTP 502" >&2; exit 1
+        fi
         if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
     "api --paginate -X GET repos/o/r/activity "*)
         # The repository activity API. Like the commit list below, the step's own
@@ -704,6 +721,18 @@ gate_exec_check() {
         g_body "unreadable checks" "$d" 'could not be read' "gh pr merge --auto --match-head-commit <head sha> 7" || rc=1
         # N5 (#720): no command with an empty SHA is rendered when no head was ever read.
         ! grep -qE -- '--match-head-commit  ' "$d/tmp/all-checks-gate.md" || { echo "unreadable checks: the comment renders an arm command with an empty SHA"; rc=1; }
+        gate_ff && return 0
+        # I2. the head read fails the way the real gh does: the error JSON on STDOUT,
+        # exit 1. The deadline falls on such a poll: the head is empty, so the marker
+        # is `sha=` with nothing after it, the comment says "the PR head" and arms
+        # with the `<head sha>` placeholder, the sha output is empty, and no part of
+        # the error body reaches the comment or the output (#730).
+        d="$(scen i2)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "a head read that prints an error body" "$d" timeout "" FAKE_FAIL_POLLS=99 FAKE_FAIL_JSON=1 GATE_TIMEOUT_SECS=2 || rc=1
+        [ "$(head -n1 "$d/tmp/all-checks-gate.md")" = '<!-- all-checks-gate sha= -->' ] || { echo "a head read that prints an error body: the marker is not exactly '<!-- all-checks-gate sha= -->': $(head -n1 "$d/tmp/all-checks-gate.md")"; rc=1; }
+        g_body "a head read that prints an error body" "$d" 'on the PR head' 'gh pr merge --auto --match-head-commit <head sha> 7' || rc=1
+        [ -z "$(sed -n 's/^sha=//p' "$d/out")" ] || { echo "a head read that prints an error body: the sha output is not empty: $(sed -n 's/^sha=//p' "$d/out")"; rc=1; }
+        ! grep -qE 'Not Found|documentation_url|message|\{' "$d/tmp/all-checks-gate.md" "$d/out" || { echo "a head read that prints an error body: the error text reached the comment or the output"; rc=1; }
         gate_ff && return 0
         # J. one failed read, then recovery: the failed poll does not count
         # toward the two identical polls (fail, ok, ok).
@@ -1029,6 +1058,42 @@ comment_exec_check() {
     return "$rc"
 }
 
+# hold_exec_check <dependabot-auto-merge template> — the hold step posts one comment
+# per update type (#730, template version 13). Executed against the fake gh, whose
+# `pr view --json comments` answers from $d/comments and fails when comments.fail exists.
+hold_exec_check() {
+    local f="$1" rc=0 d s="$WORK/hold-run.sh" url=https://github.com/o/r/pull/7 posted
+    local prefix='dependabot-auto-merge: **held for a human** (update-type: version-update:semver-major).'
+    step_run "$f" "Hold anything that is not an explicit minor/patch" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice the hold step's run block (renamed?)"; return 1; fi
+    # First run: no comments yet, one comment, whose first line STARTS with the held text.
+    d="$(scen h1)"
+    if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, first run: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+    elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ]; then echo "hold, first run: gh did not receive exactly one 'pr comment': $(grep 'pr comment' "$d/gh.log")"; rc=1
+    else
+        posted="$(sed -n 's/^pr comment [^ ]* --body //p' "$d/gh.log")"
+        case "$posted" in
+            "$prefix "*) ;;
+            *) echo "hold, first run: the comment does not START with '$prefix': $posted"; rc=1 ;;
+        esac
+        # Second run, with that comment now on the PR: nothing more is posted.
+        d="$(scen h2)"; printf '%s\n' "$posted" > "$d/comments"
+        if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, second run: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+        elif grep -q '^pr comment' "$d/gh.log"; then echo "hold, second run: commented again for the same update type"; rc=1; fi
+    fi
+    # An earlier comment of another update type does not stand in for this one.
+    d="$(scen h3)"; printf '%s Only an explicit semver-minor or semver-patch auto-merges.\n' "$prefix" > "$d/comments"
+    if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=; then echo "hold, other update type: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
+    elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ] || ! grep -qF -- '(update-type: unknown).' "$d/gh.log"; then
+        echo "hold, other update type: a major's hold comment swallowed the unclassified one: $(grep 'pr comment' "$d/gh.log")"; rc=1; fi
+    # An unreadable comment list fails with an ::error:: and posts nothing.
+    d="$(scen h4)"; : > "$d/comments.fail"
+    if run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, unreadable comments: the step succeeded"; rc=1
+    elif ! grep -q '^::error::' "$d/stdout"; then echo "hold, unreadable comments: no ::error:: saying why"; rc=1
+    elif grep -q '^pr comment' "$d/gh.log"; then echo "hold, unreadable comments: posted a comment anyway"; rc=1; fi
+    return "$rc"
+}
+
 # arm_wording_check <template> <dep|cad|cg> — the single-line messages a rendered
 # workflow prints to a person (echo, ::notice:: and ::error:: lines, comment bodies)
 # that name a `gh pr merge --auto` command, #720. None says re-arm anywhere in the
@@ -1203,6 +1268,7 @@ for w in dep cad; do
     else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 done
 if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound to the gated head (executed)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
+if out="$(hold_exec_check "$TEMPLATE")"; then ok "dep: the hold step comments once per update type (executed: first run, second run, other type, unreadable list)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(arm_wording_check "$CODEGEN" cg)"; then ok "cg: the codegen comment's arm command is bound to the head and waits for every check, none says re-arm"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
@@ -1260,7 +1326,8 @@ for w in dep cad; do
     gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result=green' gate_exec_check
     gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result="timeout"' gate_exec_check
     gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
-    gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || return 1' '--jq .head.sha)" || true' gate_exec_check
+    gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || true' gate_exec_check
+    gmutate "a failed head read leaves gh's error body in head_sha" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || return 1' gate_exec_check
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
     gsha='${head_sha:-<head sha>}'; [ "$w" = dep ] && gsha='${arm_sha}'
     gmutate "no arm line in the comment" $w '\`gh pr merge --auto --match-head-commit '"$gsha"' ${PR_NUMBER}\`' 'it' gate_exec_check
@@ -1271,6 +1338,11 @@ for w in dep cad; do
     gmutate "the head left out of the signature" $w 'sig="$head_sha"$'"'"'\n'"'"'"$rows"' 'sig="$rows"' gate_exec_check
     gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
 done
+gmutate "the hold comments on every run" dep 'if grep -qF -- "$held" <<<"$comments"; then' 'if false; then' hold_exec_check
+gmutate "the hold dedupes on any hold comment, not its update type" dep 'if grep -qF -- "$held" <<<"$comments"; then' 'if grep -qF -- "dependabot-auto-merge: **held for a human**" <<<"$comments"; then' hold_exec_check
+gmutate "the hold tolerates an unreadable comment list" dep ".comments[].body')\"; then" ".comments[].body' || true)\"; then" hold_exec_check
+gmutate "the hold's unreadable-list failure has no ::error::" dep 'echo "::error::Could not read the comments on $PR_URL' 'echo "Could not read the comments on $PR_URL' hold_exec_check
+gmutate "a marker goes in front of the hold text" dep 'held="dependabot-auto-merge: **held' 'held="<!-- hold --> dependabot-auto-merge: **held' hold_exec_check
 # One mutant per merge step (gmutate replaces the FIRST occurrence only, so the
 # direct-merge step's is anchored on the multi-line env block ending in `REPO:`,
 # which, of the two arm steps, only the direct step carries).

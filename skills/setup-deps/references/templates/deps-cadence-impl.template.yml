@@ -1,4 +1,4 @@
-# TEMPLATE: deps-cadence-impl · version 16
+# TEMPLATE: deps-cadence-impl · version 17
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -111,7 +111,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 16
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 17
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -1712,7 +1712,7 @@ jobs:
           # conclusion). Any failed read returns 1: an unread check is not a green one.
           snapshot() {
             head_sha="" rows=""
-            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || return 1
+            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || { head_sha=""; return 1; }
             runs="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
             stats="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/status?per_page=100" \
@@ -1813,7 +1813,8 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            # head_sha is empty when the deadline fell on a poll whose head read failed
+            # (snapshot() clears it: gh prints an HTTP error's JSON body on stdout).
             if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
             echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha:-<head sha>} ${PR_NUMBER}\`."
           } > "$body"

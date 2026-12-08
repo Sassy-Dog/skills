@@ -1,4 +1,4 @@
-# TEMPLATE: dependabot-auto-merge · version 12
+# TEMPLATE: dependabot-auto-merge · version 13
 # Rendered by sassy-dog:setup-deps.
 #   {{GATE_MINUTES}}      the all-checks gate's deadline in minutes (default 45, set
 #                         per repo, 5 to 300)
@@ -9,7 +9,7 @@
 # header strip); do not render by hand.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 12
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge | template-version: 13
 #
 # Auto-merge green Dependabot PRs so security bumps do not rot in the queue.
 #
@@ -63,9 +63,11 @@
 # Why a minted GitHub App token instead of GITHUB_TOKEN:
 #   Dependabot-triggered runs get a READ-ONLY GITHUB_TOKEN by design, and
 #   merging needs write. The App credentials are read from the DEPENDABOT
-#   secrets store (org-level, visibility private+internal) — NOT the Actions
-#   store. A Dependabot run cannot see Actions secrets at all; this is the most
-#   common reason a copied version of this workflow silently no-ops.
+#   secrets store — NOT the Actions store. That store is either the org's
+#   (visibility private+internal) or a repo-level Dependabot secret of the same
+#   name, which takes precedence over the org one. A Dependabot run cannot see
+#   Actions secrets at all; this is the most common reason a copied version of
+#   this workflow silently no-ops.
 #
 # runs-on is NOT a fact (version 5). This job mints the org-wide platform-writer
 # App token and hands it to the runner's local `gh`, so it runs only on an
@@ -134,7 +136,7 @@ jobs:
           [ -n "$APP_CLIENT_ID" ] || missing="$missing PLATFORM_WRITER_APP_CLIENT_ID"
           [ -n "$APP_KEY" ]       || missing="$missing PLATFORM_WRITER_APP_PRIVATE_KEY"
           if [ -n "$missing" ]; then
-            echo "::error::Missing Dependabot secret(s):$missing — org secrets are private-visibility and do not reach public repositories. If this repo has gone public, this workflow should be REMOVED rather than re-credentialed (Sassy-Dog/skills#178)."
+            echo "::error::Missing Dependabot secret(s):$missing — set them in the Dependabot store (not Actions), at the org (org secrets are private-visibility and do not reach public repositories) or as a repo-level Dependabot secret of the same name, which takes precedence over the org one. If this repo has gone public, this workflow should be REMOVED rather than re-credentialed (Sassy-Dog/skills#178)."
             exit 1
           fi
           echo "App credentials present."
@@ -188,7 +190,7 @@ jobs:
           # conclusion). Any failed read returns 1: an unread check is not a green one.
           snapshot() {
             head_sha="" rows=""
-            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || return 1
+            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || { head_sha=""; return 1; }
             runs="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
             stats="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/status?per_page=100" \
@@ -289,7 +291,8 @@ jobs:
               if [ -n "$pending" ]; then echo "$pending"; else echo "- the checks could not be read from the API, or every check passed but had not yet held steady for the settle time and two identical reads"; fi
             fi
             echo
-            # head_sha is empty when the deadline fell on a poll whose head read failed.
+            # head_sha is empty when the deadline fell on a poll whose head read failed
+            # (snapshot() clears it: gh prints an HTTP error's JSON body on stdout).
             if [ -n "$head_sha" ]; then arm_desc="\`${head_sha:0:7}\`"; else arm_desc="the PR head"; fi
             arm_sha="${head_sha:-<head sha>}"
             echo "Fix or re-run the check. Once every check on ${arm_desc} has passed, arm with \`gh pr merge --auto --match-head-commit ${arm_sha} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${arm_sha} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
@@ -474,5 +477,21 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
         run: |
+          set -euo pipefail
+          # One hold comment per update type, however often Dependabot rebases the PR
+          # (template version 13). The comment's first line must keep STARTING with
+          # the held-for-a-human text: a downstream reducer matches on that prefix, so
+          # no marker goes in front of it. A comment list that cannot be read fails the
+          # step: it cannot be told from "no hold comment yet", and guessing either way
+          # posts a duplicate or passes silently.
+          held="dependabot-auto-merge: **held for a human** (update-type: ${UPDATE_TYPE:-unknown})."
+          if ! comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"; then
+            echo "::error::Could not read the comments on $PR_URL, so cannot tell whether the hold comment is already there; not commenting."
+            exit 1
+          fi
+          if grep -qF -- "$held" <<<"$comments"; then
+            echo "Already held for this update type; nothing to add."
+            exit 0
+          fi
           gh pr comment "$PR_URL" --body \
-            "dependabot-auto-merge: **held for a human** (update-type: ${UPDATE_TYPE:-unknown}). Only an explicit semver-minor or semver-patch auto-merges; a green build does not prove a major is safe, and an unclassified bump is not known to be minor. Review, then merge manually."
+            "$held Only an explicit semver-minor or semver-patch auto-merges; a green build does not prove a major is safe, and an unclassified bump is not known to be minor. Review, then merge manually."
