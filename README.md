@@ -63,6 +63,52 @@ OMP 19.0.0 discovered the full catalog through both routes. A local
 through the bundled `repo-health` script. See [Harness portability](docs/HARNESS-PORTABILITY.md)
 for worker isolation and workflow support.
 
+## Shared catalog across harnesses
+
+Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode, and Gemini
+CLI. Claude Code uses the marketplace below. To check every available local
+harness from a consuming repository, run:
+
+```bash
+python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-repo
+```
+
+Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `gemini`,
+or `claude`. Missing CLIs are skipped independently. A discovery failure includes
+any selected copies found at other paths. For Gemini CLI, run the check in a
+workspace you have already trusted. The Claude Code check validates the
+marketplace checkout and its namespaced catalog.
+
+### Export for a hosted Copilot workspace
+
+Hosted workspaces need actual files in their checkout. From the skills repo,
+export a pinned revision into a consuming repository with no existing
+`.agents/` directory:
+
+```bash
+python3 scripts/codex-skills.py export --revision FULL_SOURCE_COMMIT_SHA \
+  --destination /path/to/consuming-repo/.agents
+```
+
+Review and commit the generated directory in the consuming repository. The
+export includes the skills, references, bundled and shared scripts, reviewer
+definitions, license, and source revision. Keep the tree together so paths
+relative to the exported catalog root still resolve. If the repository already
+has an `.agents/` directory, export to a staging directory and review the paths
+before integrating the files. The exporter refuses an existing destination.
+
+### Compatibility checks
+
+Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6, and
+Gemini CLI 0.72.1. Copilot CLI discovered the pinned export and ran its bundled
+read-only scan. OpenCode loaded a skill and read its bundled script. Claude
+Code 2.1.339 exposed the full namespaced marketplace catalog in a session and
+read the same bundled script.
+
+Gemini model activation requires an authenticated Gemini CLI. Hosted Copilot
+execution requires a consuming repository with the committed export. These
+checks do not certify live dispatch, merge, or reviewer orchestration.
+
 ## Plugins
 
 | Plugin | Skills | Description |

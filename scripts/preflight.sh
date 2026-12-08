@@ -97,6 +97,8 @@
 #      whose unknown keys HARD-fail, matching what `gh skill publish` rejects.
 #      `agents/*.md` are deliberately exempt from the spec layer — an agent is
 #      not a skill and legitimately carries `color:`.
+#   2b. Shared catalog tests cover links, pinned exports and discovery adapters
+#       using fixture responses. CI needs no agent CLIs or account credentials.
 #   3. no bare positional tokens in Skill-args substitution surfaces (issue #39)
 #      Guards 3 and 3b decide from captured output with NUL-delimited paths, and
 #      self-check their pass/fail decision over scratch repos (issue #578).
@@ -1984,6 +1986,12 @@ if bash scripts/check-frontmatter.sh; then
     pass "frontmatter sanity"
 else
     failed "frontmatter sanity"
+fi
+
+if python3 scripts/test-codex-skills.py; then
+    pass "shared skill catalog tests"
+else
+    failed "shared skill catalog tests"
 fi
 
 # --- scan helpers shared by guards 3 and 3b ---------------------------------

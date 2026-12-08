@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,64 @@ class CodexSkillsTest(unittest.TestCase):
         result = self.run_tool("verify", "--harness", "omp")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP OMP discovery", result.stdout)
+
+    def test_all_harnesses_verify_independently(self):
+        source = SCRIPT.parents[1]
+        paths = sorted((source / "skills").glob("*/SKILL.md"))
+        replies = {
+            "copilot": json.dumps([
+                {"name": p.parent.name, "path": str(p.parent), "enabled": True}
+                for p in paths
+            ]),
+            "opencode": json.dumps([
+                {"name": p.parent.name, "location": str(p)} for p in paths
+            ]),
+            "gemini": "\n\n".join(
+                f"{p.parent.name} [Enabled]\n  Description: Fixture\n  Location:    {p}"
+                for p in paths
+            ),
+            "claude": json.dumps({
+                "provides": {"skills": [f"sassy-dog:{p.parent.name}" for p in paths]},
+            }),
+        }
+        for name, reply in replies.items():
+            shim = self.temp / name
+            shim.write_text(f"#!{sys.executable}\nprint({reply!r})\n")
+            shim.chmod(0o755)
+        args = ("verify", "--harness", "all", "--cwd", str(self.temp))
+        result = self.run_tool(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for harness in ("Copilot CLI", "OpenCode", "Gemini CLI", "Claude Code"):
+            self.assertIn(f"PASS {harness}", result.stdout)
+        for harness in ("Codex", "OMP"):
+            self.assertIn(f"SKIP {harness}", result.stdout)
+        (self.temp / "copilot").write_text(f"#!{sys.executable}\nprint('[]')\n")
+        result = self.run_tool(*args)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL Copilot CLI", result.stderr)
+        self.assertIn("PASS Claude Code", result.stdout)
+
+    def test_export_copies_pinned_assets_and_preserves_existing_destination(self):
+        (self.temp / "git").symlink_to(shutil.which("git"))
+        args = ("export", "--revision", "HEAD", "--destination", str(self.destination))
+        result = self.run_tool(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=SCRIPT.parents[1], text=True,
+        )
+        self.assertEqual((self.destination / "source-revision.txt").read_text(), commit)
+        for name in ("skills/repo-health/SKILL.md", "scripts/align-labels.sh",
+                     "agents/pr-review-orchestrator.md", "LICENSE"):
+            expected = subprocess.check_output(
+                ["git", "show", f"HEAD:{name}"], cwd=SCRIPT.parents[1],
+            )
+            path = self.destination / name
+            self.assertTrue(path.is_file())
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.read_bytes(), expected)
+        result = self.run_tool(*args)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists", result.stderr)
 
     def test_omp_checks_the_source_used_for_the_bare_skill_name(self):
         result = self.link()
