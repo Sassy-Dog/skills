@@ -64,7 +64,7 @@ def discover(codex, cwd):
         threading.Thread(target=read_replies, daemon=True).start()
         try:
             request(process, replies, 1, "initialize", {
-                "clientInfo": {"name": "sassy-dog-skills", "version": "1"},
+                "clientInfo": {"name": "codex-skill-catalog", "version": "1"},
             })
             process.stdin.write('{"method":"initialized"}\n')
             return request(process, replies, 2, "skills/list", {
