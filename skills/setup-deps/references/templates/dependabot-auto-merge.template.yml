@@ -490,7 +490,7 @@ jobs:
             exit 1
           fi
           # Only a comment whose FIRST line starts with the hold text counts, after
-          # leading spaces and tabs on that line: a comment that merely quotes it does
+          # leading whitespace (`[[:space:]]`) on that line: a comment that merely quotes it does
           # not. The reducer lstrips the whole body (newlines too), so this can differ
           # from it only in the fail-safe direction: an extra post, never a suppressed one.
           if awk -v h="$held" '{ sub(/^[[:space:]]+/, "") } index($0, h) == 1 { f = 1 } END { exit !f }' <<<"$comments"; then

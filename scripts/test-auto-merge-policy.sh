@@ -84,7 +84,7 @@
 # that prefix, so a marker may only be appended), and both gates' failed head read
 # leaves the head empty (case I2: the fake gh prints GitHub's error JSON on stdout as
 # the real one does, and the timeout comment's marker is exactly `sha=` with nothing
-# after it). Eight hold mutants (the whole-body grep drops only the line-start anchor and the quoting cases, h5, kill it; reading every line of a comment drops the first-line limit and h5 kills that too; dropping the leading-whitespace strip is killed by the indented case, h7) and one head-read mutant per template. The fake gh runs the step's own --jq against a GitHub-shaped comments.json in those cases. NOT covered: the
+# after it). Eight hold mutants (the substring grep (`grep -qF` on each comment's first line, labelled "not anchored to the start of a line") drops only the line-start anchor and the quoting case h5 kills it; reading every line of a comment drops the first-line limit and h5 kills that too; dropping the leading-whitespace strip is killed by the indented case, h7) and one head-read mutant per template. The fake gh runs the step's own --jq against a GitHub-shaped comments.json in those cases. NOT covered: the
 # credential wording in the header and the missing-secret error, which no case executes
 # (both names are only read by a person).
 #
