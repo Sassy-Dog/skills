@@ -1118,7 +1118,8 @@ generated paths stay the repo's; the renderer never reads a hand-written copy as
 - **`PLATFORM_WRITER_APP_CLIENT_ID` / `PLATFORM_WRITER_APP_PRIVATE_KEY` in the DEPENDABOT secrets store**,
   not the Actions store. Dependabot-triggered runs cannot see Actions secrets at all — this is the
   most common reason a copied workflow silently no-ops. Org-level with `private` visibility
-  (= private + internal); source of truth is Doppler `_scm/github`. **That does NOT cover a public
+  (= private + internal), or a repo-level Dependabot secret of the same name, which also works and
+  takes precedence over the org one; source of truth is Doppler `_scm/github`. **That does NOT cover a public
   repo** — `private` visibility excludes public repos in both the Actions and Dependabot stores, so
   the render must not emit this workflow into one (the credentials resolve to empty strings and the
   failure surfaces weeks later on that repo's next Dependabot PR). See

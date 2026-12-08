@@ -75,13 +75,16 @@
 #
 # Version 13 (#730) executes the hold step too (`hold_exec_check`): a held PR gets one
 # comment per update type however often it is rebased (first run posts, a second run
-# with that comment present posts nothing, another update type still posts, an
-# unreadable comment list fails with an ::error:: and posts nothing), the comment's
+# with that comment present posts nothing, another update type still posts, a
+# comment that only QUOTES the hold text, mid-body or at the start of a later line,
+# does not suppress it, while a multi-line comment whose FIRST line is the hold does,
+# and so does one among several others, leading whitespace ignored as the reducer
+# ignores it; an unreadable comment list fails with an ::error:: and posts nothing), the comment's
 # first line still STARTS with the held-for-a-human text (a downstream reducer matches
 # that prefix, so a marker may only be appended), and both gates' failed head read
 # leaves the head empty (case I2: the fake gh prints GitHub's error JSON on stdout as
 # the real one does, and the timeout comment's marker is exactly `sha=` with nothing
-# after it). Five hold mutants and one head-read mutant per template. NOT covered: the
+# after it). Six hold mutants (the one that drops the first-line anchor is killed by the quoting case) and one head-read mutant per template. The fake gh runs the step's own --jq against a GitHub-shaped comments.json in those cases. NOT covered: the
 # credential wording in the header and the missing-secret error, which no case executes
 # (both names are only read by a person).
 #
@@ -551,7 +554,14 @@ case "$*" in
         if [ -n "$want" ] && [ "$want" != "$(cat "$d/prhead")" ]; then echo "gh: Head branch was modified" >&2; exit 1; fi
         exit 0 ;;
     "repo view "*) echo "true false false"; exit 0 ;;
-    "pr view "*"--json comments"*) [ -e "$d/comments.fail" ] && exit 1; cat "$d/comments" 2>/dev/null; exit 0 ;;
+    "pr view "*"--json comments"*)
+        [ -e "$d/comments.fail" ] && exit 1
+        # comments.json (when present) is GitHub-shaped and the step's own --jq runs against it.
+        if [ -f "$d/comments.json" ]; then
+            f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done
+            jq -r "$f" "$d/comments.json"; exit $?
+        fi
+        cat "$d/comments" 2>/dev/null; exit 0 ;;
     "pr view "*"--json commits"*)
         # The one answer that is real GitHub-shaped JSON: the step's own --jq
         # filter is executed against it (needs jq), so the trailer parse is tested.
@@ -582,6 +592,11 @@ mk_activity() {
         | {id: 1, node_id: "x", after: .[0], before: .[1], ref: "refs/heads/dependabot/npm/x",
            actor: (if .[2] == "null" then null else {login: .[2]} end), activity_type: .[3],
            timestamp: "2026-12-04T00:00:00Z", commit_author: "the-app[bot]"}]' > "$d/activity.json"
+}
+# mk_comments <dir> <body>… — the PR's comments as the JSON `gh pr view --json comments` returns.
+mk_comments() {
+    local d="$1"; shift
+    printf '%s\0' "$@" | jq -R -s -c '{comments: [split("\u0000")[] | select(length > 0) | {body: .}]}' > "$d/comments.json"
 }
 # scen <name> [head] — a fresh scenario directory; prints its path.
 scen() {
@@ -1086,6 +1101,20 @@ hold_exec_check() {
     if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=; then echo "hold, other update type: the step failed: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1
     elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ] || ! grep -qF -- '(update-type: unknown).' "$d/gh.log"; then
         echo "hold, other update type: a major's hold comment swallowed the unclassified one: $(grep 'pr comment' "$d/gh.log")"; rc=1; fi
+    # Only a comment whose FIRST line starts with the hold text counts (round 1, n1).
+    # (a) one that quotes the full held sentence, mid-line and at the start of a LATER
+    # line, does not suppress it.
+    d="$(scen h5)"; mk_comments "$d" "intro line"$'\n'"$prefix quoted on line 2" "Dependabot says: $prefix quoted mid-line"
+    if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, quoted: the step failed"; rc=1
+    elif [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ]; then echo "hold, quoted: a comment that only quotes the hold text suppressed the post"; rc=1; fi
+    # (b) a multi-line comment whose first line is the hold suppresses it.
+    d="$(scen h6)"; mk_comments "$d" "earlier"$'\nsecond' "$prefix Only an explicit semver-minor."$'\nmore text\nand more' "later"
+    if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, multi-line: the step failed"; rc=1
+    elif grep -q '^pr comment' "$d/gh.log"; then echo "hold, multi-line: commented again though a comment's first line is the hold"; rc=1; fi
+    # (c) a hold comment among several others suppresses it (leading whitespace is ignored).
+    d="$(scen h7)"; mk_comments "$d" "looks good" "please rebase" "  $prefix Only an explicit semver-minor."$'\nthanks' "ok"
+    if ! run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, among others: the step failed"; rc=1
+    elif grep -q '^pr comment' "$d/gh.log"; then echo "hold, among others: commented again though the hold is already among the comments"; rc=1; fi
     # An unreadable comment list fails with an ::error:: and posts nothing.
     d="$(scen h4)"; : > "$d/comments.fail"
     if run_step "$s" "$d" PR_URL="$url" UPDATE_TYPE=version-update:semver-major; then echo "hold, unreadable comments: the step succeeded"; rc=1
@@ -1338,9 +1367,11 @@ for w in dep cad; do
     gmutate "the head left out of the signature" $w 'sig="$head_sha"$'"'"'\n'"'"'"$rows"' 'sig="$rows"' gate_exec_check
     gmutate "commented twice for one head" $w 'if grep -qF -- "$marker" <<<"$comments"; then' 'if false; then' comment_exec_check
 done
-gmutate "the hold comments on every run" dep 'if grep -qF -- "$held" <<<"$comments"; then' 'if false; then' hold_exec_check
-gmutate "the hold dedupes on any hold comment, not its update type" dep 'if grep -qF -- "$held" <<<"$comments"; then' 'if grep -qF -- "dependabot-auto-merge: **held for a human**" <<<"$comments"; then' hold_exec_check
-gmutate "the hold tolerates an unreadable comment list" dep ".comments[].body')\"; then" ".comments[].body' || true)\"; then" hold_exec_check
+HOLD_DEDUPE="if awk -v h=\"\$held\" '{ sub(/^[[:space:]]+/, \"\") } index(\$0, h) == 1 { f = 1 } END { exit !f }' <<<\"\$comments\"; then"
+gmutate "the hold comments on every run" dep "$HOLD_DEDUPE" 'if false; then' hold_exec_check
+gmutate "the hold dedupes on any hold comment, not its update type" dep "$HOLD_DEDUPE" "if awk -v h='dependabot-auto-merge: **held for a human**' '{ sub(/^[[:space:]]+/, \"\") } index(\$0, h) == 1 { f = 1 } END { exit !f }' <<<\"\$comments\"; then" hold_exec_check
+gmutate "the hold dedupe is not anchored to a comment's first line" dep "$HOLD_DEDUPE" 'if grep -qF -- "$held" <<<"$comments"; then' hold_exec_check
+gmutate "the hold tolerates an unreadable comment list" dep "[0]')\"; then" "[0]' || true)\"; then" hold_exec_check
 gmutate "the hold's unreadable-list failure has no ::error::" dep 'echo "::error::Could not read the comments on $PR_URL' 'echo "Could not read the comments on $PR_URL' hold_exec_check
 gmutate "a marker goes in front of the hold text" dep 'held="dependabot-auto-merge: **held' 'held="<!-- hold --> dependabot-auto-merge: **held' hold_exec_check
 # One mutant per merge step (gmutate replaces the FIRST occurrence only, so the
