@@ -50,6 +50,7 @@ def rpc_process(command, cwd):
                 for line in process.stdout:
                     replies.put(line)
             except (OSError, ValueError):
+                # Stdout can close during shutdown. Signal EOF to the caller below.
                 pass
             finally:
                 replies.put(None)
