@@ -2,11 +2,11 @@
 """Link, export, and verify the shared Sassy Dog skill catalog."""
 
 import argparse
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
 import queue
-import re
 import shutil
 import subprocess
 import sys
@@ -39,49 +39,89 @@ def sync(catalog, destination, dry_run):
     return 0
 
 
-def request(process, replies, request_id, method, params):
+@contextmanager
+def rpc_process(command, cwd):
+    replies = queue.Queue()
+    with subprocess.Popen(
+        command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as process:
+        def read_replies():
+            try:
+                for line in process.stdout:
+                    replies.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                replies.put(None)
+
+        reader = threading.Thread(target=read_replies, daemon=True)
+        reader.start()
+        try:
+            yield process, replies
+        finally:
+            if process.poll() is None:
+                process.kill()
+            reader.join(timeout=1)
+
+
+def receive(replies):
+    line = replies.get(timeout=30)
+    if line is None:
+        raise RuntimeError("skill discovery server exited before responding")
+    return json.loads(line)
+
+
+def request(process, replies, request_id, method, params, *, acp_updates=None):
     message = {"id": request_id, "method": method, "params": params}
+    if acp_updates is not None:
+        message["jsonrpc"] = "2.0"
     process.stdin.write(json.dumps(message) + "\n")
     process.stdin.flush()
     while True:
-        line = replies.get(timeout=30)
-        if line is None:
-            raise RuntimeError("Codex app-server exited before responding")
-        reply = json.loads(line)
+        reply = receive(replies)
         if reply.get("id") == request_id:
             if "error" in reply:
                 raise RuntimeError(reply["error"]["message"])
             return reply["result"]
+        if acp_updates is not None:
+            acp_updates.append(reply)
 
 
 def discover(codex, cwd):
-    replies = queue.Queue()
-    with subprocess.Popen(
-        [codex, "app-server", "--listen", "stdio://"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    ) as process:
-        def read_replies():
-            for line in process.stdout:
-                replies.put(line)
-            replies.put(None)
+    with rpc_process([codex, "app-server", "--listen", "stdio://"], cwd) as (process, replies):
+        request(process, replies, 1, "initialize", {
+            "clientInfo": {"name": "codex-skill-catalog", "version": "1"},
+        })
+        process.stdin.write('{"method":"initialized"}\n')
+        return request(process, replies, 2, "skills/list", {
+            "cwds": [str(cwd)], "forceReload": True,
+        })["data"][0]
 
-        threading.Thread(target=read_replies, daemon=True).start()
-        try:
-            request(process, replies, 1, "initialize", {
-                "clientInfo": {"name": "codex-skill-catalog", "version": "1"},
-            })
-            process.stdin.write('{"method":"initialized"}\n')
-            return request(process, replies, 2, "skills/list", {
-                "cwds": [str(cwd)], "forceReload": True,
-            })["data"][0]
-        finally:
-            if process.poll() is None:
-                process.kill()
+
+def antigravity_commands(agy, cwd):
+    with rpc_process([agy, "acp"], cwd) as (process, replies):
+        updates = []
+        request(process, replies, 1, "initialize", {
+            "protocolVersion": 1, "clientCapabilities": {},
+        }, acp_updates=updates)
+        session = request(process, replies, 2, "session/new", {
+            "cwd": str(cwd), "mcpServers": [],
+        }, acp_updates=updates)
+        while True:
+            message = updates.pop(0) if updates else receive(replies)
+            if message.get("method") != "session/update":
+                continue
+            params = message["params"]
+            update = params["update"]
+            if params["sessionId"] == session["sessionId"] and update.get("sessionUpdate") in (
+                "available_commands_update", "availableCommandsUpdate",
+            ):
+                return {command["name"] for command in update["availableCommands"]}
 
 
 HARNESSES = {
     "codex": "Codex", "omp": "OMP", "copilot": "Copilot CLI",
-    "opencode": "OpenCode", "gemini": "Gemini CLI", "claude": "Claude Code",
+    "opencode": "OpenCode", "agy": "Antigravity CLI", "claude": "Claude Code",
 }
 
 
@@ -121,16 +161,6 @@ def read_catalog(harness, executable, cwd, source):
     if harness == "opencode":
         entry = json.loads(run_cli([executable, "debug", "skill"], cwd))
         return [(skill["name"], skill["location"]) for skill in entry], []
-    if harness == "gemini":
-        output = run_cli([executable, "skills", "list"], cwd)
-        headings = list(re.finditer(r"^([\w-]+) \[([A-Za-z]+)\]\s*$", output, re.MULTILINE))
-        rows = []
-        for index, heading in enumerate(headings):
-            end = headings[index + 1].start() if index + 1 < len(headings) else len(output)
-            location = re.search(r"^ +Location: +(.+)$", output[heading.end():end], re.MULTILINE)
-            if heading[2] == "Enabled" and location:
-                rows.append((heading[1], location[1].strip()))
-        return rows, []
     report = json.loads(run_cli([executable, "plugin", "validate", "--json", str(source)], cwd))
     return [(name.removeprefix("sassy-dog:"), source / "skills" /
              name.removeprefix("sassy-dog:") / "SKILL.md")
@@ -144,15 +174,21 @@ def verify(catalog, cwd, harness, source):
         print(f"SKIP {label} discovery ({harness} is absent from PATH)")
         return 0
     try:
-        rows, diagnostics = read_catalog(harness, executable, cwd, source)
-        enabled = {(name, Path(path).resolve()) for name, path in rows}
+        if harness == "agy":
+            commands = antigravity_commands(executable, cwd)
+            missing = [skill.name for skill in catalog if skill.name not in commands]
+            enabled, diagnostics = (), ()
+        else:
+            rows, diagnostics = read_catalog(harness, executable, cwd, source)
+            enabled = {(name, Path(path).resolve()) for name, path in rows}
+            missing = [skill.name for skill in catalog
+                       if (skill.name, skill / "SKILL.md") not in enabled]
     except (queue.Empty, subprocess.TimeoutExpired):
         print(f"FAIL {label} discovery timed out", file=sys.stderr)
         return 1
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"FAIL {label} discovery: {exc}", file=sys.stderr)
         return 1
-    missing = [skill.name for skill in catalog if (skill.name, skill / "SKILL.md") not in enabled]
     if missing:
         for diagnostic in diagnostics:
             print(diagnostic, file=sys.stderr)
@@ -163,6 +199,8 @@ def verify(catalog, cwd, harness, source):
         return 1
     if harness == "claude":
         print(f"PASS Claude Code validated all {len(catalog)} catalog skills in {source}")
+    elif harness == "agy":
+        print(f"PASS {label} exposed all {len(catalog)} catalog commands from {cwd}")
     else:
         print(f"PASS {label} discovered all {len(catalog)} catalog skills from {cwd}")
     return 0

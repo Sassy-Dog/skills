@@ -1,6 +1,6 @@
 # skills
 
-Sassy Dog AI agent skills marketplace for Claude Code, Gemini CLI, and other AI coding tools.
+Sassy Dog AI agent skills marketplace for Claude Code, Antigravity, and other AI coding tools.
 
 The catalog lives in `skills/` as Markdown instructions with bundled scripts. Claude Code consumes it as a plugin via the marketplace below. Other agents can use the same skill directories directly when their runtime supports the workflow. Model choice is harness-neutral: every dispatch site names a tier, bound per harness in [`docs/MODEL-TIERS.md`](docs/MODEL-TIERS.md). The dispatch *mechanics* are still Claude-Code-shaped (the Agent tool, `isolation: "worktree"`, `${CLAUDE_PLUGIN_ROOT}`), so another harness has to supply those.
 
@@ -65,19 +65,33 @@ for worker isolation and workflow support.
 
 ## Shared catalog across harnesses
 
-Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode, and Gemini
-CLI. Claude Code uses the marketplace below. To check every available local
+Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode, and
+Antigravity. Claude Code uses the marketplace below. To check every available local
 harness from a consuming repository, run:
 
 ```bash
 python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-repo
 ```
 
-Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `gemini`,
-or `claude`. Missing CLIs are skipped independently. A discovery failure includes
-any selected copies found at other paths. For Gemini CLI, run the check in a
-workspace you have already trusted. The Claude Code check validates the
-marketplace checkout and its namespaced catalog.
+Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`,
+or `claude`. Missing CLIs are skipped independently. The Claude Code check
+validates the marketplace checkout and its namespaced catalog. Antigravity's
+ACP discovery reports command names. Run `/skills` in `agy` to inspect the
+selected file paths when skills share a name.
+
+### Antigravity app and CLI
+
+Antigravity uses the project-local `.agents/skills/` layout. For user-wide
+discovery in both the app and CLI, link the same checkout into their shared
+personal directory:
+
+```bash
+python3 scripts/codex-skills.py link --destination ~/.gemini/config/skills
+python3 scripts/codex-skills.py verify --harness agy --cwd /path/to/consuming-repo
+```
+
+The verifier uses Antigravity CLI (`agy`), which replaces the previous Gemini
+CLI check.
 
 ### Export for a hosted Copilot workspace
 
@@ -100,13 +114,14 @@ before integrating the files. The exporter refuses an existing destination.
 ### Compatibility checks
 
 Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6, and
-Gemini CLI 0.72.1. Copilot CLI discovered the pinned export and ran its bundled
+Antigravity CLI 1.5.26. Copilot CLI discovered the pinned export and ran its bundled
 read-only scan. OpenCode loaded a skill and read its bundled script. Claude
 Code 2.1.339 exposed the full namespaced marketplace catalog in a session and
 read the same bundled script.
 
-Gemini model activation requires an authenticated Gemini CLI. Hosted Copilot
-execution requires a consuming repository with the committed export. These
+An authenticated Antigravity CLI session invoked a skill and read its bundled
+script from the shared personal directory. Hosted Copilot execution requires
+a consuming repository with the committed export. These
 checks do not certify live dispatch, merge, or reviewer orchestration.
 
 ## Plugins
