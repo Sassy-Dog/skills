@@ -210,6 +210,9 @@ If the configured review site requires a nested worker reviewer, stop before cla
 The worker runs non-interactively in the guarded checkout, with workspace-write access,
 the checkout's Git metadata directories, and network access for the assigned Git and
 GitHub operations. Nested Codex worker tools are disabled.
+Use this binding only for a trusted checkout and worker prompt. Git metadata access
+also exposes the cooperative guard state. The guard coordinates trusted writers
+and cannot contain a worker that deliberately changes that state.
 
 **omp.** omp 18.8.5's CLI
 does not accept `@task` as `--model` (it reports `Model "@task" not found`). Read
