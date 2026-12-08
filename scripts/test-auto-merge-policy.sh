@@ -84,7 +84,7 @@
 # that prefix, so a marker may only be appended), and both gates' failed head read
 # leaves the head empty (case I2: the fake gh prints GitHub's error JSON on stdout as
 # the real one does, and the timeout comment's marker is exactly `sha=` with nothing
-# after it). Six hold mutants (the one that drops the first-line anchor is killed by the quoting case) and one head-read mutant per template. The fake gh runs the step's own --jq against a GitHub-shaped comments.json in those cases. NOT covered: the
+# after it). Eight hold mutants (the whole-body grep drops only the line-start anchor and the quoting cases, h5, kill it; reading every line of a comment drops the first-line limit and h5 kills that too; dropping the leading-whitespace strip is killed by the indented case, h7) and one head-read mutant per template. The fake gh runs the step's own --jq against a GitHub-shaped comments.json in those cases. NOT covered: the
 # credential wording in the header and the missing-secret error, which no case executes
 # (both names are only read by a person).
 #
@@ -1297,7 +1297,7 @@ for w in dep cad; do
     else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 done
 if out="$(arm_exec_check "$TEMPLATE")"; then ok "dep: both arm steps are bound to the gated head (executed)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
-if out="$(hold_exec_check "$TEMPLATE")"; then ok "dep: the hold step comments once per update type (executed: first run, second run, other type, unreadable list)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
+if out="$(hold_exec_check "$TEMPLATE")"; then ok "dep: the hold step comments once per update type (executed: first run, second run, other type, quoted and multi-line comments h5-h7, unreadable list)"; else while IFS= read -r l; do bad "dep: $l"; done <<<"$out"; fi
 if out="$(enqueue_exec_check "$CADENCE")"; then ok "cad: enqueue step guards"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(arm_wording_check "$CODEGEN" cg)"; then ok "cg: the codegen comment's arm command is bound to the head and waits for every check, none says re-arm"; else while IFS= read -r l; do bad "$l"; done <<<"$out"; fi
 if out="$(codegen_phrase_check)"; then ok "codegen writes the human-review phrase the enqueue step reads"; else bad "$out"; fi
@@ -1370,7 +1370,9 @@ done
 HOLD_DEDUPE="if awk -v h=\"\$held\" '{ sub(/^[[:space:]]+/, \"\") } index(\$0, h) == 1 { f = 1 } END { exit !f }' <<<\"\$comments\"; then"
 gmutate "the hold comments on every run" dep "$HOLD_DEDUPE" 'if false; then' hold_exec_check
 gmutate "the hold dedupes on any hold comment, not its update type" dep "$HOLD_DEDUPE" "if awk -v h='dependabot-auto-merge: **held for a human**' '{ sub(/^[[:space:]]+/, \"\") } index(\$0, h) == 1 { f = 1 } END { exit !f }' <<<\"\$comments\"; then" hold_exec_check
-gmutate "the hold dedupe is not anchored to a comment's first line" dep "$HOLD_DEDUPE" 'if grep -qF -- "$held" <<<"$comments"; then' hold_exec_check
+gmutate "the hold dedupe is not anchored to the start of a line" dep "$HOLD_DEDUPE" 'if grep -qF -- "$held" <<<"$comments"; then' hold_exec_check
+gmutate "the hold reads every line of a comment" dep ' | split("\n")[0]' '' hold_exec_check
+gmutate "the hold does not ignore leading whitespace" dep '{ sub(/^[[:space:]]+/, "") } ' '' hold_exec_check
 gmutate "the hold tolerates an unreadable comment list" dep "[0]')\"; then" "[0]' || true)\"; then" hold_exec_check
 gmutate "the hold's unreadable-list failure has no ::error::" dep 'echo "::error::Could not read the comments on $PR_URL' 'echo "Could not read the comments on $PR_URL' hold_exec_check
 gmutate "a marker goes in front of the hold text" dep 'held="dependabot-auto-merge: **held' 'held="<!-- hold --> dependabot-auto-merge: **held' hold_exec_check

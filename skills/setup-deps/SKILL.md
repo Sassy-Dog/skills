@@ -1119,10 +1119,12 @@ generated paths stay the repo's; the renderer never reads a hand-written copy as
   not the Actions store. Dependabot-triggered runs cannot see Actions secrets at all — this is the
   most common reason a copied workflow silently no-ops. Org-level with `private` visibility
   (= private + internal), or a repo-level Dependabot secret of the same name, which also works and
-  takes precedence over the org one; source of truth is Doppler `_scm/github`. **That does NOT cover a public
-  repo** — `private` visibility excludes public repos in both the Actions and Dependabot stores, so
-  the render must not emit this workflow into one (the credentials resolve to empty strings and the
-  failure surfaces weeks later on that repo's next Dependabot PR). See
+  takes precedence over the org one; source of truth is Doppler `_scm/github`. **The org secret does
+  NOT cover a public repo** — `private` visibility excludes public repos in both the Actions and
+  Dependabot stores, so its credentials resolve to empty strings there and the failure surfaces
+  weeks later on that repo's next Dependabot PR. A repo-level Dependabot secret does resolve in a
+  public repo, but the render refuses a public repo wherever the secret lives and must not emit
+  this workflow into one. See
   [#178](https://github.com/Sassy-Dog/skills/issues/178); a merge gate is a necessary but
   not sufficient precondition, repo visibility is the other one.
   **The CLIENT ID, not the numeric App ID** — `actions/create-github-app-token` v3.2.0 deprecated the
