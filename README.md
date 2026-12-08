@@ -37,6 +37,32 @@ the fixture in that worktree and left the coordinator checkout clean.
 `take-it` and `dispatch-ready` still need end-to-end Codex orchestration checks.
 Run the installer's local tests with `python3 scripts/test-codex-skills.py`.
 
+## Oh My Pi local catalog
+
+OMP can use the same linked catalog. After linking with the command above,
+check the source OMP selects for each skill:
+
+```bash
+python3 scripts/codex-skills.py verify --harness omp --cwd /path/to/consuming-repo
+```
+
+Verification skips when OMP is absent. If OMP selects an installed marketplace
+copy or an imported Claude cache ahead of the linked checkout, the verifier
+reports the selected path. This check is for the linked checkout.
+
+To install the published catalog through OMP's marketplace:
+
+```bash
+omp plugin marketplace add Sassy-Dog/skills
+omp plugin install sassy-dog@skills
+omp skill list
+```
+
+OMP 19.0.0 discovered the full catalog through both routes. A local
+`survey-work` run read the consumer repo config and applied its scan scope
+through the bundled `repo-health` script. See [Harness portability](docs/HARNESS-PORTABILITY.md)
+for worker isolation and workflow support.
+
 ## Plugins
 
 | Plugin | Skills | Description |
