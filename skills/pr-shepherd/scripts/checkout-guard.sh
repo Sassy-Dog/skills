@@ -220,6 +220,7 @@ def arguments():
         if name == "run":
             command.add_argument("--branch", required=True)
             command.add_argument("--timeout", type=float)
+            command.add_argument("--resume-failed", action="store_true")
             command.add_argument("worker", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command == "acquire" and not args.owner.strip():
@@ -370,12 +371,14 @@ class Guard:
         if self.state["repo"] != self.repo:
             raise Refusal(4, "checkout ownership belongs to another worktree: " + self.state["repo"])
 
-    def clean(self):
+    def no_git_operation(self):
         for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
                      "rebase-apply", "sequencer", "BISECT_LOG", "index.lock"):
             path = self.git("rev-parse", "--git-path", name).stdout.strip()
             if os.path.lexists(os.path.join(self.repo, path)):
                 raise Refusal(5, "checkout has an unfinished Git operation: " + name)
+    def clean(self):
+        self.no_git_operation()
         if self.git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none").stdout:
             raise Refusal(5, "checkout is dirty; retained without stash, reset or cleanup")
 
@@ -440,7 +443,7 @@ class Guard:
                 raise Refusal(4, "checkout ownership unresolved: invalid process identity")
         return identities
 
-    def evidence(self, attested=False):
+    def evidence(self, attested=False, resume_branch=None):
         rows = processes()
         branches = []
         for run in self.state["runs"]:
@@ -482,9 +485,14 @@ class Guard:
                     raise Refusal(4, "checkout active writer: recorded descendant is alive")
             if run["branch"] not in branches:
                 branches.append(run["branch"])
-        self.clean()
+        if resume_branch is None:
+            self.clean()
+        else:
+            self.no_git_operation()
         verified = []
         for branch in branches:
+            if branch == resume_branch:
+                continue
             present = self.git("rev-parse", "--verify", "--quiet",
                                "refs/heads/" + branch + "^{commit}", accepted=(0, 1))
             runs = [run for run in self.state["runs"] if run.get("branch") == branch]
@@ -500,7 +508,7 @@ class Guard:
                 raise Refusal(5, "unpushed or diverged work retained on branch " + branch)
             verified.append({"branch": branch, "local": local, "remote": fresh})
         # Also protect coordinator commits and zero-worker completion.
-        current = self.current_pushed()
+        current = self.current_pushed() if resume_branch is None else None
         return {"verified_branches": verified, "current_branch": current}
 
     def acquire(self, owner):
@@ -660,12 +668,33 @@ class Guard:
         sync_directory(self.common)
         emit(dict(note, result="abandoned", receipt=receipt, guard=self.path))
 
+    def verify_failed_resume(self, branch):
+        runs = self.state["runs"]
+        if self.state["phase"] != "completed" or not runs:
+            raise Refusal(4, "resume requires a completed failed worker")
+        self.evidence(resume_branch=branch)
+        last = runs[-1]
+        if (last["branch"] != branch or last["worker_exit"] <= 0
+                or not last.get("stopped_head") or branch == self.state["initial_branch"]["branch"]
+                or any(run.get("resume_failed") and run["branch"] == branch for run in runs)):
+            raise Refusal(4, "resume requires the most recent failed worker's branch and an unused retry")
+        current = self.git("symbolic-ref", "--quiet", "--short", "HEAD", accepted=(0, 1))
+        if current.stdout.strip() != branch or self.local_tip(branch) != last["stopped_head"]:
+            raise Refusal(5, "failed worker branch or tip changed; work retained")
+        ref = "refs/heads/" + branch
+        remote = self.git("ls-remote", "--refs", "origin", ref).stdout.splitlines()
+        if remote and remote != [last["stopped_head"] + "\t" + ref]:
+            raise Refusal(5, "failed worker remote branch differs; work retained")
+
     def run(self, args, mutex_descriptor):
-        self.verify()
         if args.branch.startswith("-") or args.branch == "HEAD":
             raise Refusal(64, "--branch must name an ordinary local branch")
         if self.git("check-ref-format", "refs/heads/" + args.branch, accepted=(0, 1)).returncode:
             raise Refusal(64, "--branch is not a valid branch name")
+        if args.resume_failed:
+            self.verify_failed_resume(args.branch)
+        else:
+            self.verify()
         before = self.git("rev-parse", "--verify", "--quiet",
                           "refs/heads/" + args.branch + "^{commit}", accepted=(0, 1))
         branch_before = before.stdout.strip() if before.returncode == 0 else None
@@ -680,6 +709,7 @@ class Guard:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous[number] = signal.signal(number, on_signal)
         run = {"branch": args.branch, "branch_before": branch_before,
+               "resume_failed": args.resume_failed,
                "phase": "launching", "supervisor": supervisor,
                "command": args.worker, "started_at": time.time(), "termination_verified": False,
                "observed_descendants": [], "process_groups": []}
@@ -822,6 +852,14 @@ class Guard:
             run.update(phase=phase, worker_exit=worker_exit, reaped=True,
                        termination_verified=terminated, remaining_processes=remaining,
                        finished_at=time.time())
+            if phase == "completed" and worker_exit > 0:
+                try:
+                    current = self.git("symbolic-ref", "--quiet", "--short", "HEAD", accepted=(0, 1))
+                    if current.stdout.strip() == args.branch:
+                        run["stopped_head"] = self.local_tip(args.branch)
+                except Refusal:
+                    # A failed ref read leaves no proof for a later resume.
+                    pass
             self.state["phase"] = phase
             self.save()
             if phase != "completed":

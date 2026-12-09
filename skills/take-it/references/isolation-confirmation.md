@@ -298,6 +298,23 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
    retains ownership even if the issue was demoted. Never close recovery as finished based only
    on that comment; after verified process termination close the reservation once with its real
    success/failure outcome. Nonzero worker exit remains a reported failure.
+
+   **Codex quota interruption with preserved edits.** After the quota resets, the same
+   coordinator can use the one authenticated recovery reservation to resume the most recent
+   failed worker on its checked-out branch. Require an ordinary nonzero exit with verified
+   termination and evidence that the CLI stopped because of quota. Keep the original guard
+   and token. Mark the reservation started only when ready to launch. Pass
+   `--resume-failed` before the guard's `--` and keep the normal worker and timeout flags.
+   The guard requires the same branch and recorded tip, checks for Git operations and live
+   processes, and allows one such launch per branch in this ownership epoch. An existing
+   remote branch must still match the recorded tip.
+
+   Tell the recovery worker to stay on that branch, inspect its preserved changes, rerun
+   preflight, then commit, push, and create or update the assigned PR. Do not use the normal
+   Serial variant's clean-tree or branch-switch steps for this recovery. Verify and release
+   normally after completion. A timeout, uncertain termination, or exhausted reservation
+   still holds the checkout with its artifacts.
+
 5. Before branch switching, coordinator review/merge/teardown or a later take-it worker:
 
    ```bash

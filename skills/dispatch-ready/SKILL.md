@@ -791,6 +791,8 @@ The durable guard survives timeout, coordinator interruption and uncertain child
 a later tick cannot reconcile underneath it. `max_in_flight: 1` alone provides no such protection.
 On Codex use the same guard timeout, and check runner availability and the configured review
 site before claiming.
+The same coordinator may use the reference's preserved-edit recovery after a Codex quota
+interruption. A later tick without the owner token remains held.
 
 **A §2 redispatch on omp is dispatched within §2, not deferred to this batch.** §3's capacity stop
 ends a tick before this section whenever every slot is held, and a pending redispatch's issue already
