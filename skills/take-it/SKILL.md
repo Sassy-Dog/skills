@@ -604,6 +604,9 @@ In serial mode first apply the reference's process-exit and fresh remote-tip che
 interrupted or uncertain worker check stops local reconciliation; preserve the branch and work,
 report the guard path and next operator action. An issue-only terminal record cannot override
 this hold. Never hand shared-checkout artifacts to teardown before verified push completion.
+For Codex serial workers, apply the isolation reference's coordinator preflight
+gate before handing off any PR. Require its authenticated `preflight_head` to
+match the PR head, including after a review fix or head move.
 While holding the guard, pass `SASSY_DOG_CHECKOUT_TOKEN=<token>` to each pr-shepherd call as a per-call
 prefix (`SASSY_DOG_CHECKOUT_TOKEN=<token> bash …/teardown.sh`, likewise `merge-shepherd.sh`), never exported
 for the session and never on argv: without it their checkout-guard `check` refuses (teardown exit 7) and no
@@ -1001,7 +1004,10 @@ review actually ran on this site, pass the commit it covered to `merge-shepherd.
 `--expected-head <full commit id>`, so a push that lands after the review is refused instead of
 merged unreviewed. That commit is the head the main review covered; after a roll-in, the head the
 delta review covered; and on a step 7 release with no new commit, the cap record's `reviewed_head`.
-Pass nothing when no review ran (`review_agent: skip`) or under `review_site: agent`, where the
+For a Codex serial worker, pass the authenticated `preflight_head` if review was
+explicitly skipped. When review ran, both records must match the head passed to
+the merge command.
+Otherwise, pass nothing when no review ran (`review_agent: skip`) or under `review_site: agent`, where the
 coordinator holds no reviewed head. Exit `25` means the head moved: it is not a failure and spends
 no recovery. Re-review the new head (the **Delta base rule** above when a cap record exists,
 otherwise a full review against the derived default branch), then hand the PR off again with the

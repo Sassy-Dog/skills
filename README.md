@@ -56,6 +56,8 @@ The coordinator keeps the guard token and launches one foreground worker at a
 time in its own shared checkout. Before reusing the checkout or starting review,
 the coordinator verifies that the worker and its descendants exited, the tree is
 clean, and the committed branch tip matches the freshly read remote tip.
+The worker runs sandbox-compatible checks. The coordinator runs the configured
+full preflight on the verified PR head before handing it off to merge.
 
 After a timeout, interruption, or failed verification, a retained guard is an
 ownership hold. Use `checkout-guard.sh status` to inspect its path, owner, and
@@ -67,7 +69,7 @@ interrupted by quota once, using the original checkout guard and token and the
 existing authenticated recovery reservation. Confirm the quota failure and
 verify that the worker and its descendants exited before resuming. Keep the
 assigned branch checked out and preserve local edits so the worker can inspect
-them and rerun preflight. Follow the
+them and rerun its sandbox-compatible checks. Follow the
 [quota recovery instructions](skills/take-it/references/isolation-confirmation.md#synchronous-serial-execution)
 in the shared isolation contract.
 
