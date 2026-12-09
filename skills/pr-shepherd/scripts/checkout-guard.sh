@@ -377,6 +377,7 @@ class Guard:
             path = self.git("rev-parse", "--git-path", name).stdout.strip()
             if os.path.lexists(os.path.join(self.repo, path)):
                 raise Refusal(5, "checkout has an unfinished Git operation: " + name)
+
     def clean(self):
         self.no_git_operation()
         if self.git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none").stdout:

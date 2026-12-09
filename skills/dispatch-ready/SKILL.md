@@ -115,6 +115,8 @@ If the plugin-root placeholder in that path reaches you unexpanded, resolve the 
 Initialize this tick's serial-worker count to zero; §2 recovery and §5 initial dispatch share
 that same one-worker quota. Release ownership by that contract on every normal exit, including
 §3's capacity exit and a §7 unverified tick, only after all local work; failed release retains a visible safety hold.
+For an explicit same-owner Codex quota continuation, retain the existing guard and follow §5's
+continuation rule before running any reconciliation.
 
 Find work this loop already started.
 
@@ -791,8 +793,12 @@ The durable guard survives timeout, coordinator interruption and uncertain child
 a later tick cannot reconcile underneath it. `max_in_flight: 1` alone provides no such protection.
 On Codex use the same guard timeout, and check runner availability and the configured review
 site before claiming.
-The same coordinator may use the reference's preserved-edit recovery after a Codex quota
-interruption. A later tick without the owner token remains held.
+If a Codex worker stops for quota, that launch consumes this tick's serial slot. Retain ownership
+and reserve recovery as pending, then end the tick. After quota resets, the same coordinator may
+start a continuation tick with the original token and authenticated pending reservation. Resume
+only that worker using the reference's preserved-edit recovery. The continuation uses its own
+single worker slot, claims no issue, and skips reconciliation until the guard verifies the result.
+A tick without the original owner token remains held.
 
 **A §2 redispatch on omp is dispatched within §2, not deferred to this batch.** §3's capacity stop
 ends a tick before this section whenever every slot is held, and a pending redispatch's issue already

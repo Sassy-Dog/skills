@@ -610,6 +610,30 @@ class Lifecycle(Scratch):
         self.assertEqual(refused.returncode, 4, refused.stdout + refused.stderr)
         self.assertEqual((self.repo / "payload").read_text(), "saved work\n")
 
+    def test_failed_resume_refuses_changed_local_or_remote_tip(self):
+        token = self.acquire()
+        branch = "fix/quota"
+        initial = self.call(
+            "run", "--token", token, "--branch", branch, "--", "bash", "-c",
+            'git switch -c fix/quota && printf "saved work\\n" > payload && exit 1',
+        )
+        self.assertEqual(initial.returncode, 20, initial.stdout + initial.stderr)
+        stopped = self.git("rev-parse", "HEAD")
+        moved = self.git("commit-tree", self.git("rev-parse", "HEAD^{tree}"), "-p", stopped,
+                         "-m", "changed tip")
+        ref = f"refs/heads/{branch}"
+        args = ("run", "--token", token, "--branch", branch, "--resume-failed", "--", "true")
+        self.git("update-ref", ref, moved, stopped)
+        local = self.call(*args)
+        self.assertEqual(local.returncode, 5, local.stdout + local.stderr)
+        self.assertIn("branch or tip changed", local.stdout)
+        self.git("update-ref", ref, stopped, moved)
+        self.git("push", "origin", f"{moved}:{ref}")
+        remote = self.call(*args)
+        self.assertEqual(remote.returncode, 5, remote.stdout + remote.stderr)
+        self.assertIn("remote branch differs", remote.stdout)
+        self.assertEqual((self.repo / "payload").read_text(), "saved work\n")
+
     def test_codex_runner_hands_guarded_prompt_to_foreground_cli(self):
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
