@@ -1,4 +1,6 @@
-# TEMPLATE: deps-cadence-impl · version 17
+# TEMPLATE: deps-cadence-impl · version 18
+# Version 18 (#729) posts a PR comment for the new head when the enqueue
+# pre-check sees it move. The step still fails without enqueuing.
 # Rendered by sassy-dog:setup-deps through scripts/render-cadence.sh, never by
 # hand. The renderer implements the same three rules as every template here
 # (drop this header, keep or delete each # {{IF:FLAG}} block, substitute each
@@ -111,7 +113,7 @@
 # committed codegen on the PR this workflow opens; this file is unchanged by it.
 # Delete this header block from the rendered output; keep the generated-by line.
 ---
-# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 17
+# generated-by: sassy-dog:setup-deps | template: deps-cadence-impl | template-version: 18
 #
 # Monthly lockfile refresh, called by deps-cadence.yml (the thin trigger).
 #
@@ -1906,9 +1908,9 @@ jobs:
       # Plain --auto: the merge queue runs the required checks and picks the
       # method. A method flag or --delete-branch keeps it out of the queue.
       # Skipped, with a notice, when the PR is no longer open, and refused (a
-      # failed step) when the head moved after the gate read it, so a commit
-      # nobody gated is never enqueued. The arm itself is bound to the gated
-      # head (`--match-head-commit "$GATE_SHA"`, which takes no method flag), so a
+      # failed step and a PR comment for the new head) when the head moved after
+      # the gate read it, so a commit nobody gated is never enqueued. The arm itself
+      # is bound to the gated head (`--match-head-commit "$GATE_SHA"`), so a
       # push that lands between the re-read below and the arm call is refused by
       # GitHub rather than armed ungated (version 13, #706; #700 did the same for
       # the Dependabot arms).
@@ -1945,6 +1947,13 @@ jobs:
           fi
           if [ "$pr_head" != "$GATE_SHA" ]; then
             echo "::error::The head moved from $GATE_SHA to $pr_head after its checks were read; not enqueuing a commit nobody gated. Once every check on $pr_head has passed, arm it with: gh pr merge --auto --match-head-commit $pr_head $PR_URL"
+            {
+              echo "<!-- all-checks-gate sha=${pr_head} head-moved -->"
+              echo "**${GATE_WHO}: nothing was enqueued.** The PR head moved from \`${GATE_SHA}\` to \`${pr_head}\` after the all-checks gate read the checks."
+              echo
+              echo "Review the commits pushed after \`${GATE_SHA:0:7}\` and who pushed them. If you trust them, and once every check on the current head \`${pr_head:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${pr_head} ${PR_NUMBER}\`."
+            } > "$RUNNER_TEMP/all-checks-gate.md"
+            echo "result=head-moved" >> "$GITHUB_OUTPUT"
             exit 1
           fi
           if ! commits="$(gh pr view "$PR_URL" --json commits \
@@ -2010,14 +2019,14 @@ jobs:
           echo "Enqueued: $PR_URL merges when the queue goes green."
 
       # Not green, refused by the pusher step, held for a codegen review that
-      # codegen's own comment may not have announced, or refused by GitHub at the
-      # bound arm: say which check, which head and pusher, or which head, and how to
+      # codegen's own comment may not have announced, or refused when the head
+      # moved or GitHub rejected the bound arm: say why and how to
       # arm. One comment per head SHA and kind (the body's first line is a
       # marker), so a re-run does not repeat it. `!cancelled()` is what lets this
       # run after the arm step failed; every other clause reads an output only a
       # step that ran can set, so a new kind adds one clause and one marker.
       - name: Comment why the PR was not enqueued
-        if: ${{ !cancelled() && (steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' || steps.arm.outputs.result == 'held' || steps.arm.outputs.result == 'refused') }}
+        if: ${{ !cancelled() && (steps.gate.outputs.result == 'red' || steps.gate.outputs.result == 'timeout' || steps.pusher.outputs.result == 'refused' || steps.arm.outputs.result == 'held' || steps.arm.outputs.result == 'refused' || steps.arm.outputs.result == 'head-moved') }}
         env:
           GH_TOKEN: ${{ steps.arm_token.outputs.token }}
           PR_URL: ${{ steps.pr.outputs.url }}

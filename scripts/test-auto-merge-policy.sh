@@ -482,6 +482,8 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # the enqueue and comment steps: the closed-PR, moved-head, codegen-hold and
 # once-per-head guards each removed, and each Dependabot merge step losing its green
 # condition, its head binding (#700) or its empty-head guard (#700).
+# #729 extends the moved-head case to exercise the shared comment step with
+# the generated body twice. A mutant that drops the body must fail.
 # =============================================================================
 CADENCE="$ROOT/skills/setup-deps/references/templates/deps-cadence-impl.template.yml"
 CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.template.yml"
@@ -833,10 +835,30 @@ enqueue_exec_check() {
     d="$(scen q2)"; printf 'CLOSED\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, PR closed: the step failed, it should exit 0 with a notice"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, PR closed: ran gh pr merge"; rc=1; fi
-    d="$(scen q3)"; printf 'OPEN\n' > "$d/state"; printf 'fff9999\n' > "$d/prhead"
-    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved: the step succeeded, it must fail so the move is not silent"; rc=1
+    local gated_head=abc1234def5678901234567890abcdef12345678
+    local moved_head=fff9999abc1234567890abcdef1234567890abcd
+    d="$(scen q3)"; printf 'OPEN\n' > "$d/state"; printf '%s\n' "$moved_head" > "$d/prhead"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA="$gated_head" CODEGEN_SUBJECT="$subj"; then echo "enqueue, head moved: the step succeeded, it must fail so the move is not silent"; rc=1
     elif grep -q 'pr merge' "$d/gh.log"; then echo "enqueue, head moved: ran gh pr merge on an ungated commit"; rc=1
-    elif ! grep -q '::error::' "$d/stdout"; then echo "enqueue, head moved: no ::error:: was logged"; rc=1; fi
+    elif ! grep -qF "::error::The head moved from $gated_head to $moved_head" "$d/stdout"; then echo "enqueue, head moved: no ::error:: naming both heads"; rc=1; fi
+    [ "$(g_result "$d")" = head-moved ] || { echo "enqueue, head moved: missing result=head-moved"; rc=1; }
+    grep -qF "steps.arm.outputs.result == 'head-moved'" <<<"$(step_text "$f" "$COMMENT_STEP" | grep -E '^        if:')" \
+        || { echo "comment, head moved: the step does not accept result=head-moved"; rc=1; }
+    b="$d/tmp/all-checks-gate.md"
+    if [ ! -s "$b" ]; then echo "enqueue, head moved: no comment body was written"; rc=1
+    else
+        [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=$moved_head head-moved -->" ] || { echo "enqueue, head moved: the marker is not bound to the new head"; rc=1; }
+        grep -qF "nothing was enqueued.** The PR head moved from \`$gated_head\` to \`$moved_head\`" "$b" || { echo "enqueue, head moved: the comment does not explain the refusal and name both heads"; rc=1; }
+        grep -qF "once every check on the current head \`${moved_head:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit $moved_head 7\`" "$b" || { echo "enqueue, head moved: the comment lacks the every-check wait and bound arm for the new head"; rc=1; }
+        step_run "$f" "$COMMENT_STEP" > "$d/comment-run.sh"
+        if ! run_step "$d/comment-run.sh" "$d" PR_URL="$url" || [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ]; then
+            echo "comment, head moved: expected one comment"; rc=1
+        fi
+        cp "$b" "$d/comments"
+        if ! run_step "$d/comment-run.sh" "$d" PR_URL="$url" || [ "$(grep -c '^pr comment' "$d/gh.log")" != 1 ]; then
+            echo "comment, repeated head move: expected no second comment"; rc=1
+        fi
+    fi
     d="$(scen q4)"; printf 'OPEN\n' > "$d/state"; printf 'abc1234\n' > "$d/prhead"
     printf '**%s.** Review it.\n' "$HOLD_PHRASE" > "$d/comments"
     if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234 CODEGEN_SUBJECT="$subj"; then echo "enqueue, codegen hold: the step failed, it should exit 0 with a notice"; rc=1
@@ -1387,6 +1409,7 @@ gmutate "the empty-head guard dropped from the queue merge step" dep $'[ -n "$GA
 gmutate "the empty-head guard dropped from the direct merge step" dep $'[ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }\n          if ! settings' $'if ! settings' arm_exec_check
 gmutate "enqueue ignores a closed PR" cad 'if [ "$pr_state" != OPEN ]; then' 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores a moved head" cad 'if [ "$pr_head" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
+gmutate "enqueue drops the moved-head comment" cad $'} > "$RUNNER_TEMP/all-checks-gate.md"\n            echo "result=head-moved"' $'} > /dev/null\n            echo "result=head-moved"' enqueue_exec_check
 gmutate "enqueue ignores the codegen hold" cad "if grep -qF -- '$HOLD_PHRASE' <<<\"\$comments\"; then" 'if false; then' enqueue_exec_check
 gmutate "enqueue ignores a codegen commit without the trailer" cad 'if [ -n "$held" ]; then' 'if false; then' enqueue_exec_check
 # (No mutant for the `[ -z "$commits" ]` guard: since #706 an empty list also fails the
@@ -1413,7 +1436,7 @@ gmutate "the refused-arm comment prescribes a re-run" cad 'Usually a commit land
 gmutate "the enqueue arm gains a method flag" cad 'gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" ||' 'gh pr merge --auto --squash --match-head-commit "$GATE_SHA" "$PR_URL" ||' enqueue_exec_check
 gmutate "the codegen-hold read is not pinned to the gated head" cad 'if [ "$last_oid" != "$GATE_SHA" ]; then' 'if false; then' enqueue_exec_check
 gmutate "the enqueue uses the token minted before the push" cad $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'        if: ${{ steps.gate.outputs.result == \'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
-gmutate "the comment uses the token minted before the push" cad $'|| steps.arm.outputs.result == \'refused\') }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'|| steps.arm.outputs.result == \'refused\') }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
+gmutate "the comment uses the token minted before the push" cad $'|| steps.arm.outputs.result == \'refused\' || steps.arm.outputs.result == \'head-moved\') }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token.outputs.token }}' $'|| steps.arm.outputs.result == \'refused\' || steps.arm.outputs.result == \'head-moved\') }}\n        env:\n          GH_TOKEN: ${{ steps.app_token.outputs.token }}' gate_static_check
 gmutate "the enqueue step not gated on the pusher step" cad $'green\' && steps.pusher.outputs.result == \'ok\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' $'green\' }}\n        env:\n          GH_TOKEN: ${{ steps.arm_token' gate_static_check
 gmutate "the refused bound arm dropped from the comment step's if" cad " || steps.arm.outputs.result == 'refused'" '' gate_static_check
 gmutate "the trailer hold dropped from the comment step's if" cad " || steps.arm.outputs.result == 'held'" '' gate_static_check
