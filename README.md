@@ -56,8 +56,12 @@ The coordinator keeps the guard token and launches one foreground worker at a
 time in its own shared checkout. Before reusing the checkout or starting review,
 the coordinator verifies that the worker and its descendants exited, the tree is
 clean, and the committed branch tip matches the freshly read remote tip.
-The worker runs sandbox-compatible checks. The coordinator runs the configured
-full preflight on the verified PR head before handing it off to merge.
+Find the worker's scoped check results in the PR's Verification section. The
+coordinator runs the configured full preflight on the verified PR head and
+records the passing head SHA as `preflight_head` in the authenticated attempt
+record on the issue. A change to the PR head invalidates that pass. The
+coordinator must run full preflight again and record a pass for the new head
+before merge.
 
 After a timeout, interruption, or failed verification, a retained guard is an
 ownership hold. Use `checkout-guard.sh status` to inspect its path, owner, and
