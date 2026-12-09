@@ -92,7 +92,9 @@ every invocation is noise. If declined, carry on and don't raise it again.
 
 ## 2. Reconcile in-flight (always first)
 
-**Checkout ownership is the first precondition, before reconciliation.** Claude Code keeps its
+**Checkout ownership is the first precondition, before reconciliation.** For an explicit same-owner
+Codex quota continuation, use the existing guard and original token. Follow §5's continuation rule
+before ordinary acquisition or reconciliation. Claude Code keeps its
 existing worktree behavior. On every other harness, including confirmed-isolation omp, load
 take-it's isolation reference below and acquire its guard before fetch, branch switches,
 fast-forwards, merges, teardown, or any other shared-checkout mutation. Never let §2 run those
@@ -115,8 +117,6 @@ If the plugin-root placeholder in that path reaches you unexpanded, resolve the 
 Initialize this tick's serial-worker count to zero; §2 recovery and §5 initial dispatch share
 that same one-worker quota. Release ownership by that contract on every normal exit, including
 §3's capacity exit and a §7 unverified tick, only after all local work; failed release retains a visible safety hold.
-For an explicit same-owner Codex quota continuation, retain the existing guard and follow §5's
-continuation rule before running any reconciliation.
 
 Find work this loop already started.
 
