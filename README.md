@@ -37,6 +37,36 @@ the fixture in that worktree and left the coordinator checkout clean.
 `take-it` and `dispatch-ready` still need end-to-end Codex orchestration checks.
 Run the installer's local tests with `python3 scripts/test-codex-skills.py`.
 
+### Supervised Codex worker
+
+Use a trusted checkout and worker prompt. With `PLUGIN_ROOT` set to the absolute
+path of this skills repository, acquire the checkout guard and run this from the
+guarded checkout before claiming an issue:
+
+```bash
+bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/codex-worker.sh" check
+```
+
+The check verifies the required Codex CLI flags and an active login. Stop on
+failure. Use the locally configured model and confirm that review can run at
+the coordinator site, or that review is explicitly skipped by configuration.
+A review configuration that requires a nested worker reviewer stops the claim.
+
+The coordinator keeps the guard token and launches one foreground worker at a
+time in its own shared checkout. Before reusing the checkout or starting review,
+the coordinator verifies that the worker and its descendants exited, the tree is
+clean, and the committed branch tip matches the freshly read remote tip.
+
+After a timeout, interruption, or failed verification, a retained guard is an
+ownership hold. Use `checkout-guard.sh status` to inspect its path, owner, and
+phase. Preserve the branch and artifacts and follow the operator runbook in the
+[shared isolation contract](skills/take-it/references/isolation-confirmation.md#checkout-ownership).
+
+The live canary in [issue #737](https://github.com/Sassy-Dog/skills/issues/737)
+exercises a GitHub claim and supervised worker PR creation. Automated issue
+selection, parallel dispatch, review, and merge still need end-to-end Codex
+verification.
+
 ## Oh My Pi local catalog
 
 OMP can use the same linked catalog. After linking with the command above,
