@@ -563,6 +563,77 @@ class Check(Scratch):
 
 
 class Lifecycle(Scratch):
+    def test_resume_preserves_edits_on_failed_worker_branch(self):
+        token = self.acquire()
+        branch = "fix/quota"
+        outcome = self.call(
+            "run", "--token", token, "--branch", branch, "--", "bash", "-c",
+            'git switch -c fix/quota && printf "saved work\\n" > payload && exit 1',
+        )
+        self.assertEqual(outcome.returncode, 20, outcome.stdout + outcome.stderr)
+        self.assertTrue(json.loads(outcome.stdout)["termination_verified"])
+        self.denied(self.call("release", "--token", token))
+        self.denied(self.call("run", "--token", token, "--branch", branch, "--", "true"))
+        self.denied(self.call("run", "--token", token, "--branch", "fix/other",
+                              "--resume-failed", "--", "true"))
+        merge_head = self.repo / ".git" / "MERGE_HEAD"
+        merge_head.write_text(self.git("rev-parse", "HEAD") + "\n")
+        self.denied(self.call("run", "--token", token, "--branch", branch,
+                              "--resume-failed", "--", "true"))
+        merge_head.unlink()
+        self.assertEqual((self.repo / "payload").read_text(), "saved work\n")
+        outcome = self.call(
+            "run", "--token", token, "--branch", branch, "--resume-failed", "--",
+            "bash", "-c", 'test "$(cat payload)" = "saved work" && git add payload '
+            '&& git commit -m resumed && git push -u origin fix/quota',
+        )
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+        verified = self.call("verify", "--token", token)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertEqual(self.git("show", "origin/fix/quota:payload"), "saved work")
+        self.git("switch", "main")
+        result = self.call("release", "--token", token)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_failed_resume_cannot_run_twice(self):
+        token = self.acquire()
+        branch = "fix/quota"
+        initial = self.call(
+            "run", "--token", token, "--branch", branch, "--", "bash", "-c",
+            'git switch -c fix/quota && printf "saved work\\n" > payload && exit 1',
+        )
+        self.assertEqual(initial.returncode, 20, initial.stdout + initial.stderr)
+        args = ("run", "--token", token, "--branch", branch, "--resume-failed", "--")
+        retry = self.call(*args, "bash", "-c", "exit 1")
+        self.assertEqual(retry.returncode, 20, retry.stdout + retry.stderr)
+        refused = self.call(*args, "true")
+        self.assertEqual(refused.returncode, 4, refused.stdout + refused.stderr)
+        self.assertEqual((self.repo / "payload").read_text(), "saved work\n")
+
+    def test_failed_resume_refuses_changed_local_or_remote_tip(self):
+        token = self.acquire()
+        branch = "fix/quota"
+        initial = self.call(
+            "run", "--token", token, "--branch", branch, "--", "bash", "-c",
+            'git switch -c fix/quota && printf "saved work\\n" > payload && exit 1',
+        )
+        self.assertEqual(initial.returncode, 20, initial.stdout + initial.stderr)
+        stopped = self.git("rev-parse", "HEAD")
+        moved = self.git("commit-tree", self.git("rev-parse", "HEAD^{tree}"), "-p", stopped,
+                         "-m", "changed tip")
+        ref = f"refs/heads/{branch}"
+        args = ("run", "--token", token, "--branch", branch, "--resume-failed", "--", "true")
+        self.git("update-ref", ref, moved, stopped)
+        local = self.call(*args)
+        self.assertEqual(local.returncode, 5, local.stdout + local.stderr)
+        self.assertIn("branch or tip changed", local.stdout)
+        self.git("update-ref", ref, stopped, moved)
+        self.git("push", "origin", f"{moved}:{ref}")
+        remote = self.call(*args)
+        self.assertEqual(remote.returncode, 5, remote.stdout + remote.stderr)
+        self.assertIn("remote branch differs", remote.stdout)
+        self.assertEqual((self.repo / "payload").read_text(), "saved work\n")
+
     def test_codex_runner_hands_guarded_prompt_to_foreground_cli(self):
         bin_dir = self.home / "bin"
         bin_dir.mkdir()

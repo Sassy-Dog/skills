@@ -92,7 +92,9 @@ every invocation is noise. If declined, carry on and don't raise it again.
 
 ## 2. Reconcile in-flight (always first)
 
-**Checkout ownership is the first precondition, before reconciliation.** Claude Code keeps its
+**Checkout ownership is the first precondition, before reconciliation.** For an explicit same-owner
+Codex quota continuation, use the existing guard and original token. Follow §5's continuation rule
+before ordinary acquisition or reconciliation. Claude Code keeps its
 existing worktree behavior. On every other harness, including confirmed-isolation omp, load
 take-it's isolation reference below and acquire its guard before fetch, branch switches,
 fast-forwards, merges, teardown, or any other shared-checkout mutation. Never let §2 run those
@@ -791,6 +793,12 @@ The durable guard survives timeout, coordinator interruption and uncertain child
 a later tick cannot reconcile underneath it. `max_in_flight: 1` alone provides no such protection.
 On Codex use the same guard timeout, and check runner availability and the configured review
 site before claiming.
+If a Codex worker stops for quota, that launch consumes this tick's serial slot. Retain ownership
+and reserve recovery as pending, then end the tick. After quota resets, the same coordinator may
+start a continuation tick with the original token and authenticated pending reservation. Resume
+only that worker using the reference's preserved-edit recovery. The continuation uses its own
+single worker slot, claims no issue, and skips reconciliation until the guard verifies the result.
+A tick without the original owner token remains held.
 
 **A §2 redispatch on omp is dispatched within §2, not deferred to this batch.** §3's capacity stop
 ends a tick before this section whenever every slot is held, and a pending redispatch's issue already

@@ -258,6 +258,8 @@ tree: either run **serial** (plain independent list only, using the **Serial var
 override in §7**; the config itself is never edited, and the override is never silent.
 On Codex use the reference's serial runner check before claiming any issue. If it cannot run
 or the configured review site requires a nested worker reviewer, stop before claiming.
+For a quota interruption with verified worker termination, use the reference's preserved-edit
+recovery on that same branch. Retain checkout ownership while waiting for quota to reset.
 
 **On Claude Code, or once the confirmation above passed, issue ALL Agent calls in a single message**
 with `isolation: "worktree"`. In serial mode instead, use the reference's supervised foreground
