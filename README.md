@@ -62,6 +62,15 @@ ownership hold. Use `checkout-guard.sh status` to inspect its path, owner, and
 phase. Preserve the branch and artifacts and follow the operator runbook in the
 [shared isolation contract](skills/take-it/references/isolation-confirmation.md#checkout-ownership).
 
+After the quota resets, the original coordinator may resume a Codex worker
+interrupted by quota once, using the original checkout guard and token and the
+existing authenticated recovery reservation. Confirm the quota failure and
+verify that the worker and its descendants exited before resuming. Keep the
+assigned branch checked out and preserve local edits so the worker can inspect
+them and rerun preflight. Follow the
+[quota recovery instructions](skills/take-it/references/isolation-confirmation.md#synchronous-serial-execution)
+in the shared isolation contract.
+
 The live canary in [issue #737](https://github.com/Sassy-Dog/skills/issues/737)
 exercises a GitHub claim and supervised worker PR creation. Automated issue
 selection, parallel dispatch, review, and merge still need end-to-end Codex
