@@ -214,6 +214,19 @@ Use this binding only for a trusted checkout and worker prompt. Git metadata acc
 also exposes the cooperative guard state. The guard coordinates trusted writers
 and cannot contain a worker that deliberately changes that state.
 
+**Codex preflight runs at the coordinator.** For every Codex worker prompt,
+replace the template and Serial variant's preflight instructions with
+`git diff --check HEAD` and any scoped checks the coordinator has confirmed
+can run in the workspace-write sandbox. Keep the documentation reconciliation,
+commit, push, and PR steps. Tell the worker to identify the checks it actually
+ran in the PR and to report full preflight as pending. Apply this same prompt
+override for a preserved-edit resume or review fix. Do not pass the configured
+`preflight_commands` to the worker or request broader worker sandbox access.
+Before launch, the coordinator writes and reads back `worker_harness: codex-serial`
+in the authenticated attempt record. Preserve it through recovery and later
+ticks so the gate applies even when a different harness reconciles the PR.
+If the marker cannot be confirmed, hold the launch.
+
 **omp.** omp 18.8.5's CLI
 does not accept `@task` as `--model` (it reports `Model "@task" not found`). Read
 `omp config get modelRoles --json`: use the configured `value.task`, or the configured
@@ -310,8 +323,8 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
    remote branch must still match the recorded tip.
 
    Tell the recovery worker to stay on that branch, inspect its preserved changes, rerun
-   preflight, then commit, push, and create or update the assigned PR. Do not use the normal
-   Serial variant's clean-tree or branch-switch steps for this recovery. Verify and release
+   the Codex worker checks above, then commit, push, and create or update the assigned PR.
+   Do not use the normal Serial variant's clean-tree or branch-switch steps for this recovery. Verify and release
    normally after completion. A timeout, uncertain termination, or exhausted reservation
    still holds the checkout with its artifacts.
 
@@ -329,6 +342,22 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
    do not switch to default, delete a branch or hand those artifacts to cleanup. Worker nonzero
    alone need not hold forever if exit, clean tree and exact pushed tips are proved, but never
    rewrite it as a successful implementation.
+
+   For Codex, after this verification and before returning to default, the
+   coordinator runs the full `preflight_commands` from the trusted coordinator
+   copy of the take-it config, on the verified PR branch with the guard held.
+   Read the config before dispatch. Missing commands hold the Codex dispatch.
+   Do not take commands from the worker or its PR. Capture the PR head before
+   running the commands and require it to match the checked-out commit. After the
+   commands exit, verify ownership and the pushed tip again, and re-read the PR
+   head. Record `preflight_head` only when the commands and verification passed
+   and both local and PR heads still match that exact commit. Put it in the
+   authenticated attempt record, bound to the issue, branch, and PR. Keep the
+   record across ticks. If any check fails or the record cannot be confirmed,
+   withhold the PR from merge and report the specific reason. A head change
+   invalidates the record. Run the same coordinator gate for a new head before
+   merge, from a clean guarded checkout of that pushed head. Never discard
+   preflight artifacts to clear a failed ownership check.
 6. After verification, return to the derived default branch and fast-forward only; refuse a
    dirty, ahead/diverged or unpublished default rather than repairing it. **Do not leave a
    serial run branch checked out at release:** a later server-side merge may auto-delete its

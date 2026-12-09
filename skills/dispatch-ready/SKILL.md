@@ -191,6 +191,12 @@ Never create a PR, redispatch or reset recovery to make this handoff visible.
   been ordered is a corrective that never runs. **How a tick learns the outcome: read the PR
   body**, where take-it's step 6 requires the sub-agent to have written the verbatim line — this
   loop reads no RESULT lines, and a later tick is a different session from the one that dispatched.
+  For an attempt marked `worker_harness: codex-serial`, also require the authenticated `preflight_head`
+  for its current head before hand-off. Use the coordinator gate in take-it's
+  isolation reference to check a missing or stale result under checkout ownership,
+  including on a later tick. A review result does not clear this gate. If review
+  was explicitly skipped, bind the hand-off to `preflight_head` with
+  `--expected-head`; otherwise both records must match the handed-off head.
   **Bind each hand-off to the head its review covered**: pass this loop's recorded `reviewed_head`
   (see the not-yet-reviewed bullet below) as `--expected-head` on every hand-off, including a later
   tick's re-run after exit `11`, and treat exit `25` (the head moved) as `take-it` §6's **Bind the
@@ -213,7 +219,7 @@ Never create a PR, redispatch or reset recovery to make this handoff visible.
   `demoted=1` (the demotion is still owed, and the not-yet-reviewed bullet retries it) and treat the
   issue as still in-flight this tick. The marker is its own explicit state, never readable
   as "re-review owed"; once `blocked`, the blocked-PR bullet and §7's row 1 already hold the PR. Where this loop reviewed (not under `review_agent:
-  skip` or `review_site: agent`, which pass no head), never hand a PR off unbound: no matching
+  skip` or `review_site: agent`), never hand a PR off unbound: no matching
   record means the PR is not reviewed. A moved head is not a failure and spends no recovery; this section's
   "Reviewed" rule re-reviews it next tick, up to that cap. **Keep the issue → open-PR mapping this step produces** — §4's Collision
   filter reads those PRs' actual changed files, and re-deriving the mapping there costs a second
