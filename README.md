@@ -126,9 +126,21 @@ selected file paths when skills share a name.
 
 ### Antigravity app and CLI
 
-Antigravity uses the project-local `.agents/skills/` layout. For user-wide
-discovery in both the app and CLI, link the same checkout into their shared
-personal directory:
+For **full support** — all 23 skills, all 10 PR-review agents (`pr-review-orchestrator` and the 9
+`*-reviewer` agents), and the `PreToolUse` secret guard (`hooks.json`) — install this repository as
+an Antigravity plugin (backed by `.antigravity-plugin/plugin.json`):
+
+```bash
+agy plugin validate /path/to/skills
+agy plugin install /path/to/skills
+agy plugin list
+```
+
+Antigravity discovers plugin agents as real files under their **bare** names
+(`pr-review-orchestrator`, `security-reviewer`, etc.) and ignores symlinked `.md` files under
+`agents/`. For skills-only discovery (read-only / single-agent skills without bundled agents or
+hooks), you can still link `skills/` into the shared personal directory and verify ACP command
+discovery:
 
 ```bash
 python3 scripts/codex-skills.py link --destination ~/.gemini/config/skills
@@ -136,7 +148,10 @@ python3 scripts/codex-skills.py verify --harness agy --cwd /path/to/consuming-re
 ```
 
 The verifier uses Antigravity CLI (`agy`), which replaces the previous Gemini
-CLI check.
+CLI check. See [Harness portability](docs/HARNESS-PORTABILITY.md#antigravity-cli-agy-spike-results-747)
+for `agy` isolation confirmation (`Workspace: "share"`), bare-name review fan-out, model tier
+bindings (`docs/MODEL-TIERS.md`), and recommended `~/.gemini/antigravity-cli/settings.json`
+sandbox permissions.
 
 ### Export for a hosted Copilot workspace
 
@@ -352,7 +367,7 @@ parallel dispatch, live review or merge behavior.
 
 Notes on reading it:
 
-- The plugin-wide `hooks/` guard (the [Bash guard hook](#bash-guard-hook)) is not a skill and has no row here: it needs `${CLAUDE_PLUGIN_ROOT}` expansion in `hooks/hooks.json` and `python3`, so it enforces on Claude Code only. On omp or any harness that does not load a plugin's `hooks/hooks.json` it silently does nothing; there is no equivalent to rely on.
+- The plugin-wide `hooks/` guard (the [Bash guard hook](#bash-guard-hook)) is not a skill and has no row here: Layer 1 (`PreToolUse`) enforces on **Claude Code** (`hooks/hooks.json`, needing `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and **Antigravity (`agy`)** (root `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, installed via `agy plugin install`), while Layer 2 (`SessionStart` `CLAUDE_ENV_FILE` PATH shim) enforces on Claude Code unless another harness puts `hooks/shim` first on its shell `PATH`. On `omp` or any harness that loads neither hook file it silently does nothing; there is no equivalent to rely on.
 - `none` means no inventory mechanism matched under that skill's directory (row 14 excluded: not a dependency per the inventory), which is not evidence
   it runs on omp. The skill may still use a Claude Code tool that no row covers.
 - `whats-on-fire` hits row 1 only through its cloud-routine fallback, and `pr-shepherd` and
@@ -366,7 +381,7 @@ Notes on reading it:
 
 ### Bash guard hook
 
-The plugin ships `hooks/hooks.json` (auto-discovered by Claude Code, nothing to configure): a `PreToolUse` hook on `Bash` that runs `hooks/bash-secret-guard.sh`, and a `SessionStart` hook that runs `hooks/session-path.sh`. It needs `python3` (stdlib only) and `${CLAUDE_PLUGIN_ROOT}` expansion, so it **enforces on Claude Code only** (see [Harness support](#harness-support)). It exists because a hook cannot see a command's output, so a secret leak has to be stopped by a rule about which commands may run. The first rule has two layers, and the text layer reads only what the text SPELLS:
+The plugin ships `hooks/hooks.json` (auto-discovered by Claude Code, nothing to configure): a `PreToolUse` hook on `Bash` that runs `hooks/bash-secret-guard.sh`, and a `SessionStart` hook that runs `hooks/session-path.sh`. For Antigravity (`agy`), the plugin also ships root `hooks.json`, whose `PreToolUse` hook on `run_command` runs `hooks/agy-secret-guard.sh` -> `hooks/agy-secret-guard.py` (sharing `hooks/bash-secret-guard.py`'s classifier directly; Layer 2's `SessionStart` PATH shim stays Claude Code–only unless another harness adds `hooks/shim` to `PATH`, see [Harness support](#harness-support)). Both need `python3` (stdlib only). The guard exists because a hook cannot see a command's output, so a secret leak has to be stopped by a rule about which commands may run. The first rule has two layers, and the text layer reads only what the text SPELLS:
 
 **Layer 2, the argv wrapper (#670).** A text matcher cannot know what a shell expansion, glob, brace or variable will become, and every attempt to guess lost to a new spelling. So `hooks/shim/doppler` (entry point; `hooks/doppler-wrapper.py` is the classifier) runs the same allow list on **argv, after the shell has parsed**, and execs the real CLI only when it passes. The `SessionStart` hook puts `hooks/shim` first on the PATH of the agent's Bash tool by appending to `CLAUDE_ENV_FILE`; it does not touch a human's terminal. A plugin `bin/` is not used: Claude Code appends it late on the PATH (position 32 of 32 measured), so `command -v` would name the real binary and the shim would never run. The wrapper cannot see redirections, only the file descriptor it is handed, so it classifies stdout by `fstat`: on Claude Code 2.1.332 the capture is one append-mode regular file shared as fd 1 and fd 2, and the printing forms (`get`, `download`, `substitute` without a path) are allowed only when stdout is a regular file the caller named (`> /literal/path`), never the capture. The bootstrap shape is allowed only into a pipe; `secrets set` needs fd 1 and fd 2 both on `/dev/null`; names-only, `run`, bare subcommands and `download PATH` / `substitute --output` are allowed on any sink. A denied call exits 126 with the same ask-the-user line, a missing real CLI exits 127, and an infrastructure failure of the classifier fails open and says so. The wrapper imports the guard module, so the flag tables are shared. The pipe form `get NAME --plain | gh secret set NAME` is gone (a wrapper cannot tell it from a capture pipe): its replacement is `doppler sassydog-gh-secret-set NAME [--repo R] [--env E] [--app A]`, which holds the value in memory, hands it to `gh secret set` on stdin and refuses on an empty value, a CLI failure or a missing `gh`. Other harnesses put `hooks/shim` first on the agent shell's PATH themselves (see `docs/HARNESS-PORTABILITY.md`). Named limits of this layer: where the shim is not first on PATH (the absolute path to the real binary, `PATH=` on the command, `env -i`, `command -p`, `hash -p`, a session whose SessionStart hook did not run) a name the text does not spell is caught by NEITHER layer, which the base text guard denied (a regression against it, accepted: the deleted rules were guesses); the CLI's own environment variables (API host, dashboard host, TLS verification, config dir; each prefixed with the CLI's name) can redirect the real CLI because the wrapper does not inspect the environment, which the base denied in its `export` spelling (a regression); the bootstrap argv is allowed into ANY pipe (`download --no-file --format env | cat`), not only an eval, where the base required the eval shape (a regression); a harness whose capture is a non-append separate file or two pipes; `> /dev/stdout 2>err` on Linux; and a child of `run` printing its own environment. Two copies of the shim on PATH (an older plugin version's line still in the env file, a `--plugin-dir` copy) do not exec each other: the shim skips any file carrying its marker line, and reaches the real CLI or answers 127. A decided deny cannot fail open: the classifier writes its refusal by file descriptor, guards the working directory lookup, and reads the descriptors before it opens any file, so `2>&-`, `>&-` and a deleted working directory still deny. `session-path.sh` fails are in the Failure mode paragraph. Pinned by `scripts/test-argv-wrapper.sh`.
 

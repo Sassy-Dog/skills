@@ -157,9 +157,10 @@ must be valid CalVer (non-padded month 1–12, positive patch).
 The fixed release-relevant inventory is:
 
 - All tracked content under `skills/`, `agents/` and `hooks/`, including bundled scripts,
-  references, templates and removals.
+  references, templates and removals, plus root `hooks.json` (Antigravity PreToolUse hooks).
 - The runtime root helper `scripts/align-labels.sh`, not every root script.
-- `.claude-plugin/plugin.json`, parsed with **only top-level `version` removed**.
+- `.claude-plugin/plugin.json` (and `.antigravity-plugin/plugin.json` when present), parsed with
+  **only top-level `version` removed**.
 - `.claude-plugin/marketplace.json`, parsed with **only optional
   `plugins[].version` removed**. Source, identity and configuration metadata
   remain relevant.

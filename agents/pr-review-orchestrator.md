@@ -213,7 +213,7 @@ because a mapped agent failed to resolve.
 
 ## Step 3 — conditional parallel fan-out
 
-The default mode is **normal**: for **each touched surface only**, dispatch its reviewer at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`). Pass the tier on every call:
+The default mode is **normal**: for **each touched surface only**, dispatch its reviewer at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`). Pass the tier on every call:
 a reviewer that inherits your own tier runs nine times at the tier chosen for one judgement pass.
 Issue every call in one message, then run Steps 4 and 5. Do not insert a plan-only round
 when nested dispatch can run. Record actual returns, including failures, using the result
@@ -229,7 +229,9 @@ Agent({ subagent_type: "sassy-dog:security-reviewer",     prompt: "<diff-scoped 
 ```
 
 The calls above are illustrative and omit the tier for brevity. Every real call passes it, as
-stated at the top of this step.
+stated at the top of this step. On harnesses that expose plugin agents under bare names (`omp`,
+`agy`), use the bare reviewer name (for example `code-quality-reviewer`) instead of the
+`sassy-dog:` prefix.
 
 Each brief contains, and contains only — the delivery rule at 6 included, since a list that omits it cannot pass the contract down ([#280](https://github.com/Sassy-Dog/skills/issues/280)):
 
@@ -331,7 +333,7 @@ Keep failed/unusable work visibly separate from usable results. Then:
    a fresh `plan-only` classification within the same reserved round, before any specialist
    dispatch. Dispatch only the selected surfaces lacking usable same-changeset results, in
    one parallel batch, using the supplied briefs unchanged. Dispatch each at `B-Tier`
-   (Claude Code: `model: "sonnet"` · omp: `model: "@task"`), the tier Step 3 dispatches reviewers at. Never rerun a successful specialist
+   (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`), the tier Step 3 dispatches reviewers at. Never rerun a successful specialist
    merely because another surface failed. Capture each actual result and its provenance,
    including failures; do not wait for a notification to substitute for a return.
    Allow at most one fresh planning pass in this reserved round; further input movement

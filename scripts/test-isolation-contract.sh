@@ -303,7 +303,7 @@ need("the doc forbids `omp config set`", ref, "Never run `omp config set`", 4)
 
 # 5. probe
 need("the probe is dispatched at B-Tier",
-     ref, '`B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`)', 5)
+     ref, '`B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`)', 5)
 need("the probe reports pwd", ref, "`pwd -P`", 5)
 need("the probe reports the top level", ref, "git rev-parse --show-toplevel", 5)
 need("the same path means isolation is off", ref, "means isolation is off", 5)
@@ -624,6 +624,18 @@ need("the reference: teardown refuses with exit 7 and the merge is unaffected", 
      "`teardown.sh` makes no local mutation, prints the guard path and `ownership`, and exits 7", 14)
 need("the reference: repo-cleanup never holds a guard or passes a token", ref,
      "`repo-cleanup` never holds a guard, never passes a token and never runs `abandon`", 14)
+
+# 15. Antigravity CLI (agy) isolation, teardown, bare-name agents, and serial fallback (#747)
+s0_ref = flatten(section(REF_RAW, "## 0. Which harness"))
+agy_ref = flatten(section(REF_RAW, "## Antigravity CLI (`agy`)"))
+need("the reference recognizes Antigravity CLI in §0", s0_ref,
+     "Antigravity CLI (`agy`)", 15)
+need("the reference confirms agy isolation with Workspace: share", agy_ref,
+     '`TypeName: "self"`, `Workspace: "share"`, `Role: "Isolation Probe"`', 15)
+need("the reference tears down agy workers via manage_subagents", agy_ref,
+     '`manage_subagents(Action: "kill", ConversationIds: [<agent_id>])`', 15)
+need("the reference documents bare-name plugin agents on agy", agy_ref,
+     "exposes plugin agents under their **bare** names", 15)
 need("repo-cleanup: any ownership other than free stops local mutation", rc,
      "Any other `ownership` (`held`, `active`, `unresolved`) stops all local mutation", 14)
 need("repo-cleanup: it never passes a token or runs abandon", rc,
@@ -642,7 +654,7 @@ PY
 
 # --- the real tree ------------------------------------------------------------
 if out=$(python3 "$CHECKER" "$ROOT" 2>&1); then
-    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (14 properties)"
+    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (15 properties)"
 else
     printf '%s\n' "$out" | while IFS= read -r line; do bad "$line"; done
 fi
@@ -1043,6 +1055,22 @@ expect_fail "M83 repo-cleanup's stop-on-guard rule removed" "$d" "repo-cleanup: 
 d=$(make_copy m84)
 mutate "$d/$DC" 'is a counted dispatch failure that, at three tries, is an infrastructure stop (not a verdict) demoting the issue to `blocked`' 'is a dispatch failure that holds the PR' || bad "M84: mutation did not apply"
 expect_fail "M84 the arbitration hold reverts to a held PR in the design doc" "$d" 'at three tries, is an infrastructure stop'
+
+d=$(make_copy m85)
+mutate "$d/$RF" 'Antigravity CLI (`agy`)' 'Other CLI' || bad "M85: mutation did not apply"
+expect_fail "M85 agy removed from §0" "$d" 'recognizes Antigravity CLI in §0'
+
+d=$(make_copy m86)
+mutate "$d/$RF" '`TypeName: "self"`, `Workspace: "share"`, `Role: "Isolation Probe"`' '`TypeName: "self"`, `Workspace: "inherit"`, `Role: "Isolation Probe"`' || bad "M86: mutation did not apply"
+expect_fail "M86 agy Workspace: share replaced with inherit" "$d" 'confirms agy isolation with Workspace: share'
+
+d=$(make_copy m87)
+mutate "$d/$RF" '`manage_subagents(Action: "kill", ConversationIds: [<agent_id>])`' '`manage_subagents(Action: "list")`' || bad "M87: mutation did not apply"
+expect_fail "M87 agy manage_subagents kill teardown removed" "$d" 'tears down agy workers via manage_subagents'
+
+d=$(make_copy m88)
+mutate "$d/$RF" 'exposes plugin agents under their **bare** names' 'exposes plugin agents under prefixed names' || bad "M88: mutation did not apply"
+expect_fail "M88 agy bare-name plugin agent rule removed" "$d" 'documents bare-name plugin agents on agy'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

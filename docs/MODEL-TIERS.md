@@ -47,16 +47,16 @@ fourth effort.
 
 ## Model bindings
 
-Tier to model, verified 2026-11-27. The Claude Code column is the value for the Agent tool's
+Tier to model, verified 2026-11-27 (Antigravity CLI `agy` column added 2026-12-10, verified on `agy` 1.5.28). The Claude Code column is the value for the Agent tool's
 `model` parameter. The omp column is an omp role alias, and it resolves to whatever model that role
-is configured to use.
+is configured to use. The `agy` column is the value for `invoke_subagent`'s `Model` parameter (`inherit | flash_lite | flash | pro`).
 
-| Tier | Claude Code `model:` | omp role | Anthropic model | Google model |
-| --- | --- | --- | --- | --- |
-| `S-Tier` | `fable` | `@slow` | `claude-fable-5-2` | `gemini-4-carbon` |
-| `A-Tier` | `opus` | `@default` | `claude-opus-5-5` | `gemini-4-neon` |
-| `B-Tier` | `sonnet` | `@task` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
-| `C-Tier` | `haiku` | `@smol` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
+| Tier | Claude Code `model:` | omp role | agy `Model:` | Anthropic model | Google model |
+| --- | --- | --- | --- | --- | --- |
+| `S-Tier` | `fable` | `@slow` | `pro` | `claude-fable-5-2` | `gemini-4-carbon` |
+| `A-Tier` | `opus` | `@default` | `pro` | `claude-opus-5-5` | `gemini-4-neon` |
+| `B-Tier` | `sonnet` | `@task` | `flash` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `C-Tier` | `haiku` | `@smol` | `flash_lite` | `claude-haiku-5-5` | `gemini-3.5-flash-lite` |
 
 The omp aliases are task-tool bindings, not CLI model selectors. The supervised serial
 transport resolves `modelRoles.task` to a concrete `omp --model` selector, falling back
@@ -65,9 +65,14 @@ Missing configuration is a pre-claim hold, never an invented model or a profile 
 On omp 18.8.5 the literal CLI selector `@task` was rejected; the shared invocation lives in
 `skills/take-it/references/isolation-confirmation.md`.
 
-The Google column is documentation only. No harness reads it yet, and no dispatch site carries a
-Google entry, so `scripts/test-model-tiers.sh` does not require one. Wiring a Google harness is
-separate work:
+The `agy` `Model:` column is live and gated by `scripts/test-model-tiers.sh`: `invoke_subagent`
+accepts only the four enum values (`inherit`, `flash_lite`, `flash`, `pro`) and carries no raw
+model ID or effort parameter (`S-Tier` and `A-Tier` both map to `pro`, `B-Tier` to `flash`, and
+`C-Tier` to `flash_lite`). On `agy`'s non-interactive CLI (`agy --print`), pass a concrete model
+from `agy models` and `--effort` from the Effort bindings table below.
+
+The raw **Google model** column stays documentation only for direct API / CLI model selection; no
+dispatch site carries a raw `gemini-*` ID:
 
 - Gemini CLI custom subagents take a `model:` frontmatter key with a full ID, or `inherit` by
   default. Antigravity CLI replaced Gemini CLI for unpaid and Google One users on 2026-06-18. omp
@@ -101,15 +106,18 @@ with the API's `thinking_level` parameter (Google's "General-purpose and reasoni
 Carbon `low`, `medium` (default), `high`; Neon and Hydrogen `low`, `medium`, `high` (default),
 `xhigh`; Flash-Lite `minimal` (default), `low`, `medium`, `high`).
 
-| Effort | Claude Code `effort:` | Carbon | Neon | Hydrogen | Flash-Lite | omp |
-| --- | --- | --- | --- | --- | --- | --- |
-| `light` | `low` | `low` | `low` | `low` | `minimal` | verify |
-| `standard` | omitted (the agent's usual effort, not the session's) | `medium` (its default) | `high` (its default) | `high` (its default) | `minimal` (its default) | verify |
-| `deep` | `xhigh` | `high` | `xhigh` | `xhigh` | `high` | verify |
+| Effort | Claude Code `effort:` | agy `invoke_subagent` / CLI `--effort` | Carbon | Neon | Hydrogen | Flash-Lite | omp |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `light` | `low` | none on `invoke_subagent` (CLI `--effort low`) | `low` | `low` | `low` | `minimal` | verify |
+| `standard` | omitted (the agent's usual effort, not the session's) | none on `invoke_subagent` (CLI `--effort` omitted) | `medium` (its default) | `high` (its default) | `high` (its default) | `minimal` (its default) | verify |
+| `deep` | `xhigh` | none on `invoke_subagent` (CLI `--effort xhigh`) | `high` | `xhigh` | `xhigh` | `high` | verify |
 
 - **Claude Code** reads `effort` on the Agent tool, and its documentation says to set it only when
   the user, or an instruction such as a skill, asks. A skill's inline binding is exactly that
   instruction. `standard` sets none.
+- **Antigravity CLI (`agy`)** `invoke_subagent` accepts no effort parameter (its inline binding
+  carries `Model:` only and runs at the model's default effort). Its non-interactive CLI (`agy --print`)
+  accepts `--effort none|low|medium|high|xhigh|max`, bound in the table above.
 - **Google `standard` sets the default value explicitly.** The page lists each model's default but
   does not say what omitting `thinking_level` does, so `standard` writes the default level until
   omitting it is confirmed to give the same result.
@@ -142,13 +150,13 @@ reviewer then runs at the same tier from every caller, and one table rebinds eve
 looks like this:
 
 ```text
-`B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`)
+`B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`)
 ```
 
 Any other effort adds the effort word and its Claude Code value:
 
 ```text
-`S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"`)
+`S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"` · agy: `Model: "pro"`)
 ```
 
 A cold sub-agent or a `/loop` tick acts on the text in front of it and never opens this file, so

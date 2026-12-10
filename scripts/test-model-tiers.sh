@@ -24,12 +24,12 @@
 # A binding also carries an EFFORT (light/standard/deep; absent means standard),
 # and the doc holds four tables: Tiers, Efforts, Model bindings, Effort bindings
 # (issue #668). The gate matches ONLY the bound forms
-#   `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`)
-#   `S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: ...)
+#   `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`)
+#   `S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"` · agy: `Model: "pro"`)
 # and never the bare words: `standard` and `light` are ordinary English, and a
 # gate keyed on them would fail on prose or, worse, be loosened until it
-# checked nothing. The Google columns of the doc are documentation only: no
-# dispatch site carries a Google entry and nothing below requires one.
+# checked nothing. The raw Google model column of the doc is documentation only,
+# while the `agy` `Model:` column is live and gated alongside Claude Code and omp.
 #
 # Seven properties, over every tracked Markdown file under skills/ and agents/
 # (6 also reads docs/ and the root AGENTS.md and README.md, and 2 also reads
@@ -38,15 +38,16 @@
 #   1. The four tables parse: a row for each of the four tiers (Tiers and Model
 #      bindings), each of the three efforts (Efforts and Effort bindings).
 #   2. Every inline binding names a tier in the table, with exactly that row's
-#      Claude Code alias and omp role, and its effort part agrees with the
+#      Claude Code alias, omp role, and agy `Model:` value, and its effort part agrees with the
 #      Effort bindings table: `light` -> `effort: "low"`, `standard` (or no
 #      effort word) -> no `effort:` key at all, `deep` -> `effort: "xhigh"`.
 #      An effort word outside the three, inside a binding, fails here.
-#   3. No bare model choice survives outside a binding — an alias
-#      (`opus|sonnet|haiku|fable`) or a full `claude-*` model id, under a
-#      YAML-style `model:` or a JSON-style `"model":` key, in either quote
+#   3. No bare model choice survives outside a binding — a Claude Code alias
+#      (`opus|sonnet|haiku|fable`), a full `claude-*` model id, or an agy
+#      `Model:` enum (`inherit|flash_lite|flash|pro`), under a YAML-style
+#      `model:`/`Model:` or JSON-style `"model":`/`"Model":` key, in either quote
 #      style — `model: 'opus'` was once a gap. A bare choice is
-#      Claude-only and nobody can rebind it from the table — the shape
+#      harness-specific and nobody can rebind it from the table — the shape
 #      `dispatch-ready`'s Opus pin had.
 #   4. No agents/*.md carries `model:` frontmatter. The dispatch site owns the
 #      tier; a frontmatter model is harness-specific and silently loses to (or
@@ -95,7 +96,7 @@
 # is flattened (quote markers stripped, whitespace collapsed) before matching,
 # the same treatment the other prose gates give wrapped text.
 #
-# Mutation-proven below against thirty-seven mutants, each of which must FAIL:
+# Mutation-proven below against forty mutants, each of which must FAIL:
 #   M1 a binding's Claude Code alias flipped (B-Tier → opus)   -> property 2
 #   M2 dispatch-ready's bare `model: "opus"` pin restored     -> property 3
 #   M3 an agent given `model: sonnet` frontmatter             -> property 4
@@ -134,6 +135,9 @@
 #   M35 an unquoted `effort: max` outside a binding             -> property 7
 #   M36 take-it's `S-Tier` · `deep` arbitration binding removed      -> property 5
 #   M37 dispatch-ready's `S-Tier` · `light` check-in binding removed -> property 5
+#   M38 a binding's agy `Model:` flipped (B-Tier → pro)              -> property 2
+#   M39 the table's B-Tier agy column rebound to flash_lite          -> property 2
+#   M40 a bare agy `Model: "flash"` outside a tier binding           -> property 3
 #   Positive controls (must PASS, so the mutants above fail for their mutation
 #   and the gate is not simply hostile to every new form):
 #   C1 prose using the bare words `standard`, `light` and `deep`, the article
@@ -209,10 +213,10 @@ def tick(cell):
     return m.group(1) if m else None
 
 tiers_t = {r[0].strip("`"): r for r in rows(section("Tiers")) if len(r) >= 2}
-models_t = {}      # tier -> (claude code alias, omp role)
+models_t = {}      # tier -> (claude code alias, omp role, agy Model)
 for r in rows(section("Model bindings")):
-    if len(r) >= 3 and tick(r[0]) and tick(r[1]) and tick(r[2]):
-        models_t[tick(r[0])] = (tick(r[1]), tick(r[2]))
+    if len(r) >= 4 and tick(r[0]) and tick(r[1]) and tick(r[2]) and tick(r[3]):
+        models_t[tick(r[0])] = (tick(r[1]), tick(r[2]), tick(r[3]))
 efforts_t = {r[0].strip("`") for r in rows(section("Efforts")) if r}
 cc_effort = {}     # effort -> the Claude Code effort value, or None when omitted
 for r in rows(section("Effort bindings")):
@@ -247,12 +251,13 @@ def flatten(text):
     lines = [re.sub(r"^\s*(>\s?)+", "", ln) for ln in text.splitlines()]
     return re.sub(r"\s+", " ", " ".join(lines))
 
-# `TIER` [· `EFFORT`] (Claude Code: `model: "A"`[, `effort: "E"`] · omp: `model: "@R"`)
+# `TIER` [· `EFFORT`] (Claude Code: `model: "A"`[, `effort: "E"`] · omp: `model: "@R"` · agy: `Model: "G"`)
 bind_re = re.compile(
     r"`([^`]+)`(?: · `([^`]*)`)? \(Claude Code: `model: \"(\w+)\"`"
-    r"(?:, `effort: \"(\w+)\"`)? · omp: `model: \"(@\w+)\"`\)")
+    r"(?:, `effort: \"(\w+)\"`)? · omp: `model: \"(@\w+)\"` · agy: `Model: \"(\w+)\"`\)")
 bare_re = re.compile(
-    r"[\"']?model[\"']?\s*:\s*[\"']?(opus|sonnet|haiku|fable|claude-[\w.-]+)\b")
+    r"[\"']?(?:model[\"']?\s*:\s*[\"']?(?:opus|sonnet|haiku|fable|claude-[\w.-]+)"
+    r"|Model[\"']?\s*:\s*[\"']?(?:inherit|flash_lite|flash|pro))\b")
 # bare Claude Code effort value outside a binding (property 7): the closed value set,
 # quoted or not, with a left boundary so `reasoning_effort` is not this key. Prose
 # naming the key with no value (`effort:` is unset) is untouched.
@@ -275,16 +280,16 @@ near_res = [
 def check_bindings(rel, flat):
     n = 0
     found = Counter()
-    for tier, eff, cc, cce, omp in bind_re.findall(flat):
+    for tier, eff, cc, cce, omp, agy in bind_re.findall(flat):
         n += 1
         found[tier] += 1
         # --- 2. each binding agrees with its rows ---------------------------
         if tier not in models_t:
             problems.append(f"{rel}: binds unknown tier `{tier}`")
-        elif (cc, omp) != models_t[tier]:
+        elif (cc, omp, agy) != models_t[tier]:
             problems.append(
-                f"{rel}: tier `{tier}` bound to Claude Code `{cc}` · omp `{omp}`, "
-                f"table says `{models_t[tier][0]}` · `{models_t[tier][1]}`")
+                f"{rel}: tier `{tier}` bound to Claude Code `{cc}` · omp `{omp}` · agy `{agy}`, "
+                f"table says `{models_t[tier][0]}` · `{models_t[tier][1]}` · `{models_t[tier][2]}`")
         effort = eff or "standard"
         if effort not in EFFORTS:
             problems.append(f"{rel}: binding of tier `{tier}` names unknown effort `{effort}`")
@@ -339,9 +344,9 @@ required = {
     # plus the two arbitration sites (#667): S-Tier deep for a disputed or persistent finding,
     # S-Tier light for the scheduled check-in
     "skills/take-it/SKILL.md": {"B-Tier": 1, "A-Tier": 3, "S-Tier": 2},
-    # the isolation probe worker (#451) and the supervised serial worker (#484): two dispatch
-    # sites that live in the reference doc §5 points to
-    "skills/take-it/references/isolation-confirmation.md": {"B-Tier": 2},
+    # the isolation probe worker (#451), the supervised serial worker (#484), and
+    # the three agy dispatch sites (probe, parallel worker, reviewer fan-out, #747)
+    "skills/take-it/references/isolation-confirmation.md": {"B-Tier": 5},
     # §5 worker model policy (B-Tier); §2 coordinator review + §2 nit roll-in delta review (A-Tier ×2)
     # plus its own two arbitration sites (#667), deep and light, the same pair
     "skills/dispatch-ready/SKILL.md": {"B-Tier": 1, "A-Tier": 2, "S-Tier": 2},
@@ -450,7 +455,7 @@ mutate "$d/agents/security-reviewer.md" '\A---\n' $'---\nmodel: sonnet\n' ||
 expect_fail "M3 agent model: frontmatter" "$d" 'carries `model:` frontmatter'
 
 d=$(make_copy m4)
-mutate "$d/skills/send-it/SKILL.md" ' at `A-Tier` \(Claude Code:\s*`model: "opus"` · omp:\s*`model: "@default"`\)' '' ||
+mutate "$d/skills/send-it/SKILL.md" ' at `A-Tier` \(Claude Code:\s*`model: "opus"` · omp:\s*`model: "@default"` · agy:\s*`Model: "pro"`\)' '' ||
     bad "M4: mutation did not apply"
 expect_fail "M4 required A-Tier site removed" "$d" 'required dispatch tier `A-Tier` bound 0x'
 
@@ -460,7 +465,7 @@ mutate "$d/docs/MODEL-TIERS.md" '\| `B-Tier` \| `sonnet` \|' '| `B-Tier` | `haik
 expect_fail "M5 table row rebound, sites untouched" "$d" 'table says `haiku`'
 
 d=$(make_copy m6)
-mutate "$d/agents/pr-review-orchestrator.md" ' at\s+`B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"`\)' '' ||
+mutate "$d/agents/pr-review-orchestrator.md" ' at\s+`B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"` · agy:\s*`Model: "flash"`\)' '' ||
     bad "M6: mutation did not apply"
 expect_fail "M6 one of two orchestrator B-Tier sites removed" "$d" 'required dispatch tier `B-Tier` bound 1x, needs at least 2x'
 
@@ -473,22 +478,22 @@ printf "\nPass \`'model': 'opus'\` here.\n" >>"$d/skills/dispatch-ready/SKILL.md
 expect_fail "M8 single-quoted bare pin" "$d" 'outside a tier binding'
 
 d=$(make_copy m9)
-mutate "$d/skills/take-it/references/isolation-confirmation.md" ' at `B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"`\)' '' ||
+mutate "$d/skills/take-it/references/isolation-confirmation.md" ' at `B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"` · agy:\s*`Model: "flash"`\)' '' ||
     bad "M9: mutation did not apply"
-expect_fail "M9 isolation probe worker's B-Tier site removed" "$d" 'isolation-confirmation.md: required dispatch tier `B-Tier` bound 1x, needs at least 2x'
+expect_fail "M9 isolation probe worker's B-Tier site removed" "$d" 'isolation-confirmation.md: required dispatch tier `B-Tier` bound 4x, needs at least 5x'
 
 d=$(make_copy m10)
-mutate "$d/skills/take-it/references/isolation-confirmation.md" 'serial worker, a dispatch at `B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"`\)' 'serial worker' ||
+mutate "$d/skills/take-it/references/isolation-confirmation.md" 'serial worker, a dispatch at `B-Tier` \(Claude Code:\s*`model: "sonnet"` · omp:\s*`model: "@task"` · agy:\s*`Model: "flash"`\)' 'serial worker' ||
     bad "M10: mutation did not apply"
-expect_fail "M10 serial worker's B-Tier site removed" "$d" 'isolation-confirmation.md: required dispatch tier `B-Tier` bound 1x, needs at least 2x'
+expect_fail "M10 serial worker's B-Tier site removed" "$d" 'isolation-confirmation.md: required dispatch tier `B-Tier` bound 4x, needs at least 5x'
 
 d=$(make_copy m11)
-mutate "$d/skills/take-it/SKILL.md" 'Dispatch the same agent at `A-Tier` \(Claude Code:\s*`model:\s*"opus"` · omp:\s*`model:\s*"@default"`\) with `base_override`' 'Dispatch the same agent with `base_override`' ||
+mutate "$d/skills/take-it/SKILL.md" 'Dispatch the same agent at `A-Tier` \(Claude Code:\s*`model:\s*"opus"` · omp:\s*`model:\s*"@default"` · agy:\s*`Model:\s*"pro"`\) with `base_override`' 'Dispatch the same agent with `base_override`' ||
     bad "M11: mutation did not apply"
 expect_fail "M11 take-it nit roll-in delta review's A-Tier site removed" "$d" 'take-it/SKILL.md: required dispatch tier `A-Tier` bound 2x, needs at least 3x'
 
 d=$(make_copy m12)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'a delta review through `base_override` at `A-Tier` \(Claude Code: `model: "opus"` · omp: `model:\s*"@default"`\)' 'a delta review through `base_override`' ||
+mutate "$d/skills/dispatch-ready/SKILL.md" 'a delta review through `base_override` at `A-Tier` \(Claude Code: `model: "opus"` · omp: `model:\s*"@default"` · agy: `Model:\s*"pro"`\)' 'a delta review through `base_override`' ||
     bad "M12: mutation did not apply"
 expect_fail "M12 dispatch-ready nit roll-in delta review's A-Tier site removed" "$d" 'dispatch-ready/SKILL.md: required dispatch tier `A-Tier` bound 1x, needs at least 2x'
 
@@ -506,8 +511,8 @@ expect_pass() { # expect_pass <name> <copy dir>
 }
 
 # Well-formed non-standard bindings, as they would appear at a dispatch site.
-DEEP='`S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"`)'
-LIGHT='`S-Tier` · `light` (Claude Code: `model: "fable"`, `effort: "low"` · omp: `model: "@slow"`)'
+DEEP='`S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"` · agy: `Model: "pro"`)'
+LIGHT='`S-Tier` · `light` (Claude Code: `model: "fable"`, `effort: "low"` · omp: `model: "@slow"` · agy: `Model: "pro"`)'
 
 d=$(make_copy c1)
 printf '\nKeep the prompt light, the checks standard and the review deep. A tier of work is not a tier word.\n' >>"$d/skills/take-it/SKILL.md"
@@ -543,19 +548,19 @@ printf '\nThe workers run at B-tier.\n' >>"$d/docs/ARCHITECTURE.md"
 expect_fail "M17 near-miss B-tier, in docs/" "$d" 'near-miss tier spelling `B-tier`'
 
 d=$(make_copy m18)
-printf '\nArbitrate at `S-Tier` · `heavy` (Claude Code: `model: "fable"` · omp: `model: "@slow"`).\n' >>"$d/skills/take-it/SKILL.md"
+printf '\nArbitrate at `S-Tier` · `heavy` (Claude Code: `model: "fable"` · omp: `model: "@slow"` · agy: `Model: "pro"`).\n' >>"$d/skills/take-it/SKILL.md"
 expect_fail "M18 unknown effort word inside a binding" "$d" 'unknown effort `heavy`'
 
 d=$(make_copy m19)
-printf '\nArbitrate at `S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "high"` · omp: `model: "@slow"`).\n' >>"$d/skills/take-it/SKILL.md"
+printf '\nArbitrate at `S-Tier` · `deep` (Claude Code: `model: "fable"`, `effort: "high"` · omp: `model: "@slow"` · agy: `Model: "pro"`).\n' >>"$d/skills/take-it/SKILL.md"
 expect_fail "M19 deep binding with the wrong Claude Code effort" "$d" 'at effort `deep` sets Claude Code effort `high`, table says `xhigh`'
 
 d=$(make_copy m20)
-printf '\nRun at `B-Tier` (Claude Code: `model: "sonnet"`, `effort: "low"` · omp: `model: "@task"`).\n' >>"$d/skills/take-it/SKILL.md"
+printf '\nRun at `B-Tier` (Claude Code: `model: "sonnet"`, `effort: "low"` · omp: `model: "@task"` · agy: `Model: "flash"`).\n' >>"$d/skills/take-it/SKILL.md"
 expect_fail "M20 standard binding that sets an effort" "$d" 'at effort `standard` sets Claude Code effort `low`, table says `none`'
 
 d=$(make_copy m21)
-printf '\nCheck in at `S-Tier` · `light` (Claude Code: `model: "fable"` · omp: `model: "@slow"`).\n' >>"$d/skills/take-it/SKILL.md"
+printf '\nCheck in at `S-Tier` · `light` (Claude Code: `model: "fable"` · omp: `model: "@slow"` · agy: `Model: "pro"`).\n' >>"$d/skills/take-it/SKILL.md"
 expect_fail "M21 light binding that omits its effort" "$d" 'at effort `light` sets Claude Code effort `none`, table says `low`'
 
 d=$(make_copy m22)
@@ -623,14 +628,28 @@ printf '\nPass effort: max on that call.\n' >>"$d/skills/take-it/SKILL.md"
 expect_fail "M35 an unquoted per-call effort outside a binding" "$d" 'bare `effort: max` outside a tier binding'
 
 d=$(make_copy m36)
-mutate "$d/skills/take-it/SKILL.md" '`S-Tier` · `deep` \(Claude\s+Code:\s*`model:\s*"fable"`,\s*`effort:\s*"xhigh"`\s*·\s*omp:\s*`model:\s*"@slow"`\)' 'the top tier' ||
+mutate "$d/skills/take-it/SKILL.md" '`S-Tier` · `deep` \(Claude\s+Code:\s*`model:\s*"fable"`,\s*`effort:\s*"xhigh"`\s*·\s*omp:\s*`model:\s*"@slow"`\s*·\s*agy:\s*`Model:\s*"pro"`\)' 'the top tier' ||
     bad "M36: mutation did not apply"
 expect_fail "M36 take-it's arbitration binding removed" "$d" 'take-it/SKILL.md: required dispatch tier `S-Tier` bound 1x, needs at least 2x'
 
 d=$(make_copy m37)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'or at `S-Tier` · `light` \(Claude Code: `model:\s*"fable"`, `effort: "low"` · omp: `model: "@slow"`\)' 'or at the top tier' ||
+mutate "$d/skills/dispatch-ready/SKILL.md" 'or at `S-Tier` · `light` \(Claude Code: `model:\s*"fable"`, `effort: "low"` · omp: `model: "@slow"` · agy: `Model: "pro"`\)' 'or at the top tier' ||
     bad "M37: mutation did not apply"
 expect_fail "M37 dispatch-ready's scheduled check-in binding removed" "$d" 'dispatch-ready/SKILL.md: required dispatch tier `S-Tier` bound 1x, needs at least 2x'
+
+d=$(make_copy m38)
+mutate "$d/skills/take-it/SKILL.md" 'agy: `Model: "flash"`' 'agy: `Model: "pro"`' ||
+    bad "M38: mutation did not apply"
+expect_fail "M38 flipped agy binding alias" "$d" 'table says `sonnet` · `@task` · `flash`'
+
+d=$(make_copy m39)
+mutate "$d/docs/MODEL-TIERS.md" '\| `B-Tier` \| `sonnet` \| `@task` \| `flash` \|' '| `B-Tier` | `sonnet` | `@task` | `flash_lite` |' ||
+    bad "M39: mutation did not apply"
+expect_fail "M39 agy table column rebound, sites untouched" "$d" 'table says `sonnet` · `@task` · `flash_lite`'
+
+d=$(make_copy m40)
+printf '\nPass `Model: "flash"` on every agy subagent call.\n' >>"$d/skills/take-it/SKILL.md"
+expect_fail "M40 bare agy Model pin outside a tier binding" "$d" 'outside a tier binding'
 
 d=$(make_copy c4)
 printf '\nThe field `effort:` is unset here, and a vendor may take reasoning_effort: "high" instead.\n' >>"$d/skills/take-it/SKILL.md"

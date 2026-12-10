@@ -126,6 +126,10 @@ path. On failed verification stop, preserve everything and report the guard and 
 - **omp** (the worker dispatch tool is `task`): continue.
 - **Codex**: parallel isolation is unconfirmed. Go to "Fail closed" below and use the
   Codex foreground binding for any permitted serial run.
+- **Antigravity CLI (`agy`)** (the worker dispatch tool is `invoke_subagent`, which takes
+  `Workspace: "share"` or `"branch"`, with teardown via `manage_subagents`): go to
+  "Antigravity CLI (agy)" below to confirm isolation with one read-only probe before
+  dispatching in parallel.
 - **Anything else:** isolation is **unconfirmed**. Go to "Fail closed" below.
 
 ## 1. Read the three settings (omp)
@@ -155,7 +159,7 @@ git rev-parse HEAD
 git status --porcelain
 ```
 
-Then dispatch **one** worker at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`), with `isolated: true` on its `task` entry. **A `task` entry without `isolated: true` runs on the shared tree whatever the settings read**, so a probe without it measures nothing (#452's runs 3 and 4 probed the coordinator's own tree that way). Its prompt, self-contained:
+Then dispatch **one** worker at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`), with `isolated: true` on its `task` entry. **A `task` entry without `isolated: true` runs on the shared tree whatever the settings read**, so a probe without it measures nothing (#452's runs 3 and 4 probed the coordinator's own tree that way). Its prompt, self-contained:
 
 > Read-only probe. Run `pwd -P` and `git rev-parse --show-toplevel`, then `git branch --show-current`. Change nothing, create no branch, commit nothing and push nothing. Reply with exactly those three outputs.
 
@@ -234,7 +238,7 @@ does not accept `@task` as `--model` (it reports `Model "@task" not found`). Rea
 Report the default-role fallback explicitly; never invent a provider/model or write settings.
 A missing/non-string selector is `serial runner model unresolved`, before any claim.
 Use the foreground CLI below, not an asynchronous `task` or detached shell. This remains the
-serial worker, a dispatch at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"`);
+serial worker, a dispatch at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`);
 on this CLI transport the role resolves to the concrete `TASK_MODEL` selector above.
 
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
@@ -388,3 +392,78 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
 ## `review_site` on omp
 
 Under `review_site: agent` a worker sits at `task` depth 1 and `pr-review-orchestrator` at 2, and an agent at the maximum recursion depth (default 2) has no `task` tool, so the orchestrator cannot dispatch the reviewers. On omp, treat a configured `review_site: agent` as unsatisfied, run with `coordinator` for this invocation, and **report the override in §7** (`review_site: agent overridden to coordinator on omp`). Do not edit the config: the override is per run, and a silent change is the failure this report exists to prevent.
+
+## Antigravity CLI (`agy`)
+
+Antigravity CLI provides native isolated workspaces through `invoke_subagent` (`Workspace: "share"`
+for an isolated working copy sharing repository storage, or `Workspace: "branch"` for an isolated
+clone) and tears them down through `manage_subagents(Action: "kill", ConversationIds: [...])`.
+
+### Confirm isolation (`agy`)
+
+Before the first parallel batch of the invocation (and on every `dispatch-ready` tick about to
+dispatch), record the coordinator's baseline values from §2 above (`pwd -P`,
+`git rev-parse --show-toplevel`, `git branch --show-current`, `git rev-parse HEAD`,
+`git status --porcelain`). Then dispatch **one** read-only `self` probe via `invoke_subagent` with
+`TypeName: "self"`, `Workspace: "share"`, `Role: "Isolation Probe"`, at `B-Tier` (Claude Code:
+`model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`), using §2's exact read-only probe prompt.
+
+- **Confirmed:** the probe's `pwd -P` and `git rev-parse --show-toplevel` both differ from the
+  coordinator's, and the coordinator's `HEAD`, branch, and `git status --porcelain` remain
+  unchanged. Tear down the probe with `manage_subagents(Action: "kill", ConversationIds: [<probe_id>])`,
+  and record the outcome in the batch manifest (`{"isolation": {"harness": "agy", "workspace": "share",
+  "outcome": "confirmed", "probe": "isolated", "reason": ""}}`).
+- **Unconfirmed:** same `pwd -P` or top-level path, missing reply, or mutated coordinator state.
+  Tear down the probe if it started, record `outcome: "serial"` or `"stop"`, and follow "Fail closed"
+  above — never dispatch parallel workers on a shared tree.
+
+### Parallel dispatch and after-batch check (`agy`)
+
+1. Dispatch each implementation worker via `invoke_subagent` in the same turn with
+   `TypeName: "self"`, `Workspace: "share"`, a distinct `Role` (for example `Issue #N Worker`),
+   at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`). Record each returned `conversationId` as `agent_id` in the
+   batch manifest so `send_message` can resume that worker for review fix rounds or nit roll-in.
+2. After each batch returns, compare the coordinator's branch, `HEAD`, and `git status --porcelain`
+   against the pre-batch baseline. Any drift stops further dispatch.
+3. For each worker reporting a pushed branch, verify the branch directly on `origin` with
+   `git ls-remote origin <branch>` (per §4 step 2 above) rather than trusting the worker's report.
+4. Remove a completed worker's isolated workspace with
+   `manage_subagents(Action: "kill", ConversationIds: [<agent_id>])` **only after** its branch is
+   verified on `origin` and no further `send_message` resume (review fix round or nit roll-in) is
+   needed. Never kill an unpushed worker whose work must be preserved for the operator.
+
+### Supervised serial fallback (`agy`)
+
+When parallel isolation is unconfirmed on `agy`, verify `command -v agy` before claiming (stop with
+`serial runner unavailable` if absent). Resolve a concrete model from `agy models` and `--effort`
+from `docs/MODEL-TIERS.md`, then run one worker at a time behind `checkout-guard.sh`:
+
+```bash
+bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
+  --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" -- \
+  agy --print --mode accept-edits --model "$AGY_MODEL" \
+    -p "Read and execute the complete worker instructions in $WORKER_PROMPT."
+```
+
+Pass `--timeout 3600` before `--` in `dispatch-ready`. Apply the same `verify`, default-branch
+return, and `release` steps from "Synchronous serial execution" above.
+
+### Plugin agents and review (`agy`)
+
+Install this repository as an Antigravity plugin (`agy plugin install <path-or-url>`, backed by
+`.antigravity-plugin/plugin.json`) so all 10 agents (`pr-review-orchestrator` and the 9
+`*-reviewer` agents) load as real files. Symlinking `agents/*.md` into `~/.gemini/config/agents/`
+is silently ignored by `agy` 1.5.28.
+
+- `agy` exposes plugin agents under their **bare** names (`pr-review-orchestrator`,
+  `code-quality-reviewer`, `security-reviewer`, and so on), not `sassy-dog:<name>`. Pass the bare
+  name as `TypeName` in `invoke_subagent`.
+- Custom `.md` subagents do not receive `invoke_subagent` by default in `agy` 1.5.28. Under
+  `review_site: coordinator` (and `send-it`), `pr-review-orchestrator` returns `review-fanout-plan`
+  per its **Parent recovery protocol**, the coordinator fans out concurrently to the touched
+  bare-named `*-reviewer` subagents at `B-Tier` (Claude Code: `model: "sonnet"` · omp:
+  `model: "@task"` · agy: `Model: "flash"`), and returns
+  `review-aggregate-input` to `pr-review-orchestrator` in `aggregate-only` mode.
+- Under `review_site: agent`, `self` workers carry `invoke_subagent` and can run that same
+  parent-recovery fan-out; if the plugin agents are not loaded, the gate hits the existing
+  `review: SKIPPED` / `NO REPORT` hold rather than merging unreviewed.

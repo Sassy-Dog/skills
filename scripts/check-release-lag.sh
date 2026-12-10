@@ -54,6 +54,7 @@ report = dict(status="error", analyzed_ref=args.ref, head_sha=None,
 UTC = dt.timezone.utc
 PLUGIN = ".claude-plugin/plugin.json"
 MARKET = ".claude-plugin/marketplace.json"
+AGY_PLUGIN = ".antigravity-plugin/plugin.json"
 # Disable lazy fetch and replacement objects: absence must remain unverified,
 # and local replacement refs must not rewrite the committed evidence.
 env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
@@ -123,7 +124,7 @@ def manifest(entries, path):
             if not isinstance(data, dict):
                 raise ValueError("expected a JSON object")
             version = None
-            if path == PLUGIN:
+            if path in (PLUGIN, AGY_PLUGIN):
                 version = data.pop("version", None)
                 if not isinstance(version, str) or not version:
                     raise ValueError("missing/non-string top-level version")
@@ -172,7 +173,7 @@ def entries(sha):
             metadata, path_bytes = row.split(b"\t", 1)
             path = path_bytes.decode("utf-8", "surrogateescape")
             if (path.startswith(("skills/", "agents/", "hooks/")) or
-                    path in ("scripts/align-labels.sh", PLUGIN, MARKET)):
+                    path in ("scripts/align-labels.sh", "hooks.json", PLUGIN, MARKET, AGY_PLUGIN)):
                 found[path] = tuple(metadata.decode("ascii").split())
         trees[tree] = found
     return trees[tree]
@@ -183,7 +184,7 @@ def payload(sha):
     if tree not in payloads:
         result = dict(entries(sha))
         for path, entry in result.items():
-            if path not in (PLUGIN, MARKET):
+            if path not in (PLUGIN, MARKET, AGY_PLUGIN):
                 # Read every selected ordinary object at least once; a tree
                 # entry alone does not prove its blob is available locally.
                 if entry[2] not in objects.verified:
@@ -191,6 +192,9 @@ def payload(sha):
         for path in (PLUGIN, MARKET):
             _, normalized = manifest(result, path)
             result[path] = normalized
+        if AGY_PLUGIN in result:
+            _, normalized = manifest(result, AGY_PLUGIN)
+            result[AGY_PLUGIN] = normalized
         payloads[tree] = result
     return payloads[tree]
 

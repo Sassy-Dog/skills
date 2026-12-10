@@ -49,6 +49,7 @@ cd "$ROOT"
 
 PLUGIN_MANIFEST=".claude-plugin/plugin.json"
 MARKETPLACE_MANIFEST=".claude-plugin/marketplace.json"
+AGY_PLUGIN_MANIFEST=".antigravity-plugin/plugin.json"
 CALVER_RE='^[0-9]{4}\.[0-9]{1,2}\.[0-9]+$'
 
 DRY_RUN=0
@@ -117,6 +118,12 @@ if [ "$action" = "stamp" ]; then
 
         # One repo-wide CalVer, stamped identically into every manifest that
         # carries a version field (none in marketplace.json today).
+        if [ -f "$AGY_PLUGIN_MANIFEST" ]; then
+            tmp="${AGY_PLUGIN_MANIFEST}.tmp"
+            jq --arg v "$version" '.version = $v' "$AGY_PLUGIN_MANIFEST" > "$tmp"
+            mv "$tmp" "$AGY_PLUGIN_MANIFEST"
+            echo "stamped $AGY_PLUGIN_MANIFEST: -> $version" >&2
+        fi
         if [ "$(jq '[.plugins[]? | has("version")] | any' "$MARKETPLACE_MANIFEST")" = "true" ]; then
             tmp="${MARKETPLACE_MANIFEST}.tmp"
             jq --arg v "$version" \

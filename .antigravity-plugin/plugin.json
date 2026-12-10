@@ -1,0 +1,13 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "sassy-dog",
+  "displayName": "Sassy Dog",
+  "version": "2026.12.31",
+  "description": "Reusable AI agent skills, diff-scoped PR review agents, and PreToolUse secret guard for Sassy Dog workflows.",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Sassy Dog",
+    "email": "chris@sassydog.dev"
+  },
+  "repository": "https://github.com/Sassy-Dog/skills"
+}
