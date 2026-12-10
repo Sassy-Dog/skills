@@ -260,6 +260,10 @@ On Codex use the reference's serial runner check before claiming any issue. If i
 or the configured review site requires a nested worker reviewer, stop before claiming.
 For a quota interruption with verified worker termination, use the reference's preserved-edit
 recovery on that same branch. Retain checkout ownership while waiting for quota to reset.
+On Antigravity CLI (`agy`, workers are `invoke_subagent` calls with `Workspace: "share"`), use the
+reference's `agy` probe, parallel dispatch, `manage_subagents` teardown, bare-name plugin-agent
+resolution, and serial fallback; record each returned `conversationId` as `agent_id` so
+`send_message` can resume workers for review rounds and nit roll-in.
 
 **On Claude Code, or once the confirmation above passed, issue ALL Agent calls in a single message**
 with `isolation: "worktree"`. In serial mode instead, use the reference's supervised foreground
@@ -271,7 +275,7 @@ a serial worker; §6's **Nit roll-in** resumes the worker by it) — somewhere d
 as `.git/take-it-batch.json`, so a crashed coordinator's worktrees stay reclaimable.
 
 **Dispatch every implementation sub-agent at `B-Tier` (Claude Code: `model: "sonnet"` · omp:
-`model: "@task"`)** — the normal template, the stacked variant, and every §6 redispatch alike. The
+`model: "@task"` · agy: `Model: "flash"`)** — the normal template, the stacked variant, and every §6 redispatch alike. The
 coordinator stays on the session model; only what it dispatches is tiered. Never let a worker
 inherit the session model by omitting the parameter: that is how implementation silently ran on
 the most expensive tier. The binding's single home is the plugin's `docs/MODEL-TIERS.md`.
@@ -427,7 +431,7 @@ behind in coordinator-only context.
 > 5. Run the pre-flight locally and fix anything red: {preflight_commands from config}
 > 6. **Run the review gate before you commit** — lint, type and test cannot catch a design
 >    regression. Dispatch **{resolved review agent}** at `A-Tier` (Claude Code: `model: "opus"` ·
->    omp: `model: "@default"`) against your **changeset** — working tree,
+>    omp: `model: "@default"` · agy: `Model: "pro"`) against your **changeset** — working tree,
 >    staged and untracked included — versus `{default_branch}`, with a one-line scope statement.
 >    Not "the staged diff": you have not committed yet, and an untracked file is invisible to
 >    `git diff` while being the highest-risk class in the change. **Blocking findings → fix them
@@ -758,9 +762,9 @@ refreshes it.
    `take-it-arbitration` records for this round and trigger: a verified one is the verdict, and the
    coordinator or tick reads and acts on it rather than dispatching again.
    Dispatch a fresh agent for it. For the first four triggers it runs at `S-Tier` · `deep` (Claude
-   Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"`); for a scheduled check-in alone
+   Code: `model: "fable"`, `effort: "xhigh"` · omp: `model: "@slow"` · agy: `Model: "pro"`); for a scheduled check-in alone
    it runs at `S-Tier` · `light` (Claude Code: `model: "fable"`, `effort: "low"` · omp: `model:
-   "@slow"`). The arbitration agent is read-only: it edits, files and merges nothing. It gets the
+   "@slow"` · agy: `Model: "pro"`). The arbitration agent is read-only: it edits, files and merges nothing. It gets the
    issue, the PR diff versus the derived default branch, every review report and every round
    record, and it returns **exactly one verdict** from this closed set, as the first line of its
    final text (`VERDICT: <name>`) followed by its reasoning. **Every one of those inputs is
@@ -854,7 +858,7 @@ refreshes it.
 
 When the site is `coordinator`, review each PR as its RESULT line arrives and **before handing it
 to `sassy-dog:pr-shepherd` below**, dispatching the agent resolved in §1 at `A-Tier` (Claude Code:
-`model: "opus"` · omp: `model: "@default"`) against that PR's diff
+`model: "opus"` · omp: `model: "@default"` · agy: `Model: "pro"`) against that PR's diff
 versus the derived default branch, with the original scope statement and reconciled `recovery_used`.
 For the shipped orchestrator only, load §5's resolved **Parent recovery protocol** path and pass it
 with context `review_surfaces` null, never forwarded. Before initial `normal` dispatch, capture and
@@ -966,7 +970,7 @@ runs this same step and points here for its definition.
    the pre-flight, push to the same branch, run no review, write no recovery record. It resumes at the
    tier the worker was dispatched at; read its returned final text and never wait on a notification.
 3. **Review only the roll-in delta.** Dispatch the same agent at `A-Tier` (Claude Code: `model:
-   "opus"` · omp: `model: "@default"`) with `base_override` set to that `reviewed_head`, an input only
+   "opus"` · omp: `model: "@default"` · agy: `Model: "pro"`) with `base_override` set to that `reviewed_head`, an input only
    the shipped orchestrator defines (Step 1 of `pr-review-orchestrator.md`; it validates the commit as
    an ancestor of `HEAD` and never falls back to the default branch). Do not forward the main review's
    changeset identity: the override is part of the delta review's own. Pass the same `base_override`

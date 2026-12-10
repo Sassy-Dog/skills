@@ -30,9 +30,15 @@ assert_eq() {
 }
 
 # --- fixture: scripts + manifests + dated commits ----------------------------
-mkdir -p "$FIXTURE/scripts" "$FIXTURE/.claude-plugin"
+mkdir -p "$FIXTURE/scripts" "$FIXTURE/.claude-plugin" "$FIXTURE/.antigravity-plugin"
 cp "$REPO_ROOT/scripts/get-version-info.sh" "$REPO_ROOT/scripts/stamp-version.sh" "$FIXTURE/scripts/"
 cat > "$FIXTURE/.claude-plugin/plugin.json" <<'EOF'
+{
+  "name": "fixture-plugin",
+  "version": "0.11.0"
+}
+EOF
+cat > "$FIXTURE/.antigravity-plugin/plugin.json" <<'EOF'
 {
   "name": "fixture-plugin",
   "version": "0.11.0"
@@ -92,6 +98,9 @@ assert_eq "first stamp (the semver->CalVer ratchet): action" \
     "version=2026.7.2
 action=stamp" "$out"
 assert_eq "first stamp wrote plugin.json" "2026.7.2" "$(manifest_version)"
+assert_eq "first stamp wrote .antigravity-plugin/plugin.json identically" \
+    "2026.7.2" \
+    "$(jq -r '.version' "$FIXTURE/.antigravity-plugin/plugin.json")"
 assert_eq "first stamp wrote marketplace.json plugins[].version identically" \
     "2026.7.2" \
     "$(jq -r '.plugins[0].version' "$FIXTURE/.claude-plugin/marketplace.json")"

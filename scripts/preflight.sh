@@ -2282,7 +2282,7 @@ fi
 
 # --- 5. plugin manifests -----------------------------------------------------
 if command -v jq >/dev/null 2>&1; then
-    if jq -e . .claude-plugin/plugin.json .claude-plugin/marketplace.json >/dev/null; then
+    if jq -e . .claude-plugin/plugin.json .claude-plugin/marketplace.json .antigravity-plugin/plugin.json hooks.json >/dev/null; then
         pass "plugin manifests valid JSON"
 
         # Version-of-record guard (issue #31; docs/VERSIONING.md; org
@@ -2297,8 +2297,13 @@ if command -v jq >/dev/null 2>&1; then
             failed "plugin version '$plugin_version' is not CalVer (YYYY.M.P) — stamp via scripts/stamp-version.sh (docs/VERSIONING.md)"
         fi
 
-        # One repo-wide CalVer: any plugins[].version in marketplace.json
-        # must equal the version-of-record (per-plugin drift forbidden).
+        # One repo-wide CalVer: .antigravity-plugin/plugin.json and any
+        # marketplace.json plugins[].version must equal the version-of-record.
+        if jq -e --arg v "$plugin_version" '.version == $v' .antigravity-plugin/plugin.json >/dev/null; then
+            pass "antigravity plugin.json version matches version-of-record"
+        else
+            failed ".antigravity-plugin/plugin.json version differs from .claude-plugin/plugin.json — one repo-wide CalVer; stamp via scripts/stamp-version.sh"
+        fi
         if jq -e --arg v "$plugin_version" \
             '[.plugins[]? | select(has("version")) | .version == $v] | all' \
             .claude-plugin/marketplace.json >/dev/null; then

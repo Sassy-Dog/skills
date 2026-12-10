@@ -2130,6 +2130,65 @@ printf '%s' "$(event 'doppler secrets --only-names')" | bash -c "$harness_cmd" >
 rc=$?
 if [ "$rc" -eq 0 ]; then ok "declared command allows a real safe command"; else bad "declared command allows a real safe command (rc=$rc)"; fi
 
+echo "== Antigravity root hooks.json and agy-secret-guard.{sh,py} (#747) =="
+AGY_HOOKS_JSON="$REPO_ROOT/hooks.json"
+python3 -I -B - "$AGY_HOOKS_JSON" <<'EOF' && ok "root hooks.json declares one PreToolUse run_command hook" || bad "root hooks.json declares one PreToolUse run_command hook"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "bash-secret-guard" in d, d
+pre = d["bash-secret-guard"]["PreToolUse"]
+assert len(pre) == 1 and pre[0]["matcher"] == "run_command", pre
+hs = pre[0]["hooks"]
+assert len(hs) == 1 and hs[0]["type"] == "command" and "hooks/agy-secret-guard.sh" in hs[0]["command"], hs
+EOF
+agy_cmd="$(python3 -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["bash-secret-guard"]["PreToolUse"][0]["hooks"][0]["command"])' "$AGY_HOOKS_JSON")"
+agy_event() {
+    python3 -I -B -c 'import json,sys; print(json.dumps({"cwd": "/tmp", "hookEventName": "PreToolUse", "toolCall": {"name": sys.argv[1], "args": {"CommandLine": sys.argv[2]}}}))' "$1" "$2"
+}
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'doppler secrets get DATABASE_URL')" | bash -c "$agy_cmd")"
+rc=$?
+if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny" and "BLOCKED." in d["reason"] and "SASSYDOG_ALLOW_" not in d["reason"]' "$agy_out" 2>/dev/null; then
+    ok "agy guard denies Doppler printing command with JSON decision=deny and no override leak"
+else
+    bad "agy guard denies Doppler printing command (rc=$rc out=$agy_out)"
+fi
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'psql postgres://u:pw@db.example/app')" | bash -c "$agy_cmd")"
+rc=$?
+if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny" and "literal password" in d["reason"].lower() and "SASSYDOG_ALLOW_" not in d["reason"]' "$agy_out" 2>/dev/null; then
+    ok "agy guard denies credentialed URL"
+else
+    bad "agy guard denies credentialed URL (rc=$rc out=$agy_out)"
+fi
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'doppler secrets --only-names')" | bash -c "$agy_cmd")"
+rc=$?
+if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
+    ok "agy guard allows safe doppler --only-names"
+else
+    bad "agy guard allows safe doppler --only-names (rc=$rc out=$agy_out)"
+fi
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event read_file 'doppler secrets get X')" | bash -c "$agy_cmd")"
+rc=$?
+if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
+    ok "agy guard allows non-run_command tool"
+else
+    bad "agy guard allows non-run_command tool (rc=$rc out=$agy_out)"
+fi
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'SASSYDOG_ALLOW_DOPPLER_PRINT=1 doppler secrets get X')" | bash -c "$agy_cmd")"
+rc=$?
+if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
+    ok "agy guard honours leading human bypass"
+else
+    bad "agy guard honours leading human bypass (rc=$rc out=$agy_out)"
+fi
+agy_err_file="$WORK/agy_err.txt"
+agy_out="$(cd "$REPO_ROOT" && printf '{not json' | bash -c "$agy_cmd" 2>"$agy_err_file")"
+rc=$?
+if [ "$rc" -eq 1 ] && [ "$agy_out" = "{}" ] && grep -q 'fail open' "$agy_err_file"; then
+    ok "agy guard fails open visibly on malformed JSON"
+else
+    bad "agy guard fails open visibly on malformed JSON (rc=$rc out=$agy_out)"
+fi
+
 echo
 echo "bash-secret-guard: $pass_n passed, $fail_n failed"
 [ "$fail_n" -eq 0 ]

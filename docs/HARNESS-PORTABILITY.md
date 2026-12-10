@@ -25,23 +25,26 @@ means "not found in the summary". Evidence labelled **observed** was produced by
 installed package's `src/` and was not run through a model; it is as good as that version and no
 better.
 
-## Plugin hooks are Claude Code only
+## Plugin hooks: Claude Code and Antigravity (`agy`)
 
-`hooks/hooks.json` (the PreToolUse(Bash) secret guard, `hooks/bash-secret-guard.{sh,py}`) sits
-outside this inventory, which counts mechanisms under `skills/` and `agents/`. It depends on a
-harness that auto-discovers a plugin's `hooks/hooks.json`, expands `${CLAUDE_PLUGIN_ROOT}` in the
-hook command, and has `python3` on `PATH`. That is Claude Code. No other harness has been tested
-to load it, so on omp (or anything else) the guard enforces nothing and says nothing. Nothing
-gates this statement; it is a design fact, not a measured result.
+`hooks/hooks.json` (Claude Code) and root `hooks.json` (Antigravity, #747) sit outside this
+inventory, which counts mechanisms under `skills/` and `agents/`. Layer 1 (the `PreToolUse`
+secret guard) enforces on **Claude Code** (`hooks/hooks.json` -> `hooks/bash-secret-guard.{sh,py}`,
+requiring `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and on **Antigravity (`agy`)** (root
+`hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, delegating to `bash-secret-guard.py`'s
+`analyze()` on `run_command` tool calls when installed as an Antigravity plugin via
+`.antigravity-plugin/plugin.json`). No other harness has been tested to load either hook file, so on
+`omp` or Codex the guard enforces nothing and says nothing.
 
-The argv wrapper (`hooks/shim/`, #670) is the second layer and has a harness precondition of its
-own. Claude Code gets it from a SessionStart hook that appends `hooks/shim` to `CLAUDE_ENV_FILE`,
-so the shim is first on the agent's Bash PATH (a plugin `bin/` is not used: it lands last on the
-PATH). Another harness must put `hooks/shim` first on its agent shell's PATH itself. The wrapper
-also assumes stdout is observable by `fstat`: on Claude Code 2.1.332 the capture is one append-mode
-file shared as fd 1 and fd 2. A harness whose capture is a separate non-append file or two pipes
-would let a printing form pass, which is a named limit. `scripts/test-argv-wrapper.sh` pins the
-classifier, not any harness's wiring.
+The argv wrapper (`hooks/shim/`, #670) is Layer 2 and has a harness precondition of its own. Claude
+Code gets it from a SessionStart hook that appends `hooks/shim` to `CLAUDE_ENV_FILE`, so the shim
+is first on the agent's Bash PATH (a plugin `bin/` is not used: it lands last on the PATH).
+Antigravity's `SessionStart` hook injects conversation steps rather than mutating the shell `PATH`,
+so on `agy` (and any other non-Claude harness) Layer 2 requires putting `hooks/shim` first on the
+agent shell's `PATH` yourself. The wrapper also assumes stdout is observable by `fstat`: on Claude
+Code 2.1.332 the capture is one append-mode file shared as fd 1 and fd 2. A harness whose capture
+is a separate non-append file or two pipes would let a printing form pass, which is a named limit.
+`scripts/test-argv-wrapper.sh` pins the classifier, not any harness's wiring.
 
 ## Shell portability: shipped scripts run on bash 3.2, the gates need bash 4+
 
@@ -1641,6 +1644,122 @@ reported no surviving processes. The coordinator returned to a clean `main`
 and released ownership. The checkout-guard gate also covers a nonzero CLI exit
 before branch creation. The scripted fixture does not cover model-driven issue
 selection, live GitHub claims, or PR review and merge.
+
+## Antigravity CLI (`agy`) spike results (#747)
+
+Run on 2026-12-09 and 2026-12-10 on site `mac` (`mac-n87k`) against `agy` 1.5.28 (`~/.local/bin/agy`).
+Every result below is **observed** unless labelled **documented**.
+
+### Plugin manifest, skill loading, and `agents/*.md`
+
+- **Manifest & validation (`observed`):** `agy plugin validate` rejects a repo carrying only
+  `.claude-plugin/plugin.json` (`no plugin.json found at the plugin root or in .antigravity-plugin
+  or .gemini-plugin`). Adding `.antigravity-plugin/plugin.json` (kept in CalVer lockstep with
+  `.claude-plugin/plugin.json` by `scripts/stamp-version.sh` and `scripts/preflight.sh`) plus root
+  `hooks.json` validates with exit 0 and discovers `skills: 23`, `agents: 10`, `hooks: 1`.
+- **Symlinked agents are ignored (`observed`):** symlinking `agents/*.md` into `.agents/agents/`
+  (or `~/.gemini/config/agents/`) produced zero custom subagents (`["self", "research",
+  "image-generator"]`). Installing real files — via `.agents/plugins/sassy-dog/` or
+  `agy plugin install <path-or-url>` — loaded `pr-review-orchestrator` and the 9 `*-reviewer`
+  agents with their unchanged frontmatter, under their **bare** names (`pr-review-orchestrator`,
+  `security-reviewer`, etc.), not `sassy-dog:<name>`.
+- **24 KB auto-load warning (`observed`):** `agy plugin validate` warns that 10 `SKILL.md` files
+  exceed 24,000 bytes (`only the first 24000 are loaded` on automatic skill injection). In `agy`
+  CLI sessions where the agent reads `SKILL.md` via `read_file`, pagination (`StartLine`/`EndLine`/
+  `ByteOffset`) reads the full body without truncation.
+- **Unexpanded tokens & config lines (`observed`):** read-only and single-agent skills
+  (`survey-work`, `work-recommendations`, `github-issues`, `repo-health`) resolved the existing
+  `${CLAUDE_PLUGIN_ROOT}` and unrun-config fallback paragraphs on the first try.
+
+### Isolation (`Workspace: "share"`), dispatch, and teardown
+
+- **Live batch (`observed`, 2026-12-10 on `headroom`):** `invoke_subagent(..., Workspace: "share")`
+  created isolated git worktrees under `~/.gemini/antigravity-cli/worktrees/<conversation-id>/subagent-<role>-...`.
+  Four parallel workers ran concurrently (`#522`, `#523`, `#525`, `#526`), each branched, ran
+  Rust/Swift tests, pushed its branch, and opened a PR without mutating the parent checkout.
+  `manage_subagents(Action: "kill")` cleanly removed each worker's isolated workspace after merge.
+- **Scratch-repo probe (`observed`, `agy` 1.5.28, `--model gemini-4-hydrogen-low`):**
+  `invoke_subagent(TypeName: "self", Model: "flash", Workspace: "share", Role: "Isolation Probe")`
+  reported `pwd -P` and `git rev-parse --show-toplevel` at
+  `~/.gemini/antigravity-cli/worktrees/<id>/subagent-Isolation-Probe-self-...` on its own branch,
+  distinct from the parent repo (`/private/var/folders/.../repo`), and left the parent checkout
+  untouched. `manage_subagents(Action: "kill")` tore down the probe cleanly.
+- **Contract wiring:** `skills/take-it/references/isolation-confirmation.md` now recognizes `agy`
+  in §0, runs a single read-only `Workspace: "share"` probe before parallel dispatch, verifies
+  baseline + fresh `git ls-remote` after each batch, tears down via `manage_subagents(Action: "kill")`
+  only after push verification and once no `send_message` resume is needed, and falls back to
+  supervised serial (`checkout-guard.sh run -- agy --print --mode accept-edits ...`) when
+  isolation is unconfirmed.
+
+### Nested subagent depth and PR review
+
+- **`self` subagent at depth 1 (`observed`):** has `invoke_subagent` (`HAS_INVOKE_SUBAGENT=yes`).
+- **Custom `.md` subagent at depth 1 (`observed`):** does **not** receive `invoke_subagent` by
+  default (`HAS_INVOKE_SUBAGENT=no`, `Available subagents: none`).
+- **Consequence for PR review:** under `review_site: coordinator` (and `send-it`), the coordinator
+  invokes `pr-review-orchestrator` (`A-Tier`, `Model: "pro"`). Because the orchestrator has no
+  `invoke_subagent`, it returns `review-fanout-plan` per its **Parent recovery protocol**; the
+  coordinator fans out concurrently to the touched bare-named `*-reviewer` subagents at `B-Tier`
+  (`Model: "flash"`), then sends `review-aggregate-input` back to `pr-review-orchestrator` in
+  `aggregate-only` mode. Under `review_site: agent`, `self` workers carry `invoke_subagent` and can
+  run the same parent-recovery fan-out.
+
+### Model tier mapping
+
+- `invoke_subagent` accepts `Model: inherit | flash_lite | flash | pro` with no raw model ID or
+  effort parameter. `docs/MODEL-TIERS.md` and `scripts/test-model-tiers.sh` bind `S-Tier` → `pro`,
+  `A-Tier` → `pro`, `B-Tier` → `flash`, and `C-Tier` → `flash_lite` inline at every dispatch site.
+- Non-interactive `agy --print` accepts `--model` (concrete IDs from `agy models`) and
+  `--effort none|low|medium|high|xhigh|max` (`light` → `low`, `standard` → omitted, `deep` → `xhigh`).
+
+### PreToolUse secret guard (`hooks.json`)
+
+- **Observed (`agy` 1.5.28):** a plugin's root `hooks.json` declaring `PreToolUse` on matcher
+  `run_command` executes from the plugin root with `PLUGIN_ROOT` in its environment, passes
+  camelCase JSON (`toolCall.name`, `toolCall.args.CommandLine`, `cwd`) on stdin, and blocks the
+  tool call when stdout returns `{"decision": "deny", "reason": "..."}` (exit 0).
+- Root `hooks.json` invokes `hooks/agy-secret-guard.sh` -> `hooks/agy-secret-guard.py`, which
+  imports `analyze()` and `ASK_USER` directly from `hooks/bash-secret-guard.py` (pinned in
+  `scripts/test-bash-secret-guard.sh`). Layer 2 (`hooks/shim/doppler`) is not auto-wired by `agy`
+  `SessionStart` and requires placing `hooks/shim` ahead of the real CLI on the shell `PATH`.
+
+### Sandbox ergonomics (`~/.gemini/antigravity-cli/settings.json`)
+
+Because `git` (reading `~/.gitconfig-*`), `gh` (`~/.config/gh`, Keychain, network), env-prefixed
+`sassy-dog` skill scripts (`REPO=...`, `PROJECT_NUMBER=...`, `SCAN_PATHS=...`), and local build
+toolchains touch paths or sockets outside `agy`'s default terminal sandbox, plain prefix allow
+rules re-prompt on every env-prefixed script call. Observed on `headroom` (2026-12-10), a
+`Deny > Ask > Allow` profile with a tightly anchored regex rule for skill scripts covers
+`sassy-dog` scripts without opening arbitrary `bash`, while keeping destructive commands in `ask`
+(env prefixes are restricted to a closed allowlist of safe variables with literal values so
+`BASH_ENV` / `DYLD_INSERT_LIBRARIES` / `$(...)` cannot match, the skill directory is a single
+`[a-z0-9-]+` segment with no `..` traversal, and the trailing args forbid shell chaining
+metacharacters — adjust the variable allowlist per repo if another script needs an additional
+env var):
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "unsandboxed(regex:^((REPO|PROJECT_NUMBER|OWNER|SCAN_PATHS|SASSY_DOG_CHECKOUT_TOKEN)=[A-Za-z0-9._/:,-]+ )*(bash )?/Users/<user>/(\\.gemini/config|Repos/sassy-dog/skills)/(skills/[a-z0-9-]+/scripts|scripts)/[a-z0-9._-]+\\.sh( [A-Za-z0-9._/:=@+-]+)*$)",
+      "unsandboxed(git)",
+      "unsandboxed(gh)"
+    ],
+    "ask": [
+      "unsandboxed(git push --force)",
+      "unsandboxed(git push -f)",
+      "unsandboxed(git reset --hard)",
+      "unsandboxed(git clean)",
+      "unsandboxed(gh repo delete)",
+      "unsandboxed(gh secret)",
+      "unsandboxed(regex:^gh api .*-X (DELETE|PATCH))"
+    ],
+    "deny": [
+      "unsandboxed(rm -rf /)"
+    ]
+  }
+}
+```
 
 ## Not read
 

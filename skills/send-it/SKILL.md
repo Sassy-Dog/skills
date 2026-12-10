@@ -181,7 +181,7 @@ configured a reviewer; opting out is now an explicit act, visible in the config 
 real and accepted: one extra review pass of latency and tokens on every `send-it` run.
 
 **Dispatch the resolved agent at `A-Tier` (Claude Code: `model: "opus"` · omp:
-`model: "@default"`)** — lint, type, and test cannot catch design regressions. Before
+`model: "@default"` · agy: `Model: "pro"`)** — lint, type, and test cannot catch design regressions. Before
 drafting the PR body, run it against the **changeset** — working tree, staged and untracked
 included — versus the derived default branch, with a one-line scope statement. Not "the staged
 diff": this gate runs before the commit, and an untracked file is invisible to `git diff` while
@@ -204,6 +204,10 @@ that are not this skill, and a check written in two places drifts into a check i
 | `sassy-dog:pr-review-orchestrator` — default or named | forwarded verbatim |
 | a repo's own agent | **not** forwarded; say so on the run — the map has no contract outside the shipped orchestrator |
 | none (`review_agent: skip`, or a dispatch failure) | nothing is dispatched, so nothing is forwarded |
+
+On harnesses that expose plugin agents under bare names (`omp`, `agy`), resolve
+`sassy-dog:pr-review-orchestrator` as `pr-review-orchestrator` (and on `agy`, install this repo as
+a plugin via `agy plugin install` so `agents/*.md` load as real files).
 
 **Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/send-it`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
 
