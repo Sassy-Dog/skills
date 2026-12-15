@@ -692,9 +692,13 @@ for label, redirect in (("stderr", "2<."), ("stdout", "1<.")):
 r = run(SSET + ["MY_KEY"], stdin=".", env=set_env())
 check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
       "stdin is a directory: 2, said, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
-r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY <&-" % SHIM, env=set_env())
-check(r.rc == 2 and not calls() and "stdin is closed; nothing was changed" in r.seen and "Traceback" not in r.seen,
-      "stdin closed (<&-): the shim refuses on every platform (2, said, no traceback), the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+for label, how in (("through the shebang", "%s"), ("fd 0 really closed: `bash SHIM`, no env in the chain", "bash %s")):
+    r = run(None, "capture", shell=(how + " sassydog-secret-set MY_KEY <&-") % SHIM, env=set_env())
+    check(r.rc == 1 and not calls() and r.seen == D + "-wrapper: the value for MY_KEY is empty; nothing was set\n",
+          f"stdin closed (<&-, {label}): read as an empty value (1, said, no traceback), the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY 0>/dev/null" % SHIM, env=set_env())
+check(r.rc == 2 and not calls() and r.seen == D + "-wrapper: cannot read the value from stdin; nothing was set\n",
+      "stdin not readable (fd 0 opened write-only): 2, said, no traceback, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
 r = run(None, "capture", shell="%s sassydog-gh-secret-set MY_KEY <&-" % SHIM, env={"FAKE_OUT": "v"})
 check(r.rc == 0 and gh_calls(), "stdin closed does not stop sassydog-gh-secret-set (it never reads stdin)", f"rc={r.rc} {r.seen!r}")
 r = run(None, "capture", shell="D=%s; $D secrets get X 2>&-" % SHIM, env=set_env())

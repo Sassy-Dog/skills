@@ -12,7 +12,7 @@
 #
 # Exit codes: the real CLI's own when the call is allowed (this script `exec`s it, so stdin, stdout and
 # stderr are the real CLI's); 126 for a refusal (the reason is on stderr; also a directory as stdout or
-# stderr); 2 for the wrapper's own subcommand given a closed or directory stdin; 127 when no real CLI is on PATH
+# stderr); 2 for the wrapper's own subcommand given a directory as stdin; 127 when no real CLI is on PATH
 # below this one. Every way the classifier cannot give a verdict FAILS OPEN, said on stderr, exactly as
 # the text hook does: python3 missing, the classifier file missing or unreadable, a classifier crash.
 set -u
@@ -73,18 +73,6 @@ case "$rc" in
     0) exec "$real" "$@" ;;
     3) exit 126 ;;
     4)
-        # A closed fd 0 reads as `sys.stdin is None` on macOS and as empty input on Linux, so the wrapper alone
-        # would answer differently per platform: the shim refuses it, in words, the same way everywhere.
-        # (`-e /dev/stdin` is false for a closed descriptor; fd 1 and fd 2 are NOT tested this way, since a
-        # closed stderr is a shape the classifier already handles.)
-        # Only the subcommand that reads a value from stdin cares; sassydog-gh-secret-set never reads it.
-        case " $* " in
-            *" sassydog-secret-set "*)
-                if [ ! -e /dev/stdin ]; then
-                    echo "doppler-wrapper: stdin is closed; nothing was changed" >&2
-                    exit 2
-                fi ;;
-        esac
         if [ -d /dev/stdin ]; then
             echo "doppler-wrapper: cannot read the value from stdin (a directory); nothing was changed" >&2
             exit 2

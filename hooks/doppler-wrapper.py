@@ -22,8 +22,9 @@ Two modes, one process each (the entry point reads the exit code):
                              value (and of each line of it) replaced by `[redacted]`, so a failed write says
                              why; a fail-closed backstop withholds the whole message when part of the value
                              still shows. Success prints one line and nothing else. The exit status is the
-                             CLI's; a CLI killed by a signal gives 1; an empty value gives 1; stdin closed,
-                             a directory or a terminal gives 2 and nothing is set.
+                             CLI's; a CLI killed by a signal gives 1; an empty value gives 1, and a closed
+                             stdin is read as an empty value (1); a directory, a terminal or an unreadable
+                             stdin gives 2. In every case nothing is set.
                              `sassydog-secret-delete NAME [-p P] [-c C]` runs `secrets delete NAME --yes`
                              with stdout discarded (it prints the remaining table) and stderr passed on.
 
@@ -463,8 +464,8 @@ def secret_action(real, argv):
         _say("stdin is a terminal; redirect the value from a file (`< /literal/path`); nothing was set")
         return 2
     try:
-        value = sys.stdin.buffer.read()
-    except (OSError, ValueError, AttributeError):  # AttributeError: stdin closed (`<&-`), sys.stdin is None
+        value = sys.stdin.buffer.read() if sys.stdin is not None else b""  # closed stdin (`<&-`): no value
+    except (OSError, ValueError):
         _say("cannot read the value from stdin; nothing was set")
         return 2
     if not value.strip():

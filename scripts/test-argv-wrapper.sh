@@ -57,7 +57,10 @@
 #     value removed (the whole value, each line of a multi-line value, the JSON-escaped form, Go's encoding/json and %q spellings, a non-UTF-8 value, a surviving fragment that trips a backstop withholding the whole message, every occurrence, a
 #     value holding a quote and a backslash; the fake CLI echoes the value, which is what a real one could do) and
 #     exits with the CLI's status (a CLI killed by a signal has none: the wrapper exits 1 and names the signal; stdin
-#     that is a directory or closed stops with 2 and a message); an error with no value in it passes through unchanged; an empty or blank value,
+#     that is a directory or unreadable stops with 2 and a message; a closed stdin is an empty value and gives 1.
+#     Two closed-stdin cases exist on purpose, so neither is a duplicate to delete: the shebang route goes through
+#     `env`, which is Rust (uutils) on ubuntu-26.04 and reopens a closed fd 0 as /dev/null, while `bash SHIM`
+#     keeps fd 0 closed and is the only route that reaches the wrapper's closed-stdin branch there); an error with no value in it passes through unchanged; an empty or blank value,
 #     no stdin, a terminal stdin, a real CLI that cannot be run and a bad name each stop with nothing set and say
 #     why; delete runs `secrets delete NAME --yes` without printing the remaining table, confirms in one line and
 #     shows a failure; raw `secrets delete` stays denied; every malformed spelling is denied at classify. Not
