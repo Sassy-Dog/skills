@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -136,9 +137,27 @@ def pi_commands(pi, cwd):
                 return reply["data"]["commands"]
 
 
+def openclaw_rows(openclaw, cwd, source):
+    # `skills list --json` carries no file path, so each catalog skill the listing reports ready
+    # is resolved through `skills info`, which names the winning SKILL.md. Neither makes a model
+    # call, and an unknown skill name makes `info` exit 1, which run_cli raises as a failure.
+    listing = json.loads(run_cli([openclaw, "skills", "list", "--json"], cwd))
+    ours = {path.parent.name for path in (source / "skills").glob("*/SKILL.md")}
+    names = sorted(skill["name"] for skill in listing["skills"]
+                   if skill["name"] in ours and skill["eligible"] and not skill["disabled"])
+
+    def resolve(name):
+        info = json.loads(run_cli([openclaw, "skills", "info", name, "--json"], cwd))
+        return name, info["filePath"]
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return list(pool.map(resolve, names))
+
+
 HARNESSES = {
     "codex": "Codex", "omp": "OMP", "copilot": "Copilot CLI",
-    "opencode": "OpenCode", "agy": "Antigravity CLI", "pi": "Pi", "claude": "Claude Code",
+    "opencode": "OpenCode", "agy": "Antigravity CLI", "pi": "Pi", "openclaw": "OpenClaw",
+    "claude": "Claude Code",
 }
 
 
@@ -182,6 +201,8 @@ def read_catalog(harness, executable, cwd, source):
         rows = [(command["name"].removeprefix("skill:"), command["sourceInfo"]["path"])
                 for command in pi_commands(executable, cwd) if command["source"] == "skill"]
         return rows, []
+    if harness == "openclaw":
+        return openclaw_rows(executable, cwd, source), []
     report = json.loads(run_cli([executable, "plugin", "validate", "--json", str(source)], cwd))
     return [(name.removeprefix("sassy-dog:"), source / "skills" /
              name.removeprefix("sassy-dog:") / "SKILL.md")

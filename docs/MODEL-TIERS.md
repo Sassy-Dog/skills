@@ -170,22 +170,26 @@ never the bare words, because `standard` and `light` are ordinary English.
 
 ## Configured-model harnesses
 
-Codex and Pi (`pi`) have no tier-to-model binding and no column in the tables above. Neither takes
-a tier-shaped selector: Pi's `--model` is a `provider/id` the operator chose, and neither harness
-resolves a role alias the way omp does. A dispatch site's inline binding therefore carries no `pi`
-entry, and `scripts/test-model-tiers.sh` neither requires nor accepts one (its binding pattern is
-the three-harness form). A Pi serial worker runs on the operator's configured model whatever tier
-the site names. That is a documented limit, not a verified mapping:
+Codex, Pi (`pi`) and OpenClaw (`openclaw`) have no tier-to-model binding and no column in the
+tables above. None takes a tier-shaped selector: Pi's and OpenClaw's `--model` is a `provider/id`
+the operator chose, and none of the three resolves a role alias the way omp does. A dispatch site's
+inline binding therefore carries no `pi` or `openclaw` entry, and `scripts/test-model-tiers.sh`
+neither requires nor accepts one (its binding pattern is the three-harness form). A Pi or OpenClaw
+serial worker runs on the operator's configured model whatever tier the site names. That is a
+documented limit, not a verified mapping:
 
-- **Model.** The runner reads `defaultProvider` and `defaultModel` from
+- **Model.** The Pi runner reads `defaultProvider` and `defaultModel` from
   `$PI_CODING_AGENT_DIR/settings.json` (default `~/.pi/agent/settings.json`) and passes
-  `<provider>/<model>` as `--model`. Nothing is read from a role table, and a missing value stops
-  before the claim (`serial runner model unresolved`). The harness never invents a model.
-- **Effort.** Pi's `--thinking` accepts `off|minimal|low|medium|high|xhigh|max`. The serial runner
-  binds `light` to `--thinking low`, `deep` to `--thinking xhigh`, and omits the flag for
-  `standard` so the operator's `defaultThinkingLevel` applies. These follow the Claude Code column
-  of the Effort bindings table and were not measured on a model: no provider was configured when
-  they were written.
+  `<provider>/<model>` as `--model`. The OpenClaw runner reads `openclaw config get
+  agents.defaults.model.primary` and passes that `provider/model` ref as `--model`. Nothing is read
+  from a role table, and a missing value stops before the claim (`serial runner model unresolved`).
+  The harness never invents a model.
+- **Effort.** Pi's `--thinking` accepts `off|minimal|low|medium|high|xhigh|max`, and OpenClaw's
+  `agent exec --thinking` accepts `off|minimal|low|medium|high|xhigh|adaptive|max|ultra`. Each
+  serial runner binds `light` to `--thinking low`, `deep` to `--thinking xhigh`, and omits the flag
+  for `standard` so the operator's own default applies. These follow the Claude Code column of the
+  Effort bindings table and were not measured on a model: no provider was configured when they were
+  written.
 
 ## What a tier does not cover
 

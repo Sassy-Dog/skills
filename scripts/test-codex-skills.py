@@ -114,7 +114,7 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for harness in ("Copilot CLI", "OpenCode", "Antigravity CLI", "Claude Code"):
             self.assertIn(f"PASS {harness}", result.stdout)
-        for harness in ("Codex", "OMP", "Pi"):
+        for harness in ("Codex", "OMP", "Pi", "OpenClaw"):
             self.assertIn(f"SKIP {harness}", result.stdout)
         (self.temp / "copilot").write_text(f"#!{sys.executable}\nprint('[]')\n")
         result = self.run_tool(*args)
@@ -184,6 +184,76 @@ class CodexSkillsTest(unittest.TestCase):
         result = self.run_tool("verify", "--harness", "pi", "--cwd", str(self.temp))
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL Pi discovery", result.stderr)
+
+    def fake_openclaw(self, listing, infos, fail=()):
+        # `fail` names the subcommand ("list" or a skill name) that exits 1 like the real CLI.
+        fake = self.temp / "openclaw"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"listing, infos, fail = json.loads({json.dumps(listing)!r}), "
+            f"json.loads({json.dumps(infos)!r}), {list(fail)!r}\n"
+            "args = sys.argv[1:]\n"
+            "assert args[:1] == ['skills'] and args[-1] == '--json', args\n"
+            "target = 'list' if args[1] == 'list' else args[2]\n"
+            "if target in fail:\n"
+            "    print(json.dumps({'ok': False}))\n"
+            "    print('Skill not found', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps(listing if args[1] == 'list' else infos[args[2]]))\n"
+        )
+        fake.chmod(0o755)
+
+    def test_openclaw_checks_listed_skills_against_the_catalog_paths(self):
+        source = SCRIPT.parents[1] / "skills"
+        paths = sorted(source.glob("*/SKILL.md"))
+        first = paths[0].parent.name
+        for scenario in ("all", "missing", "disabled", "ineligible", "override", "list-error",
+                         "info-error"):
+            with self.subTest(scenario=scenario):
+                skills = [{"name": p.parent.name, "eligible": True, "disabled": False}
+                          for p in paths]
+                # A bundled skill that is not in the catalog must be ignored, not looked up.
+                skills.append({"name": "1password", "eligible": True, "disabled": False})
+                infos = {p.parent.name: {"filePath": str(p)} for p in paths}
+                fail = ()
+                if scenario == "missing":
+                    skills = skills[1:]
+                if scenario == "disabled":
+                    skills[0]["disabled"] = True
+                if scenario == "ineligible":
+                    skills[0]["eligible"] = False
+                if scenario == "override":
+                    infos[first] = {"filePath": str(self.temp / "SKILL.md")}
+                if scenario == "list-error":
+                    fail = ("list",)
+                if scenario == "info-error":
+                    fail = (first,)
+                self.fake_openclaw({"skills": skills}, infos, fail)
+                result = self.run_tool("verify", "--harness", "openclaw", "--cwd", str(self.temp))
+                if scenario == "all":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("PASS OpenClaw discovered", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("FAIL OpenClaw discovery", result.stderr)
+                    if scenario in ("missing", "disabled", "ineligible", "override"):
+                        self.assertIn(first, result.stderr)
+                    else:
+                        self.assertIn("Skill not found", result.stderr)
+
+    def test_verify_skips_without_openclaw(self):
+        result = self.run_tool("verify", "--harness", "openclaw")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP OpenClaw discovery", result.stdout)
+
+    def test_openclaw_printing_malformed_json_fails(self):
+        fake = self.temp / "openclaw"
+        fake.write_text(f"#!{sys.executable}\nprint('not json')\n")
+        fake.chmod(0o755)
+        result = self.run_tool("verify", "--harness", "openclaw", "--cwd", str(self.temp))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL OpenClaw discovery", result.stderr)
 
     def test_export_copies_pinned_assets_and_preserves_existing_destination(self):
         (self.temp / "git").symlink_to(shutil.which("git"))

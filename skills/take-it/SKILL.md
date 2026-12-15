@@ -259,6 +259,7 @@ override in §7**; the config itself is never edited, and the override is never 
 On Codex use the reference's serial runner check before claiming any issue. If it cannot run
 or the configured review site requires a nested worker reviewer, stop before claiming.
 On Pi (`pi`, no subagent tool) use the reference's Pi binding: serial only, and it stops before claiming unless `review_agent: skip`.
+On OpenClaw (`openclaw`, parallel isolation unconfirmed) use the reference's OpenClaw binding: serial only, and it stops before claiming unless `review_agent: skip`.
 For a quota interruption with verified worker termination, use the reference's preserved-edit
 recovery on that same branch. Retain checkout ownership while waiting for quota to reset.
 On Antigravity CLI (`agy`, workers are `invoke_subagent` calls with `Workspace: "share"`), use the
