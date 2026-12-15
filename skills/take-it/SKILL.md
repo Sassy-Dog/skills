@@ -950,9 +950,11 @@ runs this same step and points here for its definition.
    instead, and is not filed, and is never an item on the checklist. The nit follow-up carries the marker
    `take-it-followup-source: #<N>` (N the claimed issue; one marker per claimed issue), so a re-run or
    a later tick finds it and files no second issue. When `file-or-link-issue.sh` returns
-   `already-linked` for it (a later review round on the same PR, or a re-run), do not file: append
-   the new nits as one new checklist comment on that issue, skipping any item already on it (match on
-   the `file:line` and claim text). A **legacy marker**, `take-it-followup-source: #<N>/<file>:<hash>`
+   `already-linked` for it (a later review round on the same PR, or a re-run), file nothing and
+   comment nothing: the standing approval covers no comment or edit on an existing issue, a closed
+   one included. The new nits go in the PR body's `Nit sort:` list, each marked `not filed —
+   follow-up #<M> exists (already-linked)`, and the §7 report names them the same way, so the
+   operator can add them by hand. A **legacy marker**, `take-it-followup-source: #<N>/<file>:<hash>`
    (the earlier one-issue-per-claim form; the hash is the sha256 of the claim text lowercased with
    every run of whitespace collapsed to one space and the ends trimmed, first 12 hex characters), is
    still read: before filing a claim, run `file-or-link-issue.sh --dry-run` with its legacy marker,

@@ -1826,18 +1826,27 @@ mutant_pin "$rollin_take" 'carries the marker .take-it-followup-source: #<N>. .N
 mutant_pin "$rollin_take" 'At most one nit follow-up issue per claimed issue' \
     's/At most one/At most ten/' \
     "take-it: the file bin makes at most one follow-up issue per claimed issue"
-mutant_pin "$rollin_take" 'returns .already-linked. for it .{1,80}do not file: append the new nits as one new checklist comment' \
-    's/do not file: append/file again: append/' \
-    "take-it: already-linked on the nit follow-up means append a checklist comment, never a second issue"
+mutant_pin "$rollin_take" 'returns .already-linked. for it .{1,80}file nothing and comment nothing: the standing approval covers no comment or edit on an existing issue' \
+    's/file nothing and comment nothing/append a checklist comment/' \
+    "take-it: already-linked on the nit follow-up files nothing and comments nothing"
+mutant_pin "$rollin_take" 'each marked .not filed .{1,3} follow-up #<M> exists .already-linked.' \
+    's/each marked .not filed/each marked .filed/' \
+    "take-it: nits skipped on already-linked are listed as not filed in the Nit sort list"
+mutant_forbid "$rollin_take" 'checklist comment' \
+    'append one checklist comment' \
+    "take-it: no checklist-comment append survives"
 mutant_pin "$rollin_take" 'A .{1,3}legacy marker.{1,3} .take-it-followup-source: #<N>/<file>:<hash>.' \
     's/legacy marker/old marker/' \
     "take-it: the legacy per-claim marker is still read, so nothing is filed twice"
 mutant_pin "$rollin_take" 'exits 2, or the batch would pass its burst rail .more than 5 new issues in one run., an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues' \
     's/an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues//' \
     "take-it: on exit 2 or the burst rail an unattended tick files no nit, records it and continues"
-mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and a high/medium or medium/high nit through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
+mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and one follow-up issue per claimed issue holding its high/medium or medium/high nits as a checklist, only through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
     's/in the claimed issue.s own repo only, //' \
     "AGENTS.md states the narrow standing approval"
+mutant_pin "$(flatten "$AGENTSMD")" 'It covers no comment or edit on an existing issue' \
+    's/It covers no comment or edit on an existing issue\.//' \
+    "AGENTS.md: the standing approval covers no comment or edit on an existing issue"
 mutant_pin "$ghi_flat" 'The one standing exception is .take-it.{1,2}s and .dispatch-ready.{1,2}s .{1,4}#667.{1,80}: in the claimed issue.s own repo only' \
     's/The one standing exception is//' \
     "github-issues names the standing filing exception with the same scope"
