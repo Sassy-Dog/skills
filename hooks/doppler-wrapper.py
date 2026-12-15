@@ -395,7 +395,7 @@ def _emit(fd, data):
     try:
         os.write(fd, data)
     except (OSError, ValueError):
-        pass
+        pass  # best-effort diagnostic output: a failed write (a closed or broken stream) must not change the exit code or raise
 
 
 def _say(msg):

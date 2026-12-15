@@ -593,7 +593,8 @@ for fname, body in (("val.txt", SEC + "\n"), ("multi.txt", "zq1-line-one\nzq2-li
 
 def cli_stdin():
     try:
-        return open(CLIIN).read()
+        with open(CLIIN) as fh:
+            return fh.read()
     except OSError:
         return None
 
