@@ -69,10 +69,12 @@ NOT covered, named so nothing here reads as a claim of more:
   - a child of `run` printing its own environment (`run -- env`): the child decides;
   - everything the text guard names as out of scope (a symlink rename, an on-disk script, a redirected
     file read back);
-  - the redaction in `sassydog-secret-set` removes the value, its stripped form, its JSON-escaped form and
-    each non-empty line of it (as bytes). A CLI that prints the value re-encoded some other way (base64,
-    percent-encoding, a truncated prefix) is not caught; the real CLI is not known to echo values in
-    its errors, and the fake used by the gate echoes the exact text.
+  - the redaction in `sassydog-secret-set` removes, from raw bytes, the value, its stripped form and each
+    non-empty line, each also as Python JSON, Go encoding/json (with the < > & U+2028 U+2029 escapes) and Go
+    %q. A backstop then withholds the CLI's whole stderr when any 8-byte window of a raw line (the whole
+    line when shorter) survives. Still uncaught: an encoding such as base64 or percent-encoding, and a
+    fragment shorter than the window of a line longer than the window; the real CLI is not known to echo
+    values in its errors, and the fake used by the gate echoes text.
 """
 
 import importlib.util
@@ -312,19 +314,71 @@ def gh_secret_set(real, argv):
 REDACTED = b"[redacted]"
 
 
+WINDOW = 8
+_GO_Q = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v",
+         "\\": "\\\\", '"': '\\"'}
+_GO_HTML = (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"), (" ", "\\u2028"), (" ", "\\u2029"))
+
+
+def _go_quote(raw):
+    """The inside of Go's %q / strconv.Quote for `raw`: control bytes and invalid UTF-8 as \\xNN."""
+    out = []
+    for ch in raw.decode("utf-8", "surrogateescape"):
+        o = ord(ch)
+        if 0xDC80 <= o <= 0xDCFF:
+            out.append("\\x%02x" % (o - 0xDC00))
+        elif ch in _GO_Q:
+            out.append(_GO_Q[ch])
+        elif o < 0x20 or o == 0x7F:
+            out.append("\\x%02x" % o)
+        else:
+            out.append(ch)
+    return "".join(out).encode("utf-8", "surrogateescape")
+
+
+def _forms_of(raw):
+    """The spellings of `raw` (bytes) a CLI might echo: raw, Python-JSON, Go encoding/json, Go %q."""
+    forms = {raw, _go_quote(raw)}
+    text = raw.decode("utf-8", "replace")
+    for body in (json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]):
+        forms.add(body.encode("utf-8"))
+        for old, new in _GO_HTML:
+            body = body.replace(old, new)
+        forms.add(body.encode("utf-8"))
+    return forms
+
+
+def _chunks(value):
+    """Raw-byte pieces of the value: the whole, its stripped form and each non-empty stripped line."""
+    pieces = [value, value.strip()] + [ln.strip() for ln in value.splitlines()]
+    return [p for p in pieces if p.strip()]
+
+
 def redact(data, value):
-    """`data` (bytes) with every occurrence of `value` (bytes), its stripped form, its JSON-escaped forms and
-    each non-empty line of it replaced by REDACTED, in ONE pass so the marker is never rescanned."""
-    text = value.decode("utf-8", "replace")
-    forms = {value, value.strip()}
-    for chunk in [text, text.strip()] + [ln.strip() for ln in text.splitlines()]:
-        forms.add(chunk.encode("utf-8"))
-        forms.add(json.dumps(chunk)[1:-1].encode("utf-8"))
-        forms.add(json.dumps(chunk, ensure_ascii=False)[1:-1].encode("utf-8"))
+    """`data` (bytes) with every occurrence of `value` (bytes), its stripped form, each non-empty line of it,
+    and each of those in the spellings `_forms_of` knows, replaced by REDACTED, in ONE pass so the marker is
+    never rescanned. Every form is built from the RAW bytes, never from a lossy decode."""
+    forms = set()
+    for piece in _chunks(value):
+        forms |= _forms_of(piece)
     forms = sorted((f for f in forms if f.strip()), key=len, reverse=True)
     if not forms:
         return data
     return re.sub(b"|".join(re.escape(f) for f in forms), lambda _m: REDACTED, data)
+
+
+def leaks(data, value):
+    """Fail-closed backstop: True when `data` (already redacted) still holds any WINDOW-byte slice of a raw
+    line of the value (the whole line when it is shorter). The marker is removed first so it cannot match."""
+    rest = data.replace(REDACTED, b"")
+    for line in value.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        w = min(WINDOW, len(line))
+        if any(line[i:i + w] in rest for i in range(len(line) - w + 1)):
+            return True
+    return False
 
 
 def _emit(fd, data):
@@ -338,10 +392,24 @@ def _say(msg):
     _emit(2, ("doppler-wrapper: " + msg + "\n").encode("utf-8", "replace"))
 
 
-def _where(flags):
-    proj = flags.get("-p") or flags.get("--project") or "default"
-    conf = flags.get("-c") or flags.get("--config") or "default"
-    return f"{proj}/{conf}"
+def _where(g, flags):
+    """The scope the real CLI will use, from the flags actually passed (the LAST -p/--project and the LAST
+    -c/--config in the order they are sent). A scope not passed comes from the CLI's own setup, yaml or
+    environment, which the wrapper does not read, so it is named as configured rather than invented."""
+    toks = _flags({k: v for k, v in flags.items() if k not in g.GLOBAL_BOOL and k not in g.GLOBAL_VAL})
+    proj = conf = None
+    for k, v in zip(toks, toks[1:]):
+        if k in ("-p", "--project"):
+            proj = v
+        elif k in ("-c", "--config"):
+            conf = v
+    if proj is None and conf is None:
+        return "(configured project/config)"
+    return f"{proj or '(configured project)'}/{conf or '(configured config)'}"
+
+
+def _described(rc):
+    return f"exit {rc}" if rc > 0 else f"killed by signal {-rc}"
 
 
 def _real_argv(g, real, flags, tail):
@@ -378,16 +446,16 @@ def secret_action(real, argv):
             return 127
         if done.returncode != 0:
             _emit(2, done.stderr)
-            _say(f"deleting {name} failed (exit {done.returncode})")
+            _say(f"deleting {name} failed ({_described(done.returncode)})")
             return _status(done.returncode)
-        _emit(1, f"deleted {name} in {_where(flags)}\n".encode("utf-8", "replace"))
+        _emit(1, f"deleted {name} in {_where(g, flags)}\n".encode("utf-8", "replace"))
         return 0
     if os.isatty(0):
         _say("stdin is a terminal; redirect the value from a file (`< /literal/path`); nothing was set")
         return 2
     try:
         value = sys.stdin.buffer.read()
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):  # AttributeError: stdin closed (`<&-`), sys.stdin is None
         _say("cannot read the value from stdin; nothing was set")
         return 2
     if not value.strip():
@@ -397,10 +465,15 @@ def secret_action(real, argv):
     if done is None:
         return 127
     if done.returncode != 0:
-        _emit(2, redact(done.stderr, value))
-        _say(f"setting {name} failed (exit {done.returncode}); the value is removed from the message above")
+        shown = redact(done.stderr, value)
+        if leaks(shown, value):
+            _say(f"setting {name} failed ({_described(done.returncode)}); the CLI's message was withheld "
+                 "because it may contain the value")
+        else:
+            _emit(2, shown)
+            _say(f"setting {name} failed ({_described(done.returncode)}); the value is removed from the message above")
         return _status(done.returncode)
-    _emit(1, f"set {name} in {_where(flags)}\n".encode("utf-8", "replace"))
+    _emit(1, f"set {name} in {_where(g, flags)}\n".encode("utf-8", "replace"))
     return 0
 
 

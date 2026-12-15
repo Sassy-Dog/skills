@@ -63,10 +63,13 @@ for a in "$@"; do printf '%s\\0' "$a" >> "$CALLS"; done
 printf 'END\\0' >> "$CALLS"
 printf '%s\\n' "${FAKE_OUT-SECRETVALUE $*}"
 # #755: CLISTDIN records what the CLI read on stdin; FAKE_ERR_STDIN makes it echo that value into its error,
-# the shape the wrapper's redaction exists for; FAKE_ERR is a fixed error text.
+# the shape the wrapper's redaction exists for; FAKE_ERR_LINE echoes ONE line of it; FAKE_KILL kills the CLI
+# with a signal; FAKE_ERR is a fixed error text.
 if [ -n "${CLISTDIN-}" ]; then cat > "$CLISTDIN"; fi
 if [ -n "${FAKE_ERR_STDIN-}" ]; then printf 'invalid value: ' >&2; cat "$CLISTDIN" >&2; fi
 if [ -n "${FAKE_ERR-}" ]; then printf '%s\\n' "$FAKE_ERR" >&2; fi
+if [ -n "${FAKE_ERR_LINE-}" ]; then sed -n "${FAKE_ERR_LINE}p" "$CLISTDIN" >&2; fi
+if [ -n "${FAKE_KILL-}" ]; then kill -9 $$; fi
 exit "${FAKE_EXIT:-0}"
 """
 FAKEGH = """#!/bin/sh
@@ -582,6 +585,7 @@ CLIIN = os.path.join(WORK, "cli.stdin")
 WRAPPER = os.path.join(REPO, "hooks", D + "-wrapper.py")
 SEC = "hunter2-s3cr3t"
 for fname, body in (("val.txt", SEC + "\n"), ("multi.txt", "zq1-line-one\nzq2-line-two\n"), ("esc.txt", 'zq9"x\\y\n'),
+                    ("go.txt", "zq7-a<b&c\n"),
                     ("empty.txt", ""), ("blank.txt", " \n\t\n")):
     with open(os.path.join(CWD, fname), "w") as fh:
         fh.write(body)
@@ -615,7 +619,7 @@ for kind in ("capture", "capture-pipe", "pipe", "closed", "file", "tty"):
     if os.path.exists(CLIIN):
         os.remove(CLIIN)
 r = run(SSET + ["MY_KEY"], "capture", stdin="val.txt", env=set_env())
-check(r.seen == "set MY_KEY in default/default\n", "set: the output is exactly one line, `set NAME in P/C`", repr(r.seen))
+check(r.seen == "set MY_KEY in (configured project/config)\n", "set: with no -p/-c the scope is named as configured, never invented", repr(r.seen))
 r = run(SSET + ["MY_KEY", "-p", "app", "-c", "prd"], stdin="val.txt", env=set_env(FAKE_ERR="a warning on a success"))
 check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY", "-p", "app", "-c", "prd"]] and r.seen == "set MY_KEY in app/prd\n",
       "set with -p/-c: forwarded after the subcommand, named in the confirmation, a stderr warning on success is not shown", f"{calls()} {r.seen!r}")
@@ -638,11 +642,47 @@ r = run(SSET + ["MY_KEY"], stdin="multi.txt", env=set_env(FAKE_EXIT="1", FAKE_ER
 check(r.rc == 1 and "zq2-line-two" not in r.seen and "line two was [redacted], bad" in r.seen,
       "a failed set that echoes ONE line of a multi-line value: that line is removed", repr(r.seen))
 r = run(SSET + ["MY_KEY"], stdin="esc.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR='rejected "zq9\\"x\\\\y"', FAKE_OUT="t"))
-check(r.rc == 1 and "zq9" not in r.seen, "a failed set that echoes the JSON-escaped form: removed", repr(r.seen))
+check(r.rc == 1 and "zq9" not in r.seen and "[redacted]" in r.seen, "a failed set that echoes the JSON-escaped form: removed, marker shown", repr(r.seen))
 r = run(SSET + ["MY_KEY"], stdin="esc.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_STDIN="1", FAKE_OUT="t"))
-check(r.rc == 1 and "zq9" not in r.seen, "a failed set that echoes a value holding a quote and a backslash: removed", repr(r.seen))
+check(r.rc == 1 and "zq9" not in r.seen and "[redacted]" in r.seen, "a failed set that echoes a value holding a quote and a backslash: removed, marker shown", repr(r.seen))
 r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="x" + SEC + SEC + "y"))
 check(r.rc == 1 and SEC not in r.seen and "x[redacted][redacted]y" in r.seen, "every occurrence is removed, not the first", repr(r.seen))
+
+# redaction hardening (round 1)
+with open(os.path.join(CWD, "bin.txt"), "wb") as fh:
+    fh.write(b"first-\xff\xfe-line\nsecond-\xfd-line\n")
+for ln in ("1", "2"):
+    r = run(SSET + ["MY_KEY"], stdin="bin.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_LINE=ln, FAKE_OUT="t"))
+    check(r.rc == 1 and "first-" not in r.seen and "second-" not in r.seen and "[redacted]" in r.seen,
+          f"a failed set with a non-UTF-8 multi-line value that echoes ONLY line {ln}: removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="bin.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="bad first-\\xff\\xfe-line here", FAKE_OUT="t"))
+check(r.rc == 1 and "first-" not in r.seen and "bad [redacted] here" in r.seen, "a Go %q echo of invalid bytes (\\xNN) is removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="go.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR='{"v":"zq7-a\\u003cb\\u0026c"}', FAKE_OUT="t"))
+check(r.rc == 1 and "zq7" not in r.seen and "u003c" not in r.seen and '{"v":"[redacted]"}' in r.seen,
+      "a Go encoding/json echo (< and & escaped as \\u003c, \\u0026) is removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="multi.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="oops zq1-line", FAKE_OUT="t"))
+check(r.rc == 1 and "zq1-line" not in r.seen and "withheld" in r.seen and "failed (exit 1)" in r.seen,
+      "a partial-fragment echo (an 8-byte window) trips the backstop: the CLI's message is withheld", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="Error: no such project"))
+check(r.rc == 1 and "Error: no such project" in r.seen and "withheld" not in r.seen, "the backstop leaves an error that holds no value alone", repr(r.seen))
+
+# -p/-c naming: the LAST flag wins, a scope not passed is not invented
+r = run(SSET + ["MY_KEY", "-p", "a", "--project", "b"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and r.seen == "set MY_KEY in b/(configured config)\n", "repeated project flags: the one the CLI uses (the last) is named", repr(r.seen))
+r = run(SSET + ["MY_KEY", "-c", "prd"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and r.seen == "set MY_KEY in (configured project)/prd\n", "only -c passed: the project is named as configured", repr(r.seen))
+
+# failure paths of the value read and of the CLI's death
+r = run(SSET + ["MY_KEY"], stdin=".", env=set_env())
+check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
+      "stdin is a directory: 2, said, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY <&-" % SHIM, env=set_env())
+check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
+      "stdin closed (<&-): 2, said, no traceback, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_KILL="1"))
+check(r.rc == 1 and "failed (killed by signal 9)" in r.seen, "a CLI killed by a signal: status 1 (a signal has no exit status), said", f"rc={r.rc} {r.seen!r}")
+r = run(SDEL + ["MY_KEY"], env=set_env(FAKE_KILL="1"))
+check(r.rc == 1 and "failed (killed by signal 9)" in r.seen, "a delete killed by a signal: status 1, said", f"rc={r.rc} {r.seen!r}")
 
 # the wrapper's own failure paths: nothing is set, and it says why
 for label, fname in (("an empty file", "empty.txt"), ("a blank file", "blank.txt")):
@@ -671,7 +711,7 @@ for kind in ("capture", "pipe", "closed", "file"):
     check(r.rc == 0 and calls() == [["secrets", "delete", "MY_KEY", "--yes"]] and "REMAINING-TABLE" not in r.seen and SEC not in r.seen,
           f"delete ({kind} stdout): `secrets delete NAME --yes`, the remaining table is not shown", f"rc={r.rc} {calls()} {r.seen!r}")
 r = run(SDEL + ["MY_KEY"], "capture", env={"FAKE_OUT": "t"})
-check(r.seen == "deleted MY_KEY in default/default\n", "delete: the output is exactly one line, `deleted NAME in P/C`", repr(r.seen))
+check(r.seen == "deleted MY_KEY in (configured project/config)\n", "delete: with no -p/-c the scope is named as configured", repr(r.seen))
 r = run(SDEL + ["MY_KEY", "-p", "app", "-c", "prd"], env={"FAKE_OUT": "t"})
 check(r.rc == 0 and calls() == [["secrets", "delete", "MY_KEY", "--yes", "-p", "app", "-c", "prd"]] and r.seen == "deleted MY_KEY in app/prd\n",
       "delete with -p/-c: forwarded, named in the confirmation", f"{calls()} {r.seen!r}")
