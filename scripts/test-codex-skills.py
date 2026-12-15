@@ -208,7 +208,8 @@ class CodexSkillsTest(unittest.TestCase):
         source = SCRIPT.parents[1] / "skills"
         paths = sorted(source.glob("*/SKILL.md"))
         first = paths[0].parent.name
-        for scenario in ("all", "missing", "disabled", "override", "list-error", "info-error"):
+        for scenario in ("all", "missing", "disabled", "ineligible", "override", "list-error",
+                         "info-error"):
             with self.subTest(scenario=scenario):
                 skills = [{"name": p.parent.name, "eligible": True, "disabled": False}
                           for p in paths]
@@ -220,6 +221,8 @@ class CodexSkillsTest(unittest.TestCase):
                     skills = skills[1:]
                 if scenario == "disabled":
                     skills[0]["disabled"] = True
+                if scenario == "ineligible":
+                    skills[0]["eligible"] = False
                 if scenario == "override":
                     infos[first] = {"filePath": str(self.temp / "SKILL.md")}
                 if scenario == "list-error":
@@ -234,7 +237,7 @@ class CodexSkillsTest(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("FAIL OpenClaw discovery", result.stderr)
-                    if scenario in ("missing", "disabled", "override"):
+                    if scenario in ("missing", "disabled", "ineligible", "override"):
                         self.assertIn(first, result.stderr)
                     else:
                         self.assertIn("Skill not found", result.stderr)

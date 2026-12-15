@@ -1827,7 +1827,8 @@ below ran a model.
   block a call (`tool_call` returns `{ block: true }`, **documented**), so a Pi package could carry
   the same guard, but none is built here: the Pi extension is future work, not part of #748.
 - **Consequence:** on Pi the PreToolUse secret guard enforces nothing and says nothing, as on omp
-  and Codex. Layer 2 (`hooks/shim`) works if the operator puts it first on the agent shell's `PATH`.
+  and Codex. Layer 2 (`hooks/shim`) is **unverified** on Pi: the operator would have to put it first
+  on the agent shell's `PATH`, and Pi's bash environment was not measured for that.
 
 ## OpenClaw (`openclaw`) spike results (#749)
 
@@ -1895,8 +1896,10 @@ nothing below ran a model.
 - **Unverified:** that a worker edits, commits, pushes and opens a PR from `--cwd`, whether the
   headless turn's shell tool is subject to exec approvals that would block `git push` and `gh`
   unattended, whether `--timeout` ends a worker's in-flight shell command cleanly, and whether its
-  shell tool leaves process groups the guard must record. A first real run on a configured
-  provider should check all four before OpenClaw is relied on.
+  shell tool leaves process groups the guard must record. Also unverified: whether the default
+  `coding` tool profile includes `sessions_spawn`. `agent exec` 2026.9.6 has no `--tools` flag, so
+  nothing structural stops a worker from launching sub-agents, and no `--config` pin is built. A
+  first real run on a configured provider should check all five before OpenClaw is relied on.
 - **Coordinator deadline:** the `exec` tool documents `timeoutSeconds` (`0` disables the deadline)
   and hands back a process handle after a wait. That is documented only. Hence one contract per
   skill, and it matches Pi's:
@@ -1936,8 +1939,9 @@ config get` prints it, exits 1 when unset). OpenClaw has no tier table, so there
   "Tool call policy hooks"), so a native OpenClaw plugin could carry the same guard. None is built
   here, and nothing under `hooks/` changed; that is future work, not part of #749.
 - **Consequence:** on OpenClaw the PreToolUse secret guard enforces nothing and says nothing, as on
-  omp, Codex and Pi. Layer 2 (`hooks/shim`) works if the operator puts it first on `PATH` for the
-  agent's shell.
+  omp, Codex and Pi. Layer 2 (`hooks/shim`) is **unverified** on OpenClaw: the exec tool's environment
+  was never observed and `agent exec` builds a temporary state directory per run, so even a `PATH`
+  the operator sets for the agent's shell may not reach the worker.
 
 ## Not read
 

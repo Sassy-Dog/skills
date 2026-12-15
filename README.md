@@ -168,6 +168,8 @@ subagent tool, does not load `agents/*.md` and does not run either `hooks.json`,
 skills but not the review fan-out or the secret guard. Only attended `take-it` uses Pi's supervised
 serial binding, and it stops before claiming with `review unavailable on Pi` unless `review_agent: skip`
 is configured. `dispatch-ready` stops before claiming with `unattended serial unverified on Pi`.
+Use the Pi binding only for a trusted checkout and worker prompt: the worker runs unsandboxed `bash` with
+your full environment and no secret guard, against text taken from the issue.
 `send-it` records `review: SKIPPED` and can merge unreviewed. See
 [Harness portability](docs/HARNESS-PORTABILITY.md#pi-pi-spike-results-748)
 for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
@@ -192,7 +194,9 @@ skills but not the review fan-out or the secret guard. Only attended `take-it` u
 supervised serial binding (`openclaw agent exec`), and it stops before claiming with
 `review unavailable on OpenClaw` unless `review_agent: skip` is configured. `dispatch-ready` stops
 before claiming with `unattended serial unverified on OpenClaw`. `send-it` records `review: SKIPPED`
-and can merge unreviewed. No model call was made in testing, so the worker run itself is
+and can merge unreviewed. Use the OpenClaw binding only for a trusted checkout and worker prompt: the
+worker runs with your OpenClaw credentials, the default tool profile, no secret guard and an unobserved
+approval posture, against text taken from the issue, and nothing stops it launching sub-agents. No model call was made in testing, so the worker run itself is
 unverified. See [Harness portability](docs/HARNESS-PORTABILITY.md#openclaw-openclaw-spike-results-749)
 for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
 for how it picks a model.

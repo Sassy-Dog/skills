@@ -120,7 +120,8 @@
 #      no review stops before claiming unless `review_agent: skip` (M92, M95,
 #      M96), dispatch-ready never ticks on Pi because Pi's bash-tool deadline is
 #      unverified (M93, M94), and the spike doc says a Pi send-it run can merge
-#      with no review (M97). Pi's deadline itself is NOT checked: unverified.
+#      with no review (M97). Pi's worker is limited to a trusted checkout and prompt
+#      (M114). Pi's deadline itself is NOT checked: unverified.
 #  17. OpenClaw (#749): its sub-agent worktree isolation was never observed running (no model), so
 #      §0 sends it to serial only (M98), a missing model stops before the claim (M99), the worker
 #      runs under checkout-guard.sh with an explicit `--timeout` because the headless turn defaults
@@ -128,7 +129,13 @@
 #      unless `review_agent: skip` (M102, M105), dispatch-ready never ticks on OpenClaw because the
 #      coordinator's `exec` deadline is unobserved (M103, M104), and the spike doc says an
 #      OpenClaw send-it run can merge with no review (M106) and that the plugin route does not load
-#      the review agents (M107). OpenClaw's `exec` deadline itself is NOT checked: unverified.
+#      the review agents (M107). The contract's other sentences are pinned too: the never-repair
+#      rule (M108), `serial runner unavailable` for a missing `openclaw` (M109), the guard's own
+#      `--timeout 14700` and its longer-than-the-agent's rule (M110, M111), the coordinator's
+#      `timeoutSeconds: 0` plus wait-on-handle rule (M112), and the trusted-checkout caveat naming
+#      the credentials, default tool profile, no secret guard, unobserved approvals, issue-text
+#      prompt and unchecked sub-agent launching (M113). Pi carries the same caveat (M114, under
+#      property 16). OpenClaw's `exec` deadline itself is NOT checked: unverified.
 #
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
 # below, each mutant of which must FAIL FOR ITS OWN REASON after an unmutated
@@ -675,6 +682,8 @@ need("take-it's Pi sentence carries the review pre-claim stop", SKILL_RAW,
      "use the reference's Pi binding: serial only, and it stops before claiming unless `review_agent: skip`", 16)
 need("the spike doc states the same Pi review contract", DOC_RAW,
      "`take-it` on Pi stops **before claiming** with `review unavailable on Pi` unless", 16)
+need("the reference limits the Pi binding to a trusted checkout and prompt", pi_ser,
+     "Use this binding only for a trusted checkout and worker prompt: the Pi worker runs unsandboxed `bash` with the operator's full environment and no secret guard, against a prompt built from issue text that anyone can write on a public repository.", 16)
 need("the spike doc says a Pi send-it can merge with no review", DOC_RAW,
      "**a Pi `send-it` run can merge with no review**", 16)
 # 17. OpenClaw (openclaw): serial only, behind the guard, and no review coordinator (#749)
@@ -696,6 +705,18 @@ need("dispatch-ready stops on OpenClaw before claiming", DR_RAW,
      "On OpenClaw stop before claiming with `unattended serial unverified on OpenClaw`", 17)
 need("take-it routes OpenClaw to the serial binding with the review pre-claim stop", SKILL_RAW,
      "use the reference's OpenClaw binding: serial only, and it stops before claiming unless `review_agent: skip`", 17)
+need("the reference never repairs an OpenClaw runner by configuring or writing settings", oc_ser,
+     "neither is ever repaired by `openclaw configure`, `openclaw models auth`, `openclaw config set` or inventing a model", 17)
+need("the reference stops on a missing openclaw runner", oc_ser,
+     "A missing runner is `serial runner unavailable`; an unset or failing", 17)
+need("the reference gives the guard a --timeout longer than the agent's own", oc_ser,
+     "Pass the guard a `--timeout` longer than the agent's own", 17)
+need("the reference pins the guard's --timeout 14700", oc_ser,
+     '--branch "$BRANCH" --timeout 14700 -- \\ openclaw agent exec', 17)
+need("the reference runs the OpenClaw guard with an unbounded coordinator deadline and waits", oc_ser,
+     "the coordinator runs the guard command with `timeoutSeconds: 0`, and if `exec` returns a process handle it waits on that handle until the supervisor exits", 17)
+need("the reference limits the OpenClaw binding to a trusted checkout and prompt", oc_ser,
+     "Use this binding only for a trusted checkout and worker prompt: the OpenClaw worker runs with the operator's OpenClaw credentials and providers, the default tool profile (the command passes no tool restriction), no secret guard and an unobserved exec-approval posture, against a prompt built from issue text that anyone can write on a public repository. Nothing structural stops it from launching sub-agents (whether that profile includes `sessions_spawn` was not checked)", 17)
 need("the spike doc states the same OpenClaw review contract", DOC_RAW,
      "`take-it` on OpenClaw stops **before claiming** with `review unavailable on OpenClaw` unless", 17)
 need("the spike doc says an OpenClaw send-it can merge with no review", DOC_RAW,
@@ -1213,6 +1234,34 @@ expect_fail "M106 spike doc hides that OpenClaw send-it can merge unreviewed" "$
 d=$(make_copy m107)
 mutate "$d/docs/HARNESS-PORTABILITY.md" 'no `pr-review-orchestrator` or `*-reviewer` skill' 'every reviewer agent' || bad "M107: mutation did not apply"
 expect_fail "M107 spike doc claims the plugin route loads review agents" "$d" 'plugin route loads no review agents'
+
+d=$(make_copy m108)
+mutate "$d/$RF" '`openclaw configure`, `openclaw models auth`,' 'a repair by `openclaw configure` is fine,' || bad "M108: mutation did not apply"
+expect_fail "M108 OpenClaw never-repair rule removed" "$d" 'never repairs an OpenClaw runner'
+
+d=$(make_copy m109)
+mutate "$d/$RF" 'A missing runner is `serial runner unavailable`; an unset or failing' 'A missing runner is ignored; an unset or failing' || bad "M109: mutation did not apply"
+expect_fail "M109 OpenClaw missing-runner stop removed" "$d" 'stops on a missing openclaw runner'
+
+d=$(make_copy m110)
+mutate "$d/$RF" '--branch "$BRANCH" --timeout 14700 -- \' '--branch "$BRANCH" -- \' || bad "M110: mutation did not apply"
+expect_fail "M110 guard --timeout removed from the OpenClaw command" "$d" "pins the guard's --timeout 14700"
+
+d=$(make_copy m111)
+mutate "$d/$RF" 'Pass the guard a `--timeout` longer than the agent'"'"'s own' 'Pass the guard any timeout' || bad "M111: mutation did not apply"
+expect_fail "M111 guard-longer-than-agent rule removed" "$d" "a --timeout longer than the agent's own"
+
+d=$(make_copy m112)
+mutate "$d/$RF" 'the coordinator runs the guard command with' 'the coordinator runs the guard command under the default deadline, not' || bad "M112: mutation did not apply"
+expect_fail "M112 coordinator timeoutSeconds 0 rule removed" "$d" 'unbounded coordinator deadline and waits'
+
+d=$(make_copy m113)
+mutate "$d/$RF" 'Use this binding only for a trusted checkout and worker prompt: the OpenClaw worker' 'The OpenClaw worker' || bad "M113: mutation did not apply"
+expect_fail "M113 OpenClaw trusted-checkout caveat removed" "$d" 'limits the OpenClaw binding to a trusted checkout'
+
+d=$(make_copy m114)
+mutate "$d/$RF" 'Use this binding only for a trusted checkout and worker prompt: the Pi worker' 'The Pi worker' || bad "M114: mutation did not apply"
+expect_fail "M114 Pi trusted-checkout caveat removed" "$d" 'limits the Pi binding to a trusted checkout'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

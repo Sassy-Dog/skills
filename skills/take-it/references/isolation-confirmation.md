@@ -263,6 +263,9 @@ with `review unavailable on Pi`: otherwise it would claim, open a PR and always 
 `unattended serial unverified on Pi`, because Pi's bash-tool deadline has not been verified, and an
 unknown deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
 Pi stays attended `take-it` only, until a real run on a configured provider verifies that deadline.
+Use this binding only for a trusted checkout and worker prompt: the Pi worker runs unsandboxed
+`bash` with the operator's full environment and no secret guard, against a prompt built from
+issue text that anyone can write on a public repository.
 
 **OpenClaw.** OpenClaw 2026.9.6 can spawn background sub-agents with a managed git worktree, but
 the isolation, the branch name it would give a worker (`openclaw/<name>`, not the assigned
@@ -288,6 +291,12 @@ and a deadline that kills the supervisor mid-run leaves the worker unsupervised 
 OpenClaw stays attended `take-it` only. There the coordinator runs the guard command with
 `timeoutSeconds: 0`, and if `exec` returns a process handle it waits on that handle until the
 supervisor exits.
+Use this binding only for a trusted checkout and worker prompt: the OpenClaw worker runs with the
+operator's OpenClaw credentials and providers, the default tool profile (the command passes no
+tool restriction), no secret guard and an unobserved exec-approval posture, against a prompt built
+from issue text that anyone can write on a public repository. Nothing structural stops it from
+launching sub-agents (whether that profile includes `sessions_spawn` was not checked), so the
+"never launch subagents" prompt rule is its only containment.
 
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the
