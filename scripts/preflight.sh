@@ -1758,6 +1758,12 @@
 #      linters (and real shellcheck when installed): only a findings exit blocks, SC1071
 #      alone does not; a mutant per route and one for the SC1071 exemption (issue #722).
 #      Scratch space only. No gh, no network.
+#  68d. omp-isolation tests (scripts/test-omp-isolation.sh) — setup-config's project-local
+#      omp parallel-isolation writer (skills/setup-config/scripts/omp-isolation.sh) run on
+#      scratch repos with a fake omp and a temporary HOME: fresh opt-in, decline, refresh,
+#      explicit overrides, effective reads, malformed input, other layers, tracking, stale
+#      plan-id and write failure; the one-home harness table's wording; eight mutants
+#      (issue #763). Scratch space only. No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1839,6 +1845,7 @@ scripts/test-issue-images.sh
 scripts/test-label-migrate.sh
 scripts/test-label-taxonomy.sh
 scripts/test-npm-lane-conversion.sh
+scripts/test-omp-isolation.sh
 scripts/test-platform-health-probe.sh
 scripts/test-plugin-drift.sh
 scripts/test-poll-queue-eject.sh
@@ -3138,6 +3145,16 @@ if pg_gate scripts/test-post-edit-dispatcher.sh; then
     pass "post-edit-dispatcher tests (scripts/test-post-edit-dispatcher.sh)"
 else
     failed "post-edit-dispatcher tests (scripts/test-post-edit-dispatcher.sh)"
+fi
+
+# --- 68d. omp-isolation tests -----------------------------------------------------
+# setup-config's omp-isolation.sh planned, applied and verified on scratch repos, with the
+# one-home harness table's wording and eight mutants (issue #763). It ships to users'
+# Macs, so the gate is in BASH32_SET. Scratch space only.
+if pg_gate scripts/test-omp-isolation.sh; then
+    pass "omp-isolation tests (scripts/test-omp-isolation.sh)"
+else
+    failed "omp-isolation tests (scripts/test-omp-isolation.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------

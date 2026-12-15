@@ -26,6 +26,13 @@ enabled; the error only surfaced as a rejected merge. Never carry this value for
 
 Parallel issue-shipping is opt-in. Default **yes** if the repo has GitHub Issues + Actions and a worktree-friendly dev loop; default **no** if the repo is a prototype or the user runs strictly serial. A trio without take-it is a valid steady state — update mode must never add take-it unasked.
 
+### 1b. Parallel isolation on omp? (plan item, not a config key; asked in every mode)
+
+Not a policy question and not stored in `.claude/sassy-dog/*.md`: it is the plan's isolation block
+from `references/isolation-settings.md`, answered Yes or No at the plan gate. Recommend Yes for an omp
+setup. A No is not persisted and a refresh offers it again; an explicit `enabled: false` the operator
+wrote into `.omp/config.yml` is respected and only reported.
+
 ### 2. survey-work write policy
 
 | Option | Meaning |

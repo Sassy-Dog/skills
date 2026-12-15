@@ -18,7 +18,7 @@ The umbrella entry point for the generator family. "Set up this repo" is three j
 
 | Order | Generator | Owns |
 | --- | --- | --- |
-| 1 | `sassy-dog:setup-config` | `.claude/sassy-dog/*.md` workflow config + the `.claude/settings.json` marketplace/plugin declaration |
+| 1 | `sassy-dog:setup-config` | `.claude/sassy-dog/*.md` workflow config + the `.claude/settings.json` marketplace/plugin declaration + (opt-in, omp) the project's `.omp/config.yml` isolation keys |
 | 2 | `sassy-dog:setup-hooks` | `.claude/hooks/sassydog-*.sh` + their `.claude/settings.json` hook entries |
 | 3 | `sassy-dog:setup-deps` | `.github/dependabot.yml` + the dependency automation workflows |
 
@@ -117,6 +117,13 @@ earlier. Once `setup-config` has applied, the later generator's plan reads "noth
 `local`; for `committed` it still carries a `git-add` line for each script that generator renders
 (and nothing else), which that generator applies through its own subset check.
 This skill assigns no mechanics of its own.
+
+`setup-config`'s plan also carries one isolation block (project-local omp parallel isolation, the
+effect on other isolated tasks, the tracking choice, and one line per other harness saying why nothing
+is configured for it). Relay it once, as `setup-config` reported it, under `setup-config`'s rows; the
+per-harness facts live in `skills/setup-config/references/isolation-settings.md` and are not restated
+here. It writes only `.omp/config.yml`, uses the one tracking target chosen above, and never touches an
+operator's profile.
 
 Two of the three print their full rendered content before writing as well (`setup-config`,
 `setup-hooks`). This gate is what makes the *sweep* visible: three generators firing across

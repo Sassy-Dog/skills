@@ -410,7 +410,8 @@ The dispatch family's parallel/review/merge flow is not certified on omp: it con
 Agent-tool fan-out (row 1), worktree isolation (row 3) and skill delegation (row 4).
 Parallel dispatch still requires `task.isolation.enabled: true`,
 `task.isolation.apply: false` and `task.isolation.merge: patch`, verified by settings reads,
-an isolated probe and an after-batch check. The plugin does not write operator profiles.
+an isolated probe and an after-batch check. The plugin does not write operator profiles; `setup-config` can offer the three settings in the repo's own `.omp/config.yml`, and it says for every other harness why nothing is configured
+([per-harness table](skills/setup-config/references/isolation-settings.md#the-per-harness-table)). A configured setting is not runtime-confirmed.
 
 **Disabled isolation no longer means a stalled Ready queue.** `dispatch-ready` can run one
 eligible independent issue synchronously per tick, including an eligible recovery before its
