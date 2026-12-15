@@ -1792,8 +1792,9 @@ below ran a model.
   no worktree isolation. Parallel isolation is therefore never confirmable, and
   `skills/take-it/references/isolation-confirmation.md` sends Pi to its serial binding, the one
   approach shipped: `checkout-guard.sh run -- pi --print --no-session --tools
-  read,write,edit,grep,find,ls,bash --model "$PI_MODEL" "@$WORKER_PROMPT" "<message>"`. A Pi
-  worker thus fails closed on `serial runner unavailable` only when `pi` is absent from `PATH`.
+  read,write,edit,grep,find,ls,bash --model "$PI_MODEL" "@$WORKER_PROMPT" "<message>"`. That
+  binding is reached by attended `take-it` only, and only past the stops in the review bullet
+  below, `serial runner unavailable` (no `pi`) and `serial runner model unresolved`.
 - **Observed:** `--print`, `--no-session`, `--tools`, `--thinking`, `--model` and an `@file`
   argument followed by a message are all accepted by the argument parser; the run then stops with
   exit 1 at `No API key found`. An unknown flag also exits 1, and exit 1 is what the guard reports

@@ -165,9 +165,12 @@ python3 scripts/codex-skills.py verify --harness pi --cwd /path/to/consuming-rep
 The verifier starts `pi --mode rpc --no-session --no-extensions`, asks for `get_commands` (no login
 and no model call) and checks each skill's reported path. Pi needs `node` on `PATH`. Pi 1.9.0 has no
 subagent tool, does not load `agents/*.md` and does not run either `hooks.json`, so it runs the
-skills but not the review fan-out or the secret guard, and `take-it` / `dispatch-ready` use only
-its supervised serial binding. See [Harness portability](docs/HARNESS-PORTABILITY.md#pi-pi-spike-results-748)
-for what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
+skills but not the review fan-out or the secret guard. Only attended `take-it` uses Pi's supervised
+serial binding, and it stops before claiming with `review unavailable on Pi` unless `review_agent: skip`
+is configured. `dispatch-ready` stops before claiming with `unattended serial unverified on Pi`.
+`send-it` records `review: SKIPPED` and can merge unreviewed. See
+[Harness portability](docs/HARNESS-PORTABILITY.md#pi-pi-spike-results-748)
+for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
 for how it picks a model.
 
 ### Export for a hosted Copilot workspace
