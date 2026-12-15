@@ -118,6 +118,10 @@ harness from a consuming repository, run:
 python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-repo
 ```
 
+Checking Hermes, which `--harness all` does whenever `hermes` is on `PATH`, runs Hermes's home maintenance
+against your real Hermes profile and can fetch its plugin catalog over HTTPS; naming a different
+`--harness` avoids that.
+
 Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`, `pi`,
 `openclaw`, `hermes`, or `claude`. Missing CLIs are skipped independently. The Claude Code check
 validates the marketplace checkout and its namespaced catalog. Antigravity's
@@ -221,7 +225,7 @@ python3 scripts/codex-skills.py verify --harness hermes --cwd /path/to/consuming
 ```
 
 The verifier parses `hermes skills list` (it has no `--json` and prints no paths), so it confirms
-every catalog skill is listed as enabled from a local or external source, but it cannot tell your
+every catalog skill is listed as enabled from a `local`, `external`, `project` or `create_dir` source, but it cannot tell your
 linked checkout from a stale copy of the same name. It needs no login and makes no model call, but
 `hermes skills list` is not read-only: it runs Hermes's home maintenance, which can create state
 and fetch Hermes's plugin catalog over HTTPS. Hermes does not load `agents/*.md` or either

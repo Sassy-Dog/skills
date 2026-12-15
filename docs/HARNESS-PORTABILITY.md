@@ -1990,8 +1990,10 @@ before any request, which also showed `chat --oneshot -Q --in <dir> --query-file
   disabled skill, a builtin or hub skill of the same name, a skill the listing lacks and a table it
   cannot find all fail. **What it cannot prove:** the path. A stale copy under the same name in
   `~/.hermes/skills` is indistinguishable from the linked checkout, which `verify` on OMP, Codex,
-  Copilot and OpenClaw would catch. `scripts/test-codex-skills.py` covers each case with a fake
-  `hermes`, and the real binary passed against the throwaway link catalog (23 skills) and failed
+  Copilot and OpenClaw would catch. `scripts/test-codex-skills.py` covers, with a fake `hermes`, an
+  enabled `external`, `project` and `create_dir` source, a `disabled` row, a `builtin` and a `hub`
+  source, a missing skill, a header with no rows, a truncated table, no table, a failing run and a
+  stray wrapped line (a timeout is not covered), and the real binary passed against the throwaway link catalog (23 skills) and failed
   against an empty profile.
 - **`hermes skills list` is not read-only** (observed): in a fresh home it ran Hermes's home
   maintenance, created state directories, a `skills/.hub` directory and logs, and fetched

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 
 SCRIPT = Path(__file__).resolve().with_name("codex-skills.py")
@@ -284,7 +285,7 @@ class CodexSkillsTest(unittest.TestCase):
     def test_hermes_checks_listed_skills_against_the_catalog(self):
         names = sorted(p.parent.name for p in (SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))
         for scenario in ("all", "missing", "disabled", "builtin", "truncated", "no-table",
-                         "list-error", "bundled-extra", "stray-line"):
+                         "list-error", "bundled-extra", "stray-line", "hub", "zero-rows", "sources"):
             with self.subTest(scenario=scenario):
                 rows = [[name, "external", "enabled"] for name in names]
                 # A Hermes builtin that is not in the catalog must be ignored.
@@ -296,6 +297,12 @@ class CodexSkillsTest(unittest.TestCase):
                     rows[0][2] = "disabled"
                 if scenario == "builtin":
                     rows[0][1] = "builtin"
+                if scenario == "hub":
+                    rows[0][1] = "skills-sh"
+                if scenario == "zero-rows":
+                    rows = []
+                if scenario == "sources":
+                    rows[0][1], rows[1][1] = "project", "create_dir"
                 if scenario == "no-table":
                     header = False
                 if scenario == "list-error":
@@ -304,13 +311,13 @@ class CodexSkillsTest(unittest.TestCase):
                     rows.append([names[0], "builtin", "enabled"])
                 self.fake_hermes(rows, header, fail, always_cut, scenario == "stray-line")
                 result = self.run_tool("verify", "--harness", "hermes", "--cwd", str(self.temp))
-                if scenario in ("all", "bundled-extra", "stray-line"):
+                if scenario in ("all", "bundled-extra", "stray-line", "sources"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("PASS Hermes Agent discovered", result.stdout)
                     continue
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("FAIL Hermes Agent discovery", result.stderr)
-                if scenario in ("missing", "disabled", "builtin"):
+                if scenario in ("missing", "disabled", "builtin", "hub", "zero-rows"):
                     self.assertIn(names[0], result.stderr)
                 elif scenario == "truncated":
                     self.assertIn("truncated", result.stderr)
@@ -322,7 +329,10 @@ class CodexSkillsTest(unittest.TestCase):
     def test_hermes_asks_for_a_wide_table(self):
         names = sorted(p.parent.name for p in (SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))
         self.fake_hermes([[name, "local", "enabled"] for name in names])
-        result = self.run_tool("verify", "--harness", "hermes", "--cwd", str(self.temp))
+        # The fake cuts cells when COLUMNS is under 200, so an ambient wide COLUMNS must not leak in.
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("COLUMNS", None)
+            result = self.run_tool("verify", "--harness", "hermes", "--cwd", str(self.temp))
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_verify_skips_without_hermes(self):

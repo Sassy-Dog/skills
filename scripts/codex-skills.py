@@ -159,9 +159,12 @@ def hermes_rows(hermes, cwd, source):
     # `skills list` has no --json and prints no path: it is a Rich table of Name, Category, Source,
     # Trust, Status. A narrow terminal truncates cells with an ellipsis, so the table is requested at
     # 400 columns and a surviving ellipsis is a failure, never a guess. The listing is also the only
-    # evidence: Source says local, external or project (a builtin or hub entry is a different skill
+    # evidence: Source says local, external, project or create_dir (a builtin or hub entry is a different skill
     # of the same name), but a stale copy under the same name cannot be told from the linked
     # checkout, so each accepted row is paired with the catalog's own path, not an observed one.
+    # Side effect: `hermes skills list` is not read-only. It runs Hermes's home maintenance against
+    # the profile in HERMES_HOME (the operator's real one unless it is overridden) and can fetch
+    # Hermes's plugin catalog over HTTPS. What it rewrites on an initialised profile was not measured.
     table = run_cli([hermes, "skills", "list"], cwd, timeout=60,
                     env=dict(os.environ, COLUMNS="400", NO_COLOR="1"))
     lines = [line.strip() for line in table.splitlines()]

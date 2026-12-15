@@ -115,7 +115,8 @@
 #      whole by test-drain-terminal-states.sh; the SAME decisions are pinned here
 #      from §5's and the reference doc's side, so neither copy can drift alone.
 #  16. Pi (#748): no subagent tool and no worktree isolation, so §0 sends it to
-#      serial only (M89), a missing model stops before the claim (M90), the
+#      serial only (M89), a missing model stops before the claim (M90) and the stops' timing is pinned with the
+#      never-repair rule (M137), the
 #      worker runs under checkout-guard.sh (M91), a Pi coordinator that can run
 #      no review stops before claiming unless `review_agent: skip` (M92, M95,
 #      M96), dispatch-ready never ticks on Pi because Pi's bash-tool deadline is
@@ -123,7 +124,7 @@
 #      with no review (M97). Pi's worker is limited to a trusted checkout and prompt
 #      (M114). Pi's deadline itself is NOT checked: unverified.
 #  17. OpenClaw (#749): its sub-agent worktree isolation was never observed running (no model), so
-#      §0 sends it to serial only (M98), a missing model stops before the claim (M99), the worker
+#      §0 sends it to serial only (M98), a missing model stops before the claim (M99, M138), the worker
 #      runs under checkout-guard.sh with an explicit `--timeout` because the headless turn defaults
 #      to 600s (M100, M101), an OpenClaw coordinator that can run no review stops before claiming
 #      unless `review_agent: skip` (M102, M105), dispatch-ready never ticks on OpenClaw because the
@@ -150,7 +151,11 @@
 #      trusted-checkout caveat names the ambient profile, default toolsets, local backend, no secret
 #      guard and unobserved approvals (M131) and says nothing structural stops sub-agent launching
 #      (M132). The spike doc says take-it stops before claiming (M133), that a Hermes send-it can
-#      merge with no review (M134) and that Hermes has no `agents/*.md` loader (M135). Hermes's
+#      merge with no review (M134) and that Hermes has no `agents/*.md` loader (M135). The stops' timing
+#      ("before any claim") rides the never-repair pin (M136), the step 3 Hermes carve-out from the
+#      no-background rule is pinned (M139), the caveat names a profile-chosen backend rather than a
+#      pinned `local` (M140) and the trusted-prompt clause is pinned (M141); M142 and M143 pin the run
+#      budget and the model flag. Hermes's
 #      `terminal` deadline itself is NOT checked: unverified.
 #
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
@@ -685,7 +690,7 @@ need("the reference stops a Pi run with no configured model before the claim", p
 need("the reference runs the Pi worker under the checkout guard", pi_ser,
      'pi --print --no-session --tools read,write,edit,grep,find,ls,bash \\ --model "$PI_MODEL"', 16)
 need("the reference never repairs Pi by logging in or writing settings", pi_ser,
-     "neither is ever repaired by `pi auth`, `/login`, writing settings or inventing a model", 16)
+     "Both stop before any claim, and neither is ever repaired by `pi auth`, `/login`, writing settings or inventing a model", 16)
 need("take-it routes Pi to the serial binding only", SKILL_RAW,
      "On Pi (`pi`, no subagent tool) use the reference's Pi binding: serial only", 16)
 need("the reference stops a Pi coordinator before claiming unless review is skipped", pi_ser,
@@ -722,7 +727,7 @@ need("dispatch-ready stops on OpenClaw before claiming", DR_RAW,
 need("take-it routes OpenClaw to the serial binding with the review pre-claim stop", SKILL_RAW,
      "use the reference's OpenClaw binding: serial only, and it stops before claiming unless `review_agent: skip`", 17)
 need("the reference never repairs an OpenClaw runner by configuring or writing settings", oc_ser,
-     "neither is ever repaired by `openclaw configure`, `openclaw models auth`, `openclaw config set` or inventing a model", 17)
+     "Both stop before any claim, and neither is ever repaired by `openclaw configure`, `openclaw models auth`, `openclaw config set` or inventing a model", 17)
 need("the reference stops on a missing openclaw runner", oc_ser,
      "A missing runner is `serial runner unavailable`; an unset or failing", 17)
 need("the reference gives the guard a --timeout longer than the agent's own", oc_ser,
@@ -753,7 +758,7 @@ need("the reference stops a Hermes run with no configured model before the claim
 need("the reference names the Hermes unset-model stop", hm_ser,
      "an unset or failing read (it exits 1 with `Config key not set`) is `serial runner model unresolved`", 18)
 need("the reference never repairs a Hermes runner by configuring or writing settings", hm_ser,
-     "neither is ever repaired by `hermes setup`, `hermes config set`, `hermes auth`, `hermes model` or inventing a model", 18)
+     "Both stop before any claim, and neither is ever repaired by `hermes setup`, `hermes config set`, `hermes auth`, `hermes model` or inventing a model", 18)
 need("the reference maps Hermes effort to --reasoning", hm_ser,
      "Pass `--reasoning low` for a `light` effort or `--reasoning xhigh` for `deep`, and omit it for `standard`", 18)
 need("the reference says the Hermes run budget is not the hard bound", hm_ser,
@@ -775,7 +780,11 @@ need("take-it routes Hermes to the serial binding with the review pre-claim stop
 need("the reference runs the Hermes guard as a background terminal process and waits on its session", hm_ser,
      'runs the guard command as a background `terminal` process with `background: true` and `notify: true`, never as a foreground call (whose default deadline is 180 seconds), and waits on the returned `session_id` with `process_manage` `action: "wait"` until the supervisor exits', 18)
 need("the reference limits the Hermes binding to a trusted checkout and prompt", hm_ser,
-     "Use this binding only for a trusted checkout and worker prompt: the Hermes worker runs with the operator's ambient Hermes profile (its `config.yaml`, `.env` provider credentials, memory, `SOUL.md`, plugins, MCP servers and shell hooks), the default toolsets (the command passes no `-t` restriction) on the `local` terminal backend, which is not a sandbox, no secret guard and an approval posture that was never observed running", 18)
+     "Use this binding only for a trusted checkout and worker prompt: the Hermes worker runs with the operator's ambient Hermes profile (its `config.yaml`, `.env` provider credentials, memory, `SOUL.md`, plugins, MCP servers and shell hooks), the default toolsets (the command passes no `-t` restriction) on whatever terminal backend the profile names (`local`, which is not a sandbox, by default; docker, ssh and modal were not checked), no secret guard and an approval posture that was never observed running", 18)
+need("the reference pins the Hermes trusted-prompt clause", hm_ser,
+     "`gh` was not checked), against a prompt built from issue text that anyone can write on a public repository", 18)
+need("the reference carves Hermes out of the no-background rule in step 3", hm_ser,
+     "except on Hermes, which follows the Hermes paragraph above and runs the guard as a background `terminal` process", 18)
 need("the reference says nothing structural stops a Hermes worker launching sub-agents", hm_ser,
      "Nothing structural stops it from launching sub-agents (whether the default toolsets expose `delegate_task` was not checked)", 18)
 need("the spike doc states the same Hermes review contract", DOC_RAW,
@@ -1417,6 +1426,38 @@ expect_fail "M134 spike doc hides that Hermes send-it can merge unreviewed" "$d"
 d=$(make_copy m135)
 mutate "$d/docs/HARNESS-PORTABILITY.md" 'no loader for `agents/*.md`' 'every reviewer agent' || bad "M135: mutation did not apply"
 expect_fail "M135 spike doc claims Hermes loads review agents" "$d" 'records that Hermes loads no review agents'
+
+d=$(make_copy m136)
+mutate "$d/$RF" 'before any claim, and neither is ever repaired by `hermes setup`' 'after the claim, and neither is ever repaired by `hermes setup`' || bad "M136: mutation did not apply"
+expect_fail "M136 Hermes pre-claim timing of the stops rewritten" "$d" 'never repairs a Hermes runner'
+
+d=$(make_copy m137)
+mutate "$d/$RF" 'any claim, and neither is ever repaired by `pi auth`' 'the claim is made, and neither is ever repaired by `pi auth`' || bad "M137: mutation did not apply"
+expect_fail "M137 Pi pre-claim timing of the stops rewritten" "$d" 'never repairs Pi by logging in or writing settings'
+
+d=$(make_copy m138)
+mutate "$d/$RF" 'Both stop before any claim, and neither is ever repaired' 'Both stop after the claim, and neither is ever repaired' || bad "M138: mutation did not apply"
+expect_fail "M138 OpenClaw pre-claim timing of the stops rewritten" "$d" 'never repairs an OpenClaw runner'
+
+d=$(make_copy m139)
+mutate "$d/$RF" 'except on Hermes, which follows the' 'including on Hermes, which follows the' || bad "M139: mutation did not apply"
+expect_fail "M139 Hermes carve-out removed from the step 3 no-background rule" "$d" 'carves Hermes out of the no-background rule'
+
+d=$(make_copy m140)
+mutate "$d/$RF" 'on whatever terminal backend the profile names' 'on the `local` terminal backend, never' || bad "M140: mutation did not apply"
+expect_fail "M140 Hermes caveat claims a pinned local backend" "$d" 'limits the Hermes binding to a trusted checkout'
+
+d=$(make_copy m141)
+mutate "$d/$RF" 'a prompt built from issue text that anyone can write on a public repository. Nothing structural' 'a prompt written by the operator. Nothing structural' || bad "M141: mutation did not apply"
+expect_fail "M141 Hermes trusted-prompt clause removed" "$d" 'pins the Hermes trusted-prompt clause'
+
+d=$(make_copy m142)
+mutate "$d/$RF" '--run-budget 14400' '--run-budget 60' || bad "M142: mutation did not apply"
+expect_fail "M142 Hermes run budget changed" "$d" 'runs the Hermes worker under the checkout guard'
+
+d=$(make_copy m143)
+mutate "$d/$RF" '-m "$HERMES_MODEL" --run-budget' '--run-budget' || bad "M143: mutation did not apply"
+expect_fail "M143 Hermes model flag dropped" "$d" 'runs the Hermes worker under the checkout guard'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

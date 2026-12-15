@@ -334,7 +334,8 @@ supervisor exits.
 Use this binding only for a trusted checkout and worker prompt: the Hermes worker runs with the
 operator's ambient Hermes profile (its `config.yaml`, `.env` provider credentials, memory,
 `SOUL.md`, plugins, MCP servers and shell hooks), the default toolsets (the command passes no `-t`
-restriction) on the `local` terminal backend, which is not a sandbox, no secret guard and an approval
+restriction) on whatever terminal backend the profile names (`local`, which is not a sandbox, by
+default; docker, ssh and modal were not checked), no secret guard and an approval
 posture that was never observed running (`approvals.single_query_mode` defaults to `deny` for a
 command Hermes flags as dangerous, and whether it flags `git push` or `gh` was not checked), against
 a prompt built from issue text that anyone can write on a public repository. Nothing structural
@@ -371,7 +372,8 @@ checked), so the "never launch subagents" prompt rule is its only containment.
 3. For recovery, confirm the existing reservation's `started` durable write immediately before
    this one launch, with `recovery_used=1` unchanged. The launcher records ownership before
    child mutation and supervises the actual process group. Use the foreground command and wait
-   for its actual return; do not impose a shorter outer tool timeout or background it. On omp,
+   for its actual return; do not impose a shorter outer tool timeout or background it, except on Hermes, which follows the
+   Hermes paragraph above and runs the guard as a background `terminal` process. On omp,
    make the bash tool call that runs it with `timeout: 0`: omp's default 300s deadline (any
    other value is capped at 3600s) would kill the supervisor mid-run, leaving its worker, which
    runs in a session of its own, writing unsupervised and the guard unresolved. The guard's
