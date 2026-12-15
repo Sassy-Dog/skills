@@ -798,7 +798,7 @@ successful tick. Await actual process termination, not a PR, RESULT or terminal-
 The durable guard survives timeout, coordinator interruption and uncertain child termination;
 a later tick cannot reconcile underneath it. `max_in_flight: 1` alone provides no such protection.
 On Codex use the same guard timeout, and check runner availability and the configured review
-site before claiming.
+site before claiming. On Pi stop before claiming with `unattended serial unverified on Pi` (the reference's Pi paragraph says why); `take-it` alone uses the Pi binding.
 If a Codex worker stops for quota, that launch consumes this tick's serial slot. Retain ownership
 and reserve recovery as pending, then end the tick. After quota resets, the same coordinator may
 start a continuation tick with the original token and authenticated pending reservation. Resume

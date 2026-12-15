@@ -114,13 +114,76 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for harness in ("Copilot CLI", "OpenCode", "Antigravity CLI", "Claude Code"):
             self.assertIn(f"PASS {harness}", result.stdout)
-        for harness in ("Codex", "OMP"):
+        for harness in ("Codex", "OMP", "Pi"):
             self.assertIn(f"SKIP {harness}", result.stdout)
         (self.temp / "copilot").write_text(f"#!{sys.executable}\nprint('[]')\n")
         result = self.run_tool(*args)
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL Copilot CLI", result.stderr)
         self.assertIn("PASS Claude Code", result.stdout)
+
+    def fake_pi(self, reply):
+        fake = self.temp / "pi"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "assert sys.argv[1:] == ['--mode', 'rpc', '--no-session', '--no-extensions']\n"
+            "for line in sys.stdin:\n"
+            "    message = json.loads(line)\n"
+            "    assert message['type'] == 'get_commands'\n"
+            "    print(json.dumps({'id': 'other', 'type': 'response'}), flush=True)\n"
+            f"    reply = json.loads({reply!r})\n"
+            "    reply['id'] = message['id']\n"
+            "    print(json.dumps(reply), flush=True)\n"
+        )
+        fake.chmod(0o755)
+
+    def test_pi_checks_skill_commands_against_the_catalog_paths(self):
+        source = SCRIPT.parents[1] / "skills"
+        paths = sorted(source.glob("*/SKILL.md"))
+        commands = [
+            {"name": f"skill:{p.parent.name}", "source": "skill",
+             "sourceInfo": {"path": str(p)}}
+            for p in paths
+        ]
+        # Extension and prompt-template commands are not skills and must be ignored.
+        commands.append({"name": "plan", "source": "extension", "sourceInfo": {"path": "x"}})
+        for scenario in ("all", "missing", "override", "rpc-error"):
+            with self.subTest(scenario=scenario):
+                entries = [command.copy() for command in commands]
+                reply = {"type": "response", "command": "get_commands", "success": True}
+                if scenario == "missing":
+                    entries = entries[1:]
+                if scenario == "override":
+                    entries[0]["sourceInfo"] = {"path": str(self.temp / "SKILL.md")}
+                if scenario == "rpc-error":
+                    reply.update(success=False, error="boom")
+                reply["data"] = {"commands": entries}
+                self.fake_pi(json.dumps(reply))
+                result = self.run_tool("verify", "--harness", "pi", "--cwd", str(self.temp))
+                if scenario == "all":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("PASS Pi discovered", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("FAIL Pi discovery", result.stderr)
+                    if scenario == "rpc-error":
+                        self.assertIn("boom", result.stderr)
+                    else:
+                        self.assertIn(paths[0].parent.name, result.stderr)
+
+    def test_verify_skips_without_pi(self):
+        result = self.run_tool("verify", "--harness", "pi")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP Pi discovery", result.stdout)
+
+    def test_pi_exiting_before_it_answers_fails(self):
+        fake = self.temp / "pi"
+        fake.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(0)\n")
+        fake.chmod(0o755)
+        result = self.run_tool("verify", "--harness", "pi", "--cwd", str(self.temp))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL Pi discovery", result.stderr)
 
     def test_export_copies_pinned_assets_and_preserves_existing_destination(self):
         (self.temp / "git").symlink_to(shutil.which("git"))

@@ -110,15 +110,15 @@ for worker isolation and workflow support.
 
 ## Shared catalog across harnesses
 
-Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode, and
-Antigravity. Claude Code uses the marketplace below. To check every available local
+Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode,
+Antigravity, and Pi. Claude Code uses the marketplace below. To check every available local
 harness from a consuming repository, run:
 
 ```bash
 python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-repo
 ```
 
-Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`,
+Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`, `pi`,
 or `claude`. Missing CLIs are skipped independently. The Claude Code check
 validates the marketplace checkout and its namespaced catalog. Antigravity's
 ACP discovery reports command names. Run `/skills` in `agy` to inspect the
@@ -153,6 +153,26 @@ for `agy` isolation confirmation (`Workspace: "share"`), bare-name review fan-ou
 bindings (`docs/MODEL-TIERS.md`), and recommended `~/.gemini/antigravity-cli/settings.json`
 sandbox permissions.
 
+### Pi
+
+Pi (`pi`, the `@earendil-works/pi-coding-agent` CLI) discovers `~/.agents/skills/` and
+`.agents/skills/` on its own, so the linked catalog above is all it needs:
+
+```bash
+python3 scripts/codex-skills.py verify --harness pi --cwd /path/to/consuming-repo
+```
+
+The verifier starts `pi --mode rpc --no-session --no-extensions`, asks for `get_commands` (no login
+and no model call) and checks each skill's reported path. Pi needs `node` on `PATH`. Pi 1.9.0 has no
+subagent tool, does not load `agents/*.md` and does not run either `hooks.json`, so it runs the
+skills but not the review fan-out or the secret guard. Only attended `take-it` uses Pi's supervised
+serial binding, and it stops before claiming with `review unavailable on Pi` unless `review_agent: skip`
+is configured. `dispatch-ready` stops before claiming with `unattended serial unverified on Pi`.
+`send-it` records `review: SKIPPED` and can merge unreviewed. See
+[Harness portability](docs/HARNESS-PORTABILITY.md#pi-pi-spike-results-748)
+for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
+for how it picks a model.
+
 ### Export for a hosted Copilot workspace
 
 Hosted workspaces need actual files in their checkout. From the skills repo,
@@ -173,9 +193,9 @@ before integrating the files. The exporter refuses an existing destination.
 
 ### Compatibility checks
 
-Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6, and
-Antigravity CLI 1.5.26. Copilot CLI discovered the pinned export and ran its bundled
-read-only scan. OpenCode loaded a skill and read its bundled script. Claude
+Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6,
+Antigravity CLI 1.5.26, and Pi 1.9.0 (all 23 skills, from a temporary link catalog).
+Copilot CLI discovered the pinned export and ran its bundled read-only scan. OpenCode loaded a skill and read its bundled script. Claude
 Code 2.1.339 exposed the full namespaced marketplace catalog in a session and
 read the same bundled script.
 

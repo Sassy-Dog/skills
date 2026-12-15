@@ -30,6 +30,11 @@
 # gate keyed on them would fail on prose or, worse, be loosened until it
 # checked nothing. The raw Google model column of the doc is documentation only,
 # while the `agy` `Model:` column is live and gated alongside Claude Code and omp.
+# Codex and Pi (#748) are deliberately absent: neither has a tier-shaped selector (Pi's
+# `--model` is an operator-chosen `provider/id`), so a binding cannot name a value for them
+# and the pattern is the three-harness form. A `pi:` entry added to a site would not match
+# it. What this gate therefore does NOT check is the Pi worker's model and `--thinking`
+# choice, which docs/MODEL-TIERS.md ("Configured-model harnesses") records as unmeasured.
 #
 # Seven properties, over every tracked Markdown file under skills/ and agents/
 # (6 also reads docs/ and the root AGENTS.md and README.md, and 2 also reads

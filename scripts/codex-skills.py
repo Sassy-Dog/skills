@@ -120,9 +120,25 @@ def antigravity_commands(agy, cwd):
                 return {command["name"] for command in update["availableCommands"]}
 
 
+def pi_commands(pi, cwd):
+    # Pi's RPC frames are {"id", "type"} requests and {"id", "type": "response"} replies,
+    # not JSON-RPC. get_commands needs no auth and makes no model call.
+    with rpc_process([pi, "--mode", "rpc", "--no-session", "--no-extensions"], cwd) as (
+        process, replies,
+    ):
+        process.stdin.write(json.dumps({"id": "1", "type": "get_commands"}) + "\n")
+        process.stdin.flush()
+        while True:
+            reply = receive(replies)
+            if reply.get("id") == "1" and reply.get("type") == "response":
+                if not reply.get("success"):
+                    raise RuntimeError(reply.get("error", "get_commands failed"))
+                return reply["data"]["commands"]
+
+
 HARNESSES = {
     "codex": "Codex", "omp": "OMP", "copilot": "Copilot CLI",
-    "opencode": "OpenCode", "agy": "Antigravity CLI", "claude": "Claude Code",
+    "opencode": "OpenCode", "agy": "Antigravity CLI", "pi": "Pi", "claude": "Claude Code",
 }
 
 
@@ -162,6 +178,10 @@ def read_catalog(harness, executable, cwd, source):
     if harness == "opencode":
         entry = json.loads(run_cli([executable, "debug", "skill"], cwd))
         return [(skill["name"], skill["location"]) for skill in entry], []
+    if harness == "pi":
+        rows = [(command["name"].removeprefix("skill:"), command["sourceInfo"]["path"])
+                for command in pi_commands(executable, cwd) if command["source"] == "skill"]
+        return rows, []
     report = json.loads(run_cli([executable, "plugin", "validate", "--json", str(source)], cwd))
     return [(name.removeprefix("sassy-dog:"), source / "skills" /
              name.removeprefix("sassy-dog:") / "SKILL.md")

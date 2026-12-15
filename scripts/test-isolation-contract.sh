@@ -114,6 +114,13 @@
 #      `checkout ownership <created_at>`; a coordinator never runs `abandon`. §7's wording is pinned
 #      whole by test-drain-terminal-states.sh; the SAME decisions are pinned here
 #      from §5's and the reference doc's side, so neither copy can drift alone.
+#  16. Pi (#748): no subagent tool and no worktree isolation, so §0 sends it to
+#      serial only (M89), a missing model stops before the claim (M90), the
+#      worker runs under checkout-guard.sh (M91), a Pi coordinator that can run
+#      no review stops before claiming unless `review_agent: skip` (M92, M95,
+#      M96), dispatch-ready never ticks on Pi because Pi's bash-tool deadline is
+#      unverified (M93, M94), and the spike doc says a Pi send-it run can merge
+#      with no review (M97). Pi's deadline itself is NOT checked: unverified.
 #
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
 # below, each mutant of which must FAIL FOR ITS OWN REASON after an unmutated
@@ -636,6 +643,32 @@ need("the reference tears down agy workers via manage_subagents", agy_ref,
      '`manage_subagents(Action: "kill", ConversationIds: [<agent_id>])`', 15)
 need("the reference documents bare-name plugin agents on agy", agy_ref,
      "exposes plugin agents under their **bare** names", 15)
+
+# 16. Pi (pi) has no isolation or subagent tool: serial only, behind the guard (#748)
+pi_ref = flatten(section(REF_RAW, "## 0. Which harness"))
+pi_ser = flatten(REF_RAW)
+need("the reference sends Pi to serial, never to a parallel probe", pi_ref,
+     "**Pi (`pi`)** (no subagent tool and no worktree isolation of its own): parallel isolation is unconfirmed.", 16)
+need("the reference stops a Pi run with no configured model before the claim", pi_ser,
+     "a missing selector is `serial runner model unresolved`", 16)
+need("the reference runs the Pi worker under the checkout guard", pi_ser,
+     'pi --print --no-session --tools read,write,edit,grep,find,ls,bash \\ --model "$PI_MODEL"', 16)
+need("the reference never repairs Pi by logging in or writing settings", pi_ser,
+     "neither is ever repaired by `pi auth`, `/login`, writing settings or inventing a model", 16)
+need("take-it routes Pi to the serial binding only", SKILL_RAW,
+     "On Pi (`pi`, no subagent tool) use the reference's Pi binding: serial only", 16)
+need("the reference stops a Pi coordinator before claiming unless review is skipped", pi_ser,
+     "Unless `review_agent: skip` is configured, stop before claiming with `review unavailable on Pi`", 16)
+need("the reference stops dispatch-ready on Pi before claiming", pi_ser,
+     "it stops before claiming with `unattended serial unverified on Pi`", 16)
+need("dispatch-ready stops on Pi before claiming", DR_RAW,
+     "On Pi stop before claiming with `unattended serial unverified on Pi`", 16)
+need("take-it's Pi sentence carries the review pre-claim stop", SKILL_RAW,
+     "it stops before claiming unless `review_agent: skip`", 16)
+need("the spike doc states the same Pi review contract", DOC_RAW,
+     "`take-it` on Pi stops **before claiming** with `review unavailable on Pi` unless", 16)
+need("the spike doc says a Pi send-it can merge with no review", DOC_RAW,
+     "**a Pi `send-it` run can merge with no review**", 16)
 need("repo-cleanup: any ownership other than free stops local mutation", rc,
      "Any other `ownership` (`held`, `active`, `unresolved`) stops all local mutation", 14)
 need("repo-cleanup: it never passes a token or runs abandon", rc,
@@ -654,7 +687,7 @@ PY
 
 # --- the real tree ------------------------------------------------------------
 if out=$(python3 "$CHECKER" "$ROOT" 2>&1); then
-    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (15 properties)"
+    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (16 properties)"
 else
     printf '%s\n' "$out" | while IFS= read -r line; do bad "$line"; done
 fi
@@ -1071,6 +1104,42 @@ expect_fail "M87 agy manage_subagents kill teardown removed" "$d" 'tears down ag
 d=$(make_copy m88)
 mutate "$d/$RF" 'exposes plugin agents under their **bare** names' 'exposes plugin agents under prefixed names' || bad "M88: mutation did not apply"
 expect_fail "M88 agy bare-name plugin agent rule removed" "$d" 'documents bare-name plugin agents on agy'
+
+d=$(make_copy m89)
+mutate "$d/$RF" 'worktree isolation of its own): parallel isolation is' 'worktree isolation of its own): run one probe, then dispatch in parallel, which is' || bad "M89: mutation did not apply"
+expect_fail "M89 Pi sent to a parallel probe in §0" "$d" 'sends Pi to serial, never to a parallel probe'
+
+d=$(make_copy m90)
+mutate "$d/$RF" 'a missing selector is `serial runner model unresolved`' 'a missing selector falls back to a default model' || bad "M90: mutation did not apply"
+expect_fail "M90 Pi no-model stop removed" "$d" 'stops a Pi run with no configured model'
+
+d=$(make_copy m91)
+mutate "$d/$RF" 'pi --print --no-session --tools read,write,edit,grep,find,ls,bash' 'pi --print --no-session --tools bash' || bad "M91: mutation did not apply"
+expect_fail "M91 Pi guard command reshaped" "$d" 'runs the Pi worker under the checkout guard'
+
+d=$(make_copy m92)
+mutate "$d/$RF" 'Unless `review_agent: skip` is configured, stop before claiming' 'A nested worker reviewer needs a stop' || bad "M92: mutation did not apply"
+expect_fail "M92 Pi review pre-claim stop removed from the reference" "$d" 'stops a Pi coordinator before claiming unless review is skipped'
+
+d=$(make_copy m93)
+mutate "$d/$RF" 'never runs on Pi: it stops before claiming' 'ticks on Pi: it proceeds' || bad "M93: mutation did not apply"
+expect_fail "M93 dispatch-ready Pi stop removed from the reference" "$d" 'stops dispatch-ready on Pi before claiming'
+
+d=$(make_copy m94)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'On Pi stop before claiming with `unattended serial unverified on Pi`' 'On Pi do the same' || bad "M94: mutation did not apply"
+expect_fail "M94 dispatch-ready Pi stop removed from its SKILL.md" "$d" 'dispatch-ready stops on Pi before claiming'
+
+d=$(make_copy m95)
+mutate "$d/skills/take-it/SKILL.md" 'it stops before claiming unless `review_agent: skip`' 'it runs' || bad "M95: mutation did not apply"
+expect_fail "M95 take-it Pi pre-claim review stop removed" "$d" "carries the review pre-claim stop"
+
+d=$(make_copy m96)
+mutate "$d/docs/HARNESS-PORTABILITY.md" '`take-it` on Pi stops **before claiming** with' '`take-it` on Pi holds after claiming with' || bad "M96: mutation did not apply"
+expect_fail "M96 spike doc reverts to the post-claim hold" "$d" 'states the same Pi review contract'
+
+d=$(make_copy m97)
+mutate "$d/docs/HARNESS-PORTABILITY.md" '**a Pi `send-it` run can merge with no review**' 'a Pi send-it run is held' || bad "M97: mutation did not apply"
+expect_fail "M97 spike doc hides that Pi send-it can merge unreviewed" "$d" 'a Pi send-it can merge with no review'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2
