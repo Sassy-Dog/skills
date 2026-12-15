@@ -148,7 +148,7 @@
 #      `review_agent: skip` (M126, M129), dispatch-ready never ticks on Hermes because the
 #      coordinator's `terminal` deadline is unverified (M127, M128), and the attended coordinator
 #      runs the guard as a background `terminal` process and waits on its session (M130). The
-#      trusted-checkout caveat names the ambient profile, default toolsets, local backend, no secret
+#      trusted-checkout caveat names the ambient profile, default toolsets, no secret
 #      guard and unobserved approvals (M131) and says nothing structural stops sub-agent launching
 #      (M132). The spike doc says take-it stops before claiming (M133), that a Hermes send-it can
 #      merge with no review (M134) and that Hermes has no `agents/*.md` loader (M135). The stops' timing
