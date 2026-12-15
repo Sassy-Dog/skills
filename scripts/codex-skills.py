@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -154,18 +155,47 @@ def openclaw_rows(openclaw, cwd, source):
         return list(pool.map(resolve, names))
 
 
+def hermes_rows(hermes, cwd, source):
+    # `skills list` has no --json and prints no path: it is a Rich table of Name, Category, Source,
+    # Trust, Status. A narrow terminal truncates cells with an ellipsis, so the table is requested at
+    # 400 columns and a surviving ellipsis is a failure, never a guess. The listing is also the only
+    # evidence: Source says local, external, project or create_dir (a builtin or hub entry is a different skill
+    # of the same name), but a stale copy under the same name cannot be told from the linked
+    # checkout, so each accepted row is paired with the catalog's own path, not an observed one.
+    # Side effect: `hermes skills list` is not read-only. It runs Hermes's home maintenance against
+    # the profile in HERMES_HOME (the operator's real one unless it is overridden) and can fetch
+    # Hermes's plugin catalog over HTTPS. What it rewrites on an initialised profile was not measured.
+    table = run_cli([hermes, "skills", "list"], cwd, timeout=60,
+                    env=dict(os.environ, COLUMNS="400", NO_COLOR="1"))
+    lines = [line.strip() for line in table.splitlines()]
+    if not any(line.startswith("\u2503") and "Name" in line and "Status" in line for line in lines):
+        raise RuntimeError("hermes skills list printed no skills table")
+    rows = []
+    for line in lines:
+        if not line.startswith("\u2502"):
+            continue
+        if "\u2026" in line:
+            raise RuntimeError("hermes skills list output is truncated")
+        cells = [cell.strip() for cell in line.strip("\u2502").split("\u2502")]
+        if len(cells) == 5 and cells[4].startswith("enabled") and cells[2] in (
+            "local", "external", "project", "create_dir",
+        ):
+            rows.append((cells[0], source / "skills" / cells[0] / "SKILL.md"))
+    return rows
+
+
 HARNESSES = {
     "codex": "Codex", "omp": "OMP", "copilot": "Copilot CLI",
     "opencode": "OpenCode", "agy": "Antigravity CLI", "pi": "Pi", "openclaw": "OpenClaw",
-    "claude": "Claude Code",
+    "hermes": "Hermes Agent", "claude": "Claude Code",
 }
 
 
-def run_cli(command, cwd, timeout=30, decode=True):
+def run_cli(command, cwd, timeout=30, decode=True, env=None):
     # Some CLI builds exit before flushing large listings to a stdout pipe.
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(
-            command, cwd=cwd, stdout=output, stderr=subprocess.PIPE, timeout=timeout,
+            command, cwd=cwd, stdout=output, stderr=subprocess.PIPE, timeout=timeout, env=env,
         )
         if result.returncode:
             detail = result.stderr.decode(errors="replace").strip()
@@ -203,6 +233,8 @@ def read_catalog(harness, executable, cwd, source):
         return rows, []
     if harness == "openclaw":
         return openclaw_rows(executable, cwd, source), []
+    if harness == "hermes":
+        return hermes_rows(executable, cwd, source), []
     report = json.loads(run_cli([executable, "plugin", "validate", "--json", str(source)], cwd))
     return [(name.removeprefix("sassy-dog:"), source / "skills" /
              name.removeprefix("sassy-dog:") / "SKILL.md")

@@ -136,6 +136,10 @@ path. On failed verification stop, preserve everything and report the guard and 
 - **OpenClaw (`openclaw`)** (its `sessions_spawn` can request `worktree: true`, but nothing here
   can confirm that without a model call): parallel isolation is unconfirmed. Go to "Fail closed"
   below and use the OpenClaw foreground binding for any permitted serial run.
+- **Hermes Agent (`hermes`)** (its `delegate_task` sub-agents can be given worktrees only by an
+  opt-in `delegation.worktree_isolation` setting, and nothing here can confirm that without a model
+  call): parallel isolation is unconfirmed. Go to "Fail closed" below and use the Hermes foreground
+  binding for any permitted serial run.
 - **Anything else:** isolation is **unconfirmed**. Go to "Fail closed" below.
 
 ## 1. Read the three settings (omp)
@@ -298,6 +302,46 @@ from issue text that anyone can write on a public repository. Nothing structural
 launching sub-agents (whether that profile includes `sessions_spawn` was not checked), so the
 "never launch subagents" prompt rule is its only containment.
 
+**Hermes.** Hermes Agent 1.0.4 gives each `delegate_task` sub-agent its own conversation and terminal
+session, and it shares the parent's checkout unless the operator has set
+`delegation.worktree_isolation: true`. That setting is off by default, falls back to the shared
+workspace without a message when worktree creation fails, and would branch
+`hermes-subagent/subagent-<id>` rather than the assigned branch. None of that was observed running
+(no model was configured), so no parallel dispatch is confirmed and none is shipped. A worker runs
+only through the foreground runner below, one issue at a time. Before claiming, run
+`command -v hermes` and resolve the model: `hermes config get model.default` must print a model
+name, which is retained as `HERMES_MODEL`. A `hermes` absent from `PATH` is `serial runner
+unavailable`; an unset or failing read (it exits 1 with `Config key not set`) is `serial runner model
+unresolved`. Both stop
+before any claim, and neither is ever repaired by `hermes setup`, `hermes config set`, `hermes auth`,
+`hermes model` or inventing a model. Hermes has no tier-to-model table (`docs/MODEL-TIERS.md`,
+"Configured-model harnesses"): the worker runs on the operator's configured model whatever tier the
+dispatch site names. Pass `--reasoning low` for a `light` effort or `--reasoning xhigh` for `deep`,
+and omit it for `standard`. Hermes's `--run-budget` is a wall-clock budget that asks the agent to
+wrap up at 80 percent of it, and whether it ends a run was not measured, so the binding passes it and
+the guard's longer `--timeout` is the only hard bound. Hermes does not load `agents/*.md` (its source
+has no loader for them and skips a `.claude-plugin` directory as another harness's manifest), so a
+Hermes coordinator can run no configured review at either site. Unless `review_agent: skip` is
+configured, stop before claiming with `review unavailable on Hermes`: otherwise it would claim, open
+a PR and always land in the `SKIPPED` hold. `dispatch-ready` never runs on Hermes: it stops before
+claiming with `unattended serial unverified on Hermes`, because the coordinator's `terminal` tool
+deadline and background handling were read in its source and never run, and a deadline that kills the
+supervisor mid-run leaves the worker unsupervised under `/loop`. Hermes stays attended `take-it`
+only. There the coordinator runs the guard command as a background `terminal` process with
+`background: true` and `notify: true`, never as a foreground call (whose default deadline is 180
+seconds), and waits on the returned `session_id` with `process_manage` `action: "wait"` until the
+supervisor exits.
+Use this binding only for a trusted checkout and worker prompt: the Hermes worker runs with the
+operator's ambient Hermes profile (its `config.yaml`, `.env` provider credentials, memory,
+`SOUL.md`, plugins, MCP servers and shell hooks), the default toolsets (the command passes no `-t`
+restriction) on whatever terminal backend the profile names (`local`, which is not a sandbox, by
+default; docker, ssh and modal were not checked), no secret guard and an approval
+posture that was never observed running (`approvals.single_query_mode` defaults to `deny` for a
+command Hermes flags as dangerous, and whether it flags `git push` or `gh` was not checked), against
+a prompt built from issue text that anyone can write on a public repository. Nothing structural
+stops it from launching sub-agents (whether the default toolsets expose `delegate_task` was not
+checked), so the "never launch subagents" prompt rule is its only containment.
+
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the
    previous launch and push as below. dispatch-ready never launches a second issue this tick.
@@ -328,7 +372,8 @@ launching sub-agents (whether that profile includes `sessions_spawn` was not che
 3. For recovery, confirm the existing reservation's `started` durable write immediately before
    this one launch, with `recovery_used=1` unchanged. The launcher records ownership before
    child mutation and supervises the actual process group. Use the foreground command and wait
-   for its actual return; do not impose a shorter outer tool timeout or background it. On omp,
+   for its actual return; do not impose a shorter outer tool timeout or background it, except on Hermes, which follows the
+   Hermes paragraph above and runs the guard as a background `terminal` process. On omp,
    make the bash tool call that runs it with `timeout: 0`: omp's default 300s deadline (any
    other value is capped at 3600s) would kill the supervisor mid-run, leaving its worker, which
    runs in a session of its own, writing unsupervised and the guard unresolved. The guard's
@@ -361,6 +406,17 @@ launching sub-agents (whether that profile includes `sessions_spawn` was not che
      --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" --timeout 14700 -- \
      openclaw agent exec --cwd "$CHECKOUT" --message-file "$WORKER_PROMPT" \
        --model "$OPENCLAW_MODEL" --timeout 14400
+   ```
+
+   On Hermes use the same guard with the Hermes binding. The guard supplies an empty standard input,
+   so the prompt is read from the saved file; a failed run exits 1, which the guard reports as
+   `worker-failed`. Pass the guard a `--timeout` longer than Hermes's own run budget:
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
+     --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" --timeout 14700 -- \
+     hermes chat --oneshot -Q --in "$CHECKOUT" --query-file "$WORKER_PROMPT" \
+       -m "$HERMES_MODEL" --run-budget 14400
    ```
 
    On Codex use this same guard with the Codex binding:

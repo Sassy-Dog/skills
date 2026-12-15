@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 
 SCRIPT = Path(__file__).resolve().with_name("codex-skills.py")
@@ -114,7 +115,7 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for harness in ("Copilot CLI", "OpenCode", "Antigravity CLI", "Claude Code"):
             self.assertIn(f"PASS {harness}", result.stdout)
-        for harness in ("Codex", "OMP", "Pi", "OpenClaw"):
+        for harness in ("Codex", "OMP", "Pi", "OpenClaw", "Hermes Agent"):
             self.assertIn(f"SKIP {harness}", result.stdout)
         (self.temp / "copilot").write_text(f"#!{sys.executable}\nprint('[]')\n")
         result = self.run_tool(*args)
@@ -254,6 +255,90 @@ class CodexSkillsTest(unittest.TestCase):
         result = self.run_tool("verify", "--harness", "openclaw", "--cwd", str(self.temp))
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL OpenClaw discovery", result.stderr)
+
+    def fake_hermes(self, rows, header=True, fail=False, always_cut=False, stray=False):
+        # Rows are (name, source, status). Like Rich, the fake cuts every cell with an ellipsis
+        # when COLUMNS is narrower than 200, so a caller that does not ask for width gets a
+        # truncated table, which `verify` must reject.
+        fake = self.temp / "hermes"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"rows, header, fail = json.loads({json.dumps(rows)!r}), {header!r}, {fail!r}\n"
+            f"always_cut, stray = {always_cut!r}, {stray!r}\n"
+            "assert sys.argv[1:] == ['skills', 'list'], sys.argv\n"
+            "if fail:\n"
+            "    print('boom', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "cut = (lambda v: v[:3] + '\\u2026') if always_cut or int(os.environ.get('COLUMNS', '80')) < 200 else str\n"
+            "if header:\n"
+            "    print('\\u2503 Name \\u2503 Category \\u2503 Source \\u2503 Trust \\u2503 Status \\u2503')\n"
+            "for name, source, status in rows:\n"
+            "    cells = [cut(name), '', cut(source), 'local', cut(status)]\n"
+            "    print('\\u2502 ' + ' \\u2502 '.join(cells) + ' \\u2502')\n"
+            "if stray:\n"
+            "    print('\\u2502 a wrapped note line \\u2502')\n"
+            "print(len(rows), 'local')\n"
+        )
+        fake.chmod(0o755)
+
+    def test_hermes_checks_listed_skills_against_the_catalog(self):
+        names = sorted(p.parent.name for p in (SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))
+        for scenario in ("all", "missing", "disabled", "builtin", "truncated", "no-table",
+                         "list-error", "bundled-extra", "stray-line", "hub", "zero-rows", "sources"):
+            with self.subTest(scenario=scenario):
+                rows = [[name, "external", "enabled"] for name in names]
+                # A Hermes builtin that is not in the catalog must be ignored.
+                rows.append(["apple-notes", "local", "enabled"])
+                header, fail, always_cut = True, False, scenario == "truncated"
+                if scenario == "missing":
+                    rows = rows[1:]
+                if scenario == "disabled":
+                    rows[0][2] = "disabled"
+                if scenario == "builtin":
+                    rows[0][1] = "builtin"
+                if scenario == "hub":
+                    rows[0][1] = "skills-sh"
+                if scenario == "zero-rows":
+                    rows = []
+                if scenario == "sources":
+                    rows[0][1], rows[1][1] = "project", "create_dir"
+                if scenario == "no-table":
+                    header = False
+                if scenario == "list-error":
+                    fail = True
+                if scenario == "bundled-extra":
+                    rows.append([names[0], "builtin", "enabled"])
+                self.fake_hermes(rows, header, fail, always_cut, scenario == "stray-line")
+                result = self.run_tool("verify", "--harness", "hermes", "--cwd", str(self.temp))
+                if scenario in ("all", "bundled-extra", "stray-line", "sources"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("PASS Hermes Agent discovered", result.stdout)
+                    continue
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("FAIL Hermes Agent discovery", result.stderr)
+                if scenario in ("missing", "disabled", "builtin", "hub", "zero-rows"):
+                    self.assertIn(names[0], result.stderr)
+                elif scenario == "truncated":
+                    self.assertIn("truncated", result.stderr)
+                elif scenario == "no-table":
+                    self.assertIn("no skills table", result.stderr)
+                elif scenario == "list-error":
+                    self.assertIn("boom", result.stderr)
+
+    def test_hermes_asks_for_a_wide_table(self):
+        names = sorted(p.parent.name for p in (SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))
+        self.fake_hermes([[name, "local", "enabled"] for name in names])
+        # The fake cuts cells when COLUMNS is under 200, so an ambient wide COLUMNS must not leak in.
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("COLUMNS", None)
+            result = self.run_tool("verify", "--harness", "hermes", "--cwd", str(self.temp))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_verify_skips_without_hermes(self):
+        result = self.run_tool("verify", "--harness", "hermes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP Hermes Agent discovery", result.stdout)
 
     def test_export_copies_pinned_assets_and_preserves_existing_destination(self):
         (self.temp / "git").symlink_to(shutil.which("git"))

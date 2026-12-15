@@ -34,8 +34,9 @@ requiring `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and on **Antigravity 
 `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, delegating to `bash-secret-guard.py`'s
 `analyze()` on `run_command` tool calls when installed as an Antigravity plugin via
 `.antigravity-plugin/plugin.json`). No other harness has been tested to load either hook file, so on
-`omp`, Codex, Pi (see [Pi spike results](#pi-pi-spike-results-748)) or OpenClaw (see
-[OpenClaw spike results](#openclaw-openclaw-spike-results-749)) the guard enforces nothing and says
+`omp`, Codex, Pi (see [Pi spike results](#pi-pi-spike-results-748)), OpenClaw (see
+[OpenClaw spike results](#openclaw-openclaw-spike-results-749)) or Hermes Agent (see
+[Hermes spike results](#hermes-agent-hermes-spike-results-750)) the guard enforces nothing and says
 nothing.
 
 The argv wrapper (`hooks/shim/`, #670) is Layer 2 and has a harness precondition of its own. Claude
@@ -1942,6 +1943,156 @@ config get` prints it, exits 1 when unset). OpenClaw has no tier table, so there
   omp, Codex and Pi. Layer 2 (`hooks/shim`) is **unverified** on OpenClaw: the exec tool's environment
   was never observed and `agent exec` builds a temporary state directory per run, so even a `PATH`
   the operator sets for the agent's shell may not reach the worker.
+
+## Hermes Agent (`hermes`) spike results (#750)
+
+Run on 2026-12-15 on `mac-n87k` against Hermes Agent v1.0.4 (stable), the desktop app's bundled
+payload (`~/.local/bin/hermes` links into `/Applications/Hermes Agent.app`). Evidence is **observed**
+(a command was run and printed it), **source** (read in the bundled Python under
+`.../agent-payload/hermes-agent`, never executed) or **unverified**. Every probe ran with `HOME` and
+`HERMES_HOME` set to a throwaway directory (`HERMES_HOME` is the profile override: `get_hermes_home()`
+in `hermes_constants.py` reads it first), so the operator's real `~/.hermes` was neither read nor
+written. **No model was called.** The one `hermes chat` run used `env -i` with the throwaway home and
+no credentials and exited 1 with `Hermes isn't configured yet -- no API keys or providers found`
+before any request, which also showed `chat --oneshot -Q --in <dir> --query-file <file> -m <model>
+--reasoning <level> --run-budget <seconds>` all parse. Nothing below ran a worker.
+
+### Skill discovery (observed, with source)
+
+- Hermes reads **neither** `~/.agents/skills` nor `~/.claude/skills` on its own. Its search order
+  (source, `agent/skill_utils.py`, `get_skill_search_roots`) is: a *trusted* project's
+  `./.hermes/skills` and `./.agents/skills`; then `$HERMES_HOME/skills` (default `~/.hermes/skills`);
+  then `skills.create_dir`; then `skills.external_dirs` from `config.yaml`. Within one tier two
+  different skills with one name are refused as ambiguous, never guessed.
+- **Two routes were observed to list all 23 catalog skills**, in a throwaway home: 23 symlinks in
+  `$HERMES_HOME/skills` (source column `local`), and `skills.external_dirs: [~/.agents/skills]`
+  beside the catalog `scripts/codex-skills.py link` already populates (source column `external`;
+  `hermes config set skills.external_dirs '["~/.agents/skills"]'` wrote the same YAML list into an empty throwaway profile). **The
+  shipped route is `external_dirs`**: it reuses the one shared link set instead of a second one that
+  can drift, and it is a single operator-owned line in Hermes's own config that this repository never
+  writes. The trade-off is that the line lives in the operator's `config.yaml`, which no script here
+  edits.
+- **Project-local discovery is not a route.** A repository's own `.agents/skills` loads only after the
+  operator runs `hermes skills trust` for that repository (an entry in `skills.trusted_project_dirs`,
+  per repository, operator-only), and then every skill is scanned by Hermes's `skills_guard` on each
+  content change, with a `dangerous` verdict quarantining it (source). Neither was run here.
+- **The curator does not manage the catalog by default.** Hermes's background curator touches only
+  skills carrying an explicit `created_by: agent` marker that Hermes's own `skill_manage` tool writes
+  (source: "never inferred from location"), and `hermes curator lock` blocks agent edits. Catalog skills
+  carry no marker. Hermes also treats skills under `external_dirs` as read-only to autonomous
+  maintenance, but that test resolves symlinks before comparing, so whether it still holds for a
+  symlinked catalog entry that resolves into the checkout is **unverified**.
+- **`hermes skills list` prints no path and has no `--json`** (observed): a Rich table of Name,
+  Category, Source, Trust and Status. `scripts/codex-skills.py verify --harness hermes` (and
+  `--harness all`) therefore parses that table, at 400 columns because a narrower terminal cuts cells
+  with an ellipsis and the verifier fails on one rather than guess. It passes a catalog skill only when
+  the table lists it as `enabled` from a `local`, `external`, `project` or `create_dir` source, so a
+  disabled skill, a builtin or hub skill of the same name, a skill the listing lacks and a table it
+  cannot find all fail. **What it cannot prove:** the path. A stale copy under the same name in
+  `~/.hermes/skills` is indistinguishable from the linked checkout, which `verify` on OMP, Codex,
+  Copilot and OpenClaw would catch. `scripts/test-codex-skills.py` covers, with a fake `hermes`, an
+  enabled `external`, `project` and `create_dir` source, a `disabled` row, a `builtin` and a `hub`
+  source, a missing skill, a header with no rows, a truncated table, no table, a failing run and a
+  stray wrapped line (a timeout is not covered), and the real binary passed against the throwaway link catalog (23 skills) and failed
+  against an empty profile.
+- **`hermes skills list` is not read-only** (observed): in a fresh home it ran Hermes's home
+  maintenance, created state directories, a `skills/.hub` directory and logs, and fetched
+  `plugin-catalog.json` over HTTPS from `hermes-agent.nousresearch.com` (redirecting to
+  `nousresearch.github.io`) and registered the default plugins. On a profile that is already
+  initialised, what it rewrites was not measured. It makes no model call and needs no credentials.
+- **No frontmatter warning** was printed on stderr or recorded in `logs/errors.log` for any of the 23
+  skills (observed), so the frontmatter passes Hermes's loader.
+- **`${CLAUDE_PLUGIN_ROOT}` and `` !`...` `` lines (source, not run):** `agent/skill_preprocessing.py`
+  substitutes only `${HERMES_SKILL_DIR}` and `${HERMES_SESSION_ID}` and leaves any other token in
+  place, so `${CLAUDE_PLUGIN_ROOT}` reaches the model literally and the existing root-resolution
+  paragraph is what applies. `` !`cmd` `` snippets are expanded only when `skills.inline_shell: true`
+  (default false); off, the config line reaches the model unrun and the "Unrun config line" paragraph
+  applies. On, the snippet runs under `bash` with the **skill's own directory** as its working
+  directory, so `CONFIG_CWD` would print that directory and `NO_CONFIG`, which the "what the line
+  printed is unconfirmed until read at the root" paragraph exists to catch. Neither path was run.
+
+### Worker dispatch and isolation
+
+- **Source:** the `delegate_task` tool gives each sub-agent its own conversation and terminal session
+  and its own toolset, **not** its own checkout. `delegation.worktree_isolation` (default `false`)
+  makes each child a worktree off the parent's `HEAD` at `<repo>/.worktrees/subagent-<id>` on branch
+  `hermes-subagent/subagent-<id>`, adds an entry to the repository's `.gitignore`, applies only to the
+  local terminal backend, and **falls back silently to the shared workspace** when worktree
+  creation fails. The branch is not the issue branch `take-it` assigns. A separate top-level
+  `hermes --worktree` flag gives a *session* a worktree on `hermes/<name>` and removes it on exit
+  when it is clean.
+- **Unverified, because each needs a model:** that `worktree_isolation` actually isolates a worker,
+  that a worker can push an assigned branch from it, and its teardown. So no parallel dispatch is
+  confirmed. **One approach is shipped:** the supervised serial runner under `checkout-guard.sh`:
+  `hermes chat --oneshot -Q --in "$CHECKOUT" --query-file "$WORKER_PROMPT" -m "$HERMES_MODEL"
+  --run-budget 14400` behind a guard `--timeout 14700`, in
+  `skills/take-it/references/isolation-confirmation.md`. The reference carries the whole contract;
+  this section only records what was measured.
+- **Observed:** `hermes config get model.default` prints the value, or `Config key not set: ...` and
+  exits 1. The binding stops before the claim on either an absent `hermes` or an unreadable value,
+  and a profile that spells the model another way (a bare `model:` string) stops there too, which
+  fails closed.
+- **Observed:** the guard-facing contract of a failed run is exit 1 (`no API keys or providers`).
+  **Source:** `--run-budget` is a wall-clock budget that gives the agent a wrap-up notice at 80
+  percent of it and caps provider stale timeouts; `--help` calls it "a hard ceiling" but whether it
+  ends a run was not measured, so the guard's longer `--timeout` is the hard bound.
+- **Source:** the terminal tool's foreground deadline defaults to 180 seconds (`terminal.timeout`),
+  and a longer foreground request is promoted to a tracked background process. A worker's own
+  `bash scripts/preflight.sh` therefore depends on that promotion or on an explicit longer
+  `timeout`; whether the worker does that unprompted is **unverified**.
+- **Coordinator deadline (source, not run):** the `terminal` tool takes `background: true` and
+  `notify: true` and hands back a `session_id` that `process_manage` with `action: "wait"` blocks
+  on. Hence one contract per skill, matching Pi's and OpenClaw's:
+  - `take-it` on Hermes stops **before claiming** with `review unavailable on Hermes` unless
+    `review_agent: skip` is configured (then no review is expected and it proceeds). It runs the guard
+    as a background `terminal` process and waits on its session.
+  - `dispatch-ready` never runs on Hermes: it stops before claiming with
+    `unattended serial unverified on Hermes`, because that background-and-wait rule was never run.
+  - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and carries
+    on (`skills/send-it/SKILL.md`), so **a Hermes `send-it` run can merge with no review**. Run
+    review from a Claude Code, omp or `agy` coordinator.
+- **What the serial worker gets (the trusted-checkout caveat):** the operator's ambient profile
+  (`config.yaml`, `.env` provider credentials, memory, `SOUL.md`, plugins, MCP servers, shell hooks),
+  the default toolsets (the command passes no `-t`), and the terminal backend the profile names, whose
+  shipped default `local` is not a sandbox. In `-q` mode Hermes decides dangerous commands by
+  `approvals.single_query_mode`, default `deny`: a command its detector flags is refused rather than
+  prompted. Whether `git push`, `gh pr create` or `bash scripts/preflight.sh` is flagged was **not
+  checked**, so whether an unattended worker can push at all is **unverified**. `delegation.max_spawn_depth`
+  defaults to 1, which keeps a `delegate_task` child from delegating again, but nothing restricts the
+  worker itself; whether its default toolsets expose `delegate_task` is **unverified**. AGENTS.md in
+  the checkout is injected into the run (`--ignore-rules` would drop it).
+
+### Review agents
+
+Hermes sub-agents are real (`delegate_task`, with `delegation.model`, `delegation.provider` and a
+per-task `model_map` backend), but there is no loader for `agents/*.md` in its source, and its plugin
+discovery skips a `.claude-plugin` directory as another harness's manifest, so this repository is not
+a Hermes plugin and exposes no `pr-review-orchestrator` or `*-reviewer`. The fan-out these skills
+specify (named agents, one returned report each) is therefore not available, and a coordinator there
+can run no configured review. A documented Hermes reviewer remains future work. `hermes plugins` was
+not run.
+
+### Model and effort mapping
+
+`hermes chat -m <model>` and `--reasoning none|minimal|low|medium|high|xhigh|max|ultra` exist
+(observed in `--help`), the configured default is `model.default` (with `model.provider`), and
+children can be pinned by `delegation.model`. Hermes has no tier table, so there is no
+`docs/MODEL-TIERS.md` column and no inline binding: see its "Configured-model harnesses" section.
+
+### Hooks and the secret guard
+
+- Hermes reads **its own** shell hooks from the `hooks:` section of `config.yaml` (`hermes hooks
+  list|test|doctor`), each gated by a first-use consent allowlist. `pre_tool_call` can block: exit
+  code 2, or JSON `{"decision"|"action": "block"}`, with `fail_closed` available (source). The stdin
+  payload is `{hook_event_name, tool_name, tool_input, session_id, cwd, extra}` with Hermes's own tool
+  names and argument shapes, so `hooks/hooks.json` (a Claude Code plugin file) is not read and a
+  guard keyed on `Bash` would not match Hermes's `terminal` tool without adapting it. None is built
+  here, and nothing under `hooks/` changed; that is future work, not part of #750. The payload shape
+  was read, not fed to the existing guard.
+- **Consequence:** on Hermes the PreToolUse secret guard enforces nothing and says nothing, as on omp,
+  Codex, Pi and OpenClaw. Layer 2 (`hooks/shim`) is **unverified** on Hermes: the terminal tool's
+  environment was never observed, and `terminal.home_mode` and the `client_env_passthrough` list decide
+  what a tool subprocess inherits, so a `PATH` the operator sets may not reach the worker.
 
 ## Not read
 
