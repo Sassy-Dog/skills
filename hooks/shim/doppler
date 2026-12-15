@@ -11,7 +11,8 @@
 # hooks/doppler-wrapper.py for what it decides and what it cannot see.
 #
 # Exit codes: the real CLI's own when the call is allowed (this script `exec`s it, so stdin, stdout and
-# stderr are the real CLI's); 126 for a refusal (the reason is on stderr); 127 when no real CLI is on PATH
+# stderr are the real CLI's); 126 for a refusal (the reason is on stderr; also a directory as stdout or
+# stderr); 2 for the wrapper's own subcommand given a directory as stdin; 127 when no real CLI is on PATH
 # below this one. Every way the classifier cannot give a verdict FAILS OPEN, said on stderr, exactly as
 # the text hook does: python3 missing, the classifier file missing or unreadable, a classifier crash.
 set -u
@@ -57,12 +58,26 @@ if [ -z "$self_dir" ] || [ ! -f "$py" ] || [ ! -r "$py" ]; then
     exec "$real" "$@"
 fi
 
-python3 -I -X utf8 "$py" classify "$real" "$@"
+# Python exits 1 at startup when stdin, stdout or stderr is a directory (`< /tmp`, `1</tmp`, `2</tmp`), which
+# this script would read as a classifier crash and FAIL OPEN with the real CLI's output unchecked. The
+# classifier decides by fstat on fd 1 and fd 2, so those two cannot be redirected for it: a directory on either
+# is refused here (126, never fail open). The classifier never reads stdin, so it gets /dev/null; the wrapper's
+# own subcommands read the value from stdin, so a directory there is refused in words (2) before Python aborts.
+if [ -d /dev/stdout ] || [ -d /dev/stderr ]; then
+    echo "doppler-wrapper: BLOCKED. stdout or stderr is a directory, which the classifier cannot inspect; nothing was run" >&2
+    exit 126
+fi
+python3 -I -X utf8 "$py" classify "$real" "$@" </dev/null
 rc=$?
 case "$rc" in
     0) exec "$real" "$@" ;;
     3) exit 126 ;;
-    4) exec python3 -I -X utf8 "$py" gh-secret-set "$real" "$@" ;;
+    4)
+        if [ -d /dev/stdin ]; then
+            echo "doppler-wrapper: cannot read the value from stdin (a directory); nothing was changed" >&2
+            exit 2
+        fi
+        exec python3 -I -X utf8 "$py" action "$real" "$@" ;;
     *)
         echo "doppler-wrapper: classifier crashed (exit $rc); command NOT checked (fail open)" >&2
         exec "$real" "$@" ;;

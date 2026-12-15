@@ -12,9 +12,21 @@ Two modes, one process each (the entry point reads the exit code):
                              4 "this is the wrapper's own subcommand, run it". Any other exit, or a
                              missing python3 or file, is a crash and the entry point FAILS OPEN, loudly,
                              as the hook does.
-  gh-secret-set REAL ARGV... performs `sassydog-gh-secret-set`: runs the real `secrets get NAME
-                             --plain`, holds the value in memory, feeds it to `gh secret set NAME` on gh's
-                             stdin. Its failure paths exit non-zero and never set a secret.
+  action REAL ARGV...        performs one of the wrapper's own subcommands (what exit 4 means):
+                             `sassydog-gh-secret-set` runs the real `secrets get NAME --plain`, holds the
+                             value in memory, feeds it to `gh secret set NAME` on gh's stdin; its failure
+                             paths exit non-zero and never set a secret.
+                             `sassydog-secret-set NAME [-p P] [-c C]` (#755) reads the value from its own
+                             stdin, runs the real `secrets set NAME` with it on the CLI's stdin and stdout on
+                             /dev/null, CAPTURES the CLI's stderr and prints it with every occurrence of the
+                             value (and of each line of it) replaced by `[redacted]`, so a failed write says
+                             why; a fail-closed backstop withholds the whole message when part of the value
+                             still shows. Success prints one line and nothing else. The exit status is the
+                             CLI's; a CLI killed by a signal gives 1; an empty value gives 1, and a closed
+                             stdin is read as an empty value (1); a directory, a terminal or an unreadable
+                             stdin gives 2. In every case nothing is set.
+                             `sassydog-secret-delete NAME [-p P] [-c C]` runs `secrets delete NAME --yes`
+                             with stdout discarded (it prints the remaining table) and stderr passed on.
 
 The allow list is the text guard's, not a copy: the flag tables, parse_global, parse_args,
 run_head_ok, bootstrap_toks_ok and allowed_simple are imported from bash-secret-guard.py. What is NEW
@@ -60,11 +72,24 @@ NOT covered, named so nothing here reads as a claim of more:
     env)"`, `... | cat`): allowed, because the shape is the one the plugin's own config emits;
   - a child of `run` printing its own environment (`run -- env`): the child decides;
   - everything the text guard names as out of scope (a symlink rename, an on-disk script, a redirected
-    file read back).
+    file read back);
+  - the shim refuses a directory as stdout or stderr (Python cannot start with one, which would otherwise read
+    as a crash and fail open). Any OTHER descriptor state that makes Python exit 1 at startup is not
+    measured here and still fails open, loudly;
+  - the redaction in `sassydog-secret-set` removes, from raw bytes, the value, its stripped form and each
+    non-empty line, each also as Python JSON, Go encoding/json (with the < > & U+2028 U+2029 escapes) and Go
+    %q. A backstop then withholds the CLI's whole stderr when any 8-byte window of a raw line (the whole
+    line when shorter) survives. Still uncaught: an encoding such as base64 or percent-encoding; a
+    fragment shorter than the window of a line longer than the window; characters Go's %q escapes that
+    _go_quote leaves as-is (non-printable Unicode such as U+00A0 or U+200B, written as a \\u escape); the
+    control-character spelling of older Go encoding/json versions; and fragments of an escaped spelling,
+    which the raw-byte window backstop does not test (it looks for raw bytes only); the real CLI is not known to echo
+    values in its errors, and the fake used by the gate echoes text.
 """
 
 import importlib.util
 import fcntl
+import json
 import os
 import re
 import stat
@@ -170,12 +195,22 @@ def gh_set_form(g, toks):
     return g.parse_gh_secret_set(toks, p[0] + 1)
 
 
+def secret_form(g, toks):
+    """(subcommand, doppler flags, NAME) when toks is `sassydog-secret-set|delete NAME [-p P] [-c C]`, else None."""
+    p = g.parse_global(toks)
+    if p is None or p[0] >= len(toks) or toks[p[0]] not in (g.SECRET_SET_SUB, g.SECRET_DEL_SUB):
+        return None
+    parsed = g.parse_secret_wrapper(toks, p[0] + 1)
+    # The global flags that stood before the subcommand are kept: they belong before `secrets` on the real call.
+    return None if parsed is None else (toks[p[0]], dict(p[1], **parsed[0]), parsed[1])
+
+
 def decide(g, argv, kind, err_devnull):
     """(code, reason): code 0 allow, DENY, or ACTION. `reason` explains a deny."""
     toks = ["doppler"] + argv
     if run_form(g, argv):
         return 0, ""
-    if gh_set_form(g, toks) is not None:
+    if gh_set_form(g, toks) is not None or secret_form(g, toks) is not None:
         return ACTION, ""
     if kind == "pipe" and g.bootstrap_toks_ok(toks):
         return 0, ""
@@ -286,12 +321,185 @@ def gh_secret_set(real, argv):
     return put.returncode
 
 
+REDACTED = b"[redacted]"
+
+
+WINDOW = 8
+_GO_Q = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v",
+         "\\": "\\\\", '"': '\\"'}
+_GO_HTML = (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"), (" ", "\\u2028"), (" ", "\\u2029"))
+
+
+def _go_quote(raw):
+    """The inside of Go's %q / strconv.Quote for `raw`: control bytes and invalid UTF-8 as \\xNN."""
+    out = []
+    for ch in raw.decode("utf-8", "surrogateescape"):
+        o = ord(ch)
+        if 0xDC80 <= o <= 0xDCFF:
+            out.append("\\x%02x" % (o - 0xDC00))
+        elif ch in _GO_Q:
+            out.append(_GO_Q[ch])
+        elif o < 0x20 or o == 0x7F:
+            out.append("\\x%02x" % o)
+        else:
+            out.append(ch)
+    return "".join(out).encode("utf-8", "surrogateescape")
+
+
+def _forms_of(raw):
+    """The spellings of `raw` (bytes) a CLI might echo: raw, Python-JSON, Go encoding/json, Go %q."""
+    forms = {raw, _go_quote(raw)}
+    text = raw.decode("utf-8", "replace")
+    for body in (json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]):
+        forms.add(body.encode("utf-8"))
+        for old, new in _GO_HTML:
+            body = body.replace(old, new)
+        forms.add(body.encode("utf-8"))
+    return forms
+
+
+def _chunks(value):
+    """Raw-byte pieces of the value: the whole, its stripped form and each non-empty stripped line."""
+    pieces = [value, value.strip()] + [ln.strip() for ln in value.splitlines()]
+    return [p for p in pieces if p.strip()]
+
+
+def redact(data, value):
+    """`data` (bytes) with every occurrence of `value` (bytes), its stripped form, each non-empty line of it,
+    and each of those in the spellings `_forms_of` knows, replaced by REDACTED, in ONE pass so the marker is
+    never rescanned. Every form is built from the RAW bytes, never from a lossy decode."""
+    forms = set()
+    for piece in _chunks(value):
+        forms |= _forms_of(piece)
+    forms = sorted((f for f in forms if f.strip()), key=len, reverse=True)
+    if not forms:
+        return data
+    return re.sub(b"|".join(re.escape(f) for f in forms), lambda _m: REDACTED, data)
+
+
+def leaks(data, value):
+    """Fail-closed backstop: True when `data` (already redacted) still holds any WINDOW-byte slice of a raw
+    line of the value (the whole line when it is shorter). The marker is removed first so it cannot match."""
+    rest = data.replace(REDACTED, b"")
+    for line in value.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        w = min(WINDOW, len(line))
+        if any(line[i:i + w] in rest for i in range(len(line) - w + 1)):
+            return True
+    return False
+
+
+def _emit(fd, data):
+    try:
+        os.write(fd, data)
+    except (OSError, ValueError):
+        pass  # best-effort diagnostic output: a failed write (a closed or broken stream) must not change the exit code or raise
+
+
+def _say(msg):
+    _emit(2, ("doppler-wrapper: " + msg + "\n").encode("utf-8", "replace"))
+
+
+def _where(g, flags):
+    """The scope the real CLI will use, from the flags actually passed (the LAST -p/--project and the LAST
+    -c/--config in the order they are sent). A scope not passed comes from the CLI's own setup, yaml or
+    environment, which the wrapper does not read, so it is named as configured rather than invented."""
+    toks = _flags({k: v for k, v in flags.items() if k not in g.GLOBAL_BOOL and k not in g.GLOBAL_VAL})
+    proj = conf = None
+    for k, v in zip(toks, toks[1:]):
+        if k in ("-p", "--project"):
+            proj = v
+        elif k in ("-c", "--config"):
+            conf = v
+    if proj is None and conf is None:
+        return "(configured project/config)"
+    return f"{proj or '(configured project)'}/{conf or '(configured config)'}"
+
+
+def _described(rc):
+    return f"exit {rc}" if rc > 0 else f"killed by signal {-rc}"
+
+
+def _real_argv(g, real, flags, tail):
+    """[real] + global flags + `secrets <tail...>` + -p/-c: -p/-c belong after the subcommand, globals before it."""
+    glob = {k: v for k, v in flags.items() if k in g.GLOBAL_BOOL or k in g.GLOBAL_VAL}
+    scoped = {k: v for k, v in flags.items() if k not in glob}
+    return [real] + _flags(glob) + ["secrets"] + tail + _flags(scoped)
+
+
+def _run_captured(argv, value):
+    """Run the real CLI with `value` on stdin (None: no stdin), stdout discarded, stderr captured."""
+    feed = {"input": value} if value is not None else {"stdin": subprocess.DEVNULL}
+    try:
+        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False, **feed)
+    except OSError as exc:
+        _say(f"cannot run the real CLI ({exc.__class__.__name__}); nothing was changed")
+        return None
+
+
+def _status(rc):
+    return rc if rc > 0 else 1
+
+
+def secret_action(real, argv):
+    g = load_guard()
+    form = secret_form(g, ["doppler"] + argv)
+    if form is None:
+        _say("sassydog-secret-set|delete arguments are not valid; nothing was changed")
+        return 2
+    sub, flags, name = form
+    if sub == g.SECRET_DEL_SUB:
+        done = _run_captured(_real_argv(g, real, flags, ["delete", name, "--yes"]), None)
+        if done is None:
+            return 127
+        if done.returncode != 0:
+            _emit(2, done.stderr)
+            _say(f"deleting {name} failed ({_described(done.returncode)})")
+            return _status(done.returncode)
+        _emit(1, f"deleted {name} in {_where(g, flags)}\n".encode("utf-8", "replace"))
+        return 0
+    if os.isatty(0):
+        _say("stdin is a terminal; redirect the value from a file (`< /literal/path`); nothing was set")
+        return 2
+    try:
+        value = sys.stdin.buffer.read() if sys.stdin is not None else b""  # closed stdin (`<&-`): no value
+    except (OSError, ValueError):
+        _say("cannot read the value from stdin; nothing was set")
+        return 2
+    if not value.strip():
+        _say(f"the value for {name} is empty; nothing was set")
+        return 1
+    done = _run_captured(_real_argv(g, real, flags, ["set", name]), value)
+    if done is None:
+        return 127
+    if done.returncode != 0:
+        shown = redact(done.stderr, value)
+        if leaks(shown, value):
+            _say(f"setting {name} failed ({_described(done.returncode)}); the CLI's message was withheld "
+                 "because it may contain the value")
+        else:
+            _emit(2, shown)
+            _say(f"setting {name} failed ({_described(done.returncode)}); the value is removed from the message above")
+        return _status(done.returncode)
+    _emit(1, f"set {name} in {_where(g, flags)}\n".encode("utf-8", "replace"))
+    return 0
+
+
+def action(real, argv):
+    """Dispatch the wrapper's own subcommand (the classifier answered 4): by the first non-flag word."""
+    g = load_guard()
+    toks = ["doppler"] + argv
+    return secret_action(real, argv) if secret_form(g, toks) is not None else gh_secret_set(real, argv)
+
+
 def main(args):
-    if len(args) < 2 or args[0] not in ("classify", "gh-secret-set"):
-        sys.stderr.write("doppler-wrapper: usage: doppler-wrapper.py classify|gh-secret-set REAL ARGV...\n")
+    if len(args) < 2 or args[0] not in ("classify", "action"):
+        sys.stderr.write("doppler-wrapper: usage: doppler-wrapper.py classify|action REAL ARGV...\n")
         return 64
     mode, real, argv = args[0], args[1], args[2:]
-    return classify(real, argv) if mode == "classify" else gh_secret_set(real, argv)
+    return classify(real, argv) if mode == "classify" else action(real, argv)
 
 
 if __name__ == "__main__":

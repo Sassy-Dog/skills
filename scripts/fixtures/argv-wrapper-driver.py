@@ -62,6 +62,14 @@ printf 'CALL\\0' >> "$CALLS"
 for a in "$@"; do printf '%s\\0' "$a" >> "$CALLS"; done
 printf 'END\\0' >> "$CALLS"
 printf '%s\\n' "${FAKE_OUT-SECRETVALUE $*}"
+# #755: CLISTDIN records what the CLI read on stdin; FAKE_ERR_STDIN makes it echo that value into its error,
+# the shape the wrapper's redaction exists for; FAKE_ERR_LINE echoes ONE line of it; FAKE_KILL kills the CLI
+# with a signal; FAKE_ERR is a fixed error text.
+if [ -n "${CLISTDIN-}" ]; then cat > "$CLISTDIN"; fi
+if [ -n "${FAKE_ERR_STDIN-}" ]; then printf 'invalid value: ' >&2; cat "$CLISTDIN" >&2; fi
+if [ -n "${FAKE_ERR-}" ]; then printf '%s\\n' "$FAKE_ERR" >&2; fi
+if [ -n "${FAKE_ERR_LINE-}" ]; then sed -n "${FAKE_ERR_LINE}p" "$CLISTDIN" >&2; fi
+if [ -n "${FAKE_KILL-}" ]; then kill -9 $$; fi
 exit "${FAKE_EXIT:-0}"
 """
 FAKEGH = """#!/bin/sh
@@ -570,6 +578,199 @@ for label, argv in (
 sh_denied("the old text pipe into gh secret set (a wrapper cannot tell it from a capture)", "%s secrets get X --plain | gh secret set X" % SHIM)
 sh_allowed("sassydog-gh-secret-set through a spelling the text hook cannot see", 'D=%s; $D sassydog-gh-secret-set N --repo o/r' % D, env={"FAKE_OUT": "v"})
 
+section("sassydog-secret-set and sassydog-secret-delete (#755)")
+SSET = S + ["sassydog-secret-set"]
+SDEL = S + ["sassydog-secret-delete"]
+CLIIN = os.path.join(WORK, "cli.stdin")
+WRAPPER = os.path.join(REPO, "hooks", D + "-wrapper.py")
+SEC = "hunter2-s3cr3t"
+for fname, body in (("val.txt", SEC + "\n"), ("multi.txt", "zq1-line-one\nzq2-line-two\n"), ("esc.txt", 'zq9"x\\y\n'),
+                    ("go.txt", "zq7-a<b&c\n"),
+                    ("empty.txt", ""), ("blank.txt", " \n\t\n")):
+    with open(os.path.join(CWD, fname), "w") as fh:
+        fh.write(body)
+
+
+def cli_stdin():
+    try:
+        with open(CLIIN) as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def set_env(**kw):
+    e = {"CLISTDIN": CLIIN, "FAKE_OUT": "TABLE-SHOWING-" + SEC}
+    e.update(kw)
+    return e
+
+
+def wrapper_direct(real, argv, stdin_bytes=None):
+    reset()
+    return subprocess.run(["python3", "-I", "-X", "utf8", WRAPPER, "action", real] + argv, input=stdin_bytes if stdin_bytes is not None else b"",
+                          capture_output=True, env={**os.environ, "PATH": path_env(), "CALLS": CALLS}, timeout=60)
+
+
+# success: one confirmation line, the value only on the CLI's stdin, the CLI's table nowhere
+for kind in ("capture", "capture-pipe", "pipe", "closed", "file", "tty"):
+    r = run(SSET + ["MY_KEY"], kind, stdin="val.txt", env=set_env())
+    check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY"]] and cli_stdin() == SEC + "\n",
+          f"set ({kind} stdout): the real CLI is run with NAME and the value on its stdin", f"rc={r.rc} {calls()} {cli_stdin()!r} {r.text!r}")
+    check(SEC not in r.seen and "TABLE-SHOWING" not in r.seen, f"set ({kind} stdout): neither the value nor the CLI's table is shown", repr(r.seen))
+    if os.path.exists(CLIIN):
+        os.remove(CLIIN)
+r = run(SSET + ["MY_KEY"], "capture", stdin="val.txt", env=set_env())
+check(r.seen == "set MY_KEY in (configured project/config)\n", "set: with no -p/-c the scope is named as configured, never invented", repr(r.seen))
+r = run(SSET + ["MY_KEY", "-p", "app", "-c", "prd"], stdin="val.txt", env=set_env(FAKE_ERR="a warning on a success"))
+check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY", "-p", "app", "-c", "prd"]] and r.seen == "set MY_KEY in app/prd\n",
+      "set with -p/-c: forwarded after the subcommand, named in the confirmation, a stderr warning on success is not shown", f"{calls()} {r.seen!r}")
+r = run(S + ["--no-check-version", "sassydog-secret-set", "MY_KEY", "--project=app"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and calls() == [["--no-check-version", "secrets", "set", "MY_KEY", "-p", "app"]],
+      "set with a global flag first: the global flag stays before `secrets`", repr(calls()))
+
+# failure: the CLI's reason is shown, the value is not, the status is the CLI's
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_STDIN="1"))
+check(r.rc == 1 and "invalid value: [redacted]" in r.seen and SEC not in r.seen and "TABLE-SHOWING" not in r.seen
+      and "setting MY_KEY failed (exit 1)" in r.seen,
+      "a failed set shows the CLI's error with the value removed, and its exit status", f"rc={r.rc} {r.seen!r}")
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="7", FAKE_ERR="Error: reference is circular"))
+check(r.rc == 7 and "Error: reference is circular" in r.seen and "failed (exit 7)" in r.seen,
+      "a failed set passes an error that holds no value through unchanged, with the CLI's exit status", f"rc={r.rc} {r.seen!r}")
+r = run(SSET + ["MY_KEY"], stdin="multi.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_STDIN="1", FAKE_OUT="t"))
+check(r.rc == 1 and "zq1-line-one" not in r.seen and "zq2-line-two" not in r.seen and "[redacted]" in r.seen,
+      "a failed set with a multi-line value: the whole value and each line of it are removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="multi.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="line two was zq2-line-two, bad", FAKE_OUT="t"))
+check(r.rc == 1 and "zq2-line-two" not in r.seen and "line two was [redacted], bad" in r.seen,
+      "a failed set that echoes ONE line of a multi-line value: that line is removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="esc.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR='rejected "zq9\\"x\\\\y"', FAKE_OUT="t"))
+check(r.rc == 1 and "zq9" not in r.seen and "[redacted]" in r.seen, "a failed set that echoes the JSON-escaped form: removed, marker shown", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="esc.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_STDIN="1", FAKE_OUT="t"))
+check(r.rc == 1 and "zq9" not in r.seen and "[redacted]" in r.seen, "a failed set that echoes a value holding a quote and a backslash: removed, marker shown", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="x" + SEC + SEC + "y"))
+check(r.rc == 1 and SEC not in r.seen and "x[redacted][redacted]y" in r.seen, "every occurrence is removed, not the first", repr(r.seen))
+
+# redaction hardening (round 1)
+with open(os.path.join(CWD, "bin.txt"), "wb") as fh:
+    fh.write(b"first-\xff\xfe-line\nsecond-\xfd-line\n")
+for ln in ("1", "2"):
+    r = run(SSET + ["MY_KEY"], stdin="bin.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR_LINE=ln, FAKE_OUT="t"))
+    check(r.rc == 1 and "first-" not in r.seen and "second-" not in r.seen and "[redacted]" in r.seen,
+          f"a failed set with a non-UTF-8 multi-line value that echoes ONLY line {ln}: removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="bin.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="bad first-\\xff\\xfe-line here", FAKE_OUT="t"))
+check(r.rc == 1 and "first-" not in r.seen and "bad [redacted] here" in r.seen, "a Go %q echo of invalid bytes (\\xNN) is removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="go.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR='{"v":"zq7-a\\u003cb\\u0026c"}', FAKE_OUT="t"))
+check(r.rc == 1 and "zq7" not in r.seen and "u003c" not in r.seen and '{"v":"[redacted]"}' in r.seen,
+      "a Go encoding/json echo (< and & escaped as \\u003c, \\u0026) is removed", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="multi.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="oops zq1-line", FAKE_OUT="t"))
+check(r.rc == 1 and "zq1-line" not in r.seen and "withheld" in r.seen and "failed (exit 1)" in r.seen,
+      "a partial-fragment echo (an 8-byte window) trips the backstop: the CLI's message is withheld", repr(r.seen))
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_EXIT="1", FAKE_ERR="Error: no such project"))
+check(r.rc == 1 and "Error: no such project" in r.seen and "withheld" not in r.seen, "the backstop leaves an error that holds no value alone", repr(r.seen))
+
+# -p/-c naming: the LAST flag wins, a scope not passed is not invented
+r = run(SSET + ["MY_KEY", "-p", "a", "--project", "b"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and r.seen == "set MY_KEY in b/(configured config)\n", "repeated project flags: the one the CLI uses (the last) is named", repr(r.seen))
+r = run(SSET + ["MY_KEY", "-c", "prd"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and r.seen == "set MY_KEY in (configured project)/prd\n", "only -c passed: the project is named as configured", repr(r.seen))
+
+for label, flagv, want_call, want_line in (
+    ("-p a --project b -p c", ["-p", "a", "--project", "b", "-p", "c"], ["-p", "c"], "c/(configured config)"),
+    ("-p a -p b", ["-p", "a", "-p", "b"], ["-p", "b"], "b/(configured config)"),
+    ("--project=a -c x --config y -p b", ["--project=a", "-c", "x", "--config", "y", "-p", "b"], ["-p", "b", "-c", "y"], "b/y"),
+):
+    r = run(SSET + ["MY_KEY"] + flagv, stdin="val.txt", env=set_env())
+    check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY"] + want_call] and r.seen == f"set MY_KEY in {want_line}\n",
+          f"repeated scope flags ({label}): the CLI is given ONE, the last, and the line names it", f"{calls()} {r.seen!r}")
+
+# a directory as stdout or stderr: Python cannot start, which must never read as a crash that fails open
+for label, redirect in (("stderr", "2<."), ("stdout", "1<.")):
+    r = run(None, "capture", shell="D=%s; $D secrets get X %s" % (SHIM, redirect), env=set_env())
+    check(r.rc == 126 and not calls(), f"a directory as {label}: refused (126), the real CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+    r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY < val.txt %s" % (SHIM, redirect), env=set_env())
+    check(r.rc == 126 and not calls(), f"a directory as {label} with the wrapper's own subcommand: refused (126), nothing run", f"rc={r.rc} {calls()}")
+
+# failure paths of the value read and of the CLI's death
+r = run(SSET + ["MY_KEY"], stdin=".", env=set_env())
+check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
+      "stdin is a directory: 2, said, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+for label, how in (("through the shebang", "%s"), ("fd 0 really closed: `bash SHIM`, no env in the chain", "bash %s")):
+    r = run(None, "capture", shell=(how + " sassydog-secret-set MY_KEY <&-") % SHIM, env=set_env())
+    check(r.rc == 1 and not calls() and r.seen == D + "-wrapper: the value for MY_KEY is empty; nothing was set\n",
+          f"stdin closed (<&-, {label}): read as an empty value (1, said, no traceback), the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY 0>/dev/null" % SHIM, env=set_env())
+check(r.rc == 2 and not calls() and r.seen == D + "-wrapper: cannot read the value from stdin; nothing was set\n",
+      "stdin not readable (fd 0 opened write-only): 2, said, no traceback, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(None, "capture", shell="%s sassydog-gh-secret-set MY_KEY <&-" % SHIM, env={"FAKE_OUT": "v"})
+check(r.rc == 0 and gh_calls(), "stdin closed does not stop sassydog-gh-secret-set (it never reads stdin)", f"rc={r.rc} {r.seen!r}")
+r = run(None, "capture", shell="D=%s; $D secrets get X 2>&-" % SHIM, env=set_env())
+check(r.rc == 126 and not calls(), "a closed stderr (2>&-) is not a directory: the printing form is still denied, as before", f"rc={r.rc} {calls()}")
+r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_KILL="1"))
+check(r.rc == 1 and "failed (killed by signal 9)" in r.seen, "a CLI killed by a signal: status 1 (a signal has no exit status), said", f"rc={r.rc} {r.seen!r}")
+r = run(SDEL + ["MY_KEY"], env=set_env(FAKE_KILL="1"))
+check(r.rc == 1 and "failed (killed by signal 9)" in r.seen, "a delete killed by a signal: status 1, said", f"rc={r.rc} {r.seen!r}")
+
+# the wrapper's own failure paths: nothing is set, and it says why
+for label, fname in (("an empty file", "empty.txt"), ("a blank file", "blank.txt")):
+    r = run(SSET + ["MY_KEY"], stdin=fname, env=set_env())
+    check(r.rc == 1 and not calls() and "is empty; nothing was set" in r.seen, f"set with {label}: the CLI is never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(SSET + ["MY_KEY"], env=set_env())
+check(r.rc == 1 and not calls() and "is empty; nothing was set" in r.seen, "set with no stdin at all (/dev/null): the CLI is never run", f"rc={r.rc} {r.seen!r}")
+master, slave = pty.openpty()
+reset()
+p = subprocess.run(S + ["sassydog-secret-set", "MY_KEY"], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                   env={**os.environ, "PATH": path_env(), "CALLS": CALLS}, timeout=60)
+os.close(master)
+os.close(slave)
+check(p.returncode == 2 and not calls() and "stdin is a terminal" in p.stdout, "set with a terminal as stdin: refused without blocking, the CLI never run", f"rc={p.returncode} {p.stdout!r}")
+p = wrapper_direct(os.path.join(WORK, "no-such-cli"), ["sassydog-secret-set", "MY_KEY"], SEC.encode())
+check(p.returncode == 127 and b"cannot run the real CLI" in p.stderr and SEC.encode() not in p.stdout + p.stderr,
+      "set with a real CLI that cannot be run: 127, said, the value not printed", f"rc={p.returncode} {p.stderr!r}")
+p = wrapper_direct(os.path.join(WORK, "no-such-cli"), ["sassydog-secret-delete", "MY_KEY"])
+check(p.returncode == 127 and b"cannot run the real CLI" in p.stderr, "delete with a real CLI that cannot be run: 127, said", f"rc={p.returncode} {p.stderr!r}")
+p = wrapper_direct(os.path.join(REAL, D), ["sassydog-secret-set", "BAD-NAME"], b"v")
+check(p.returncode == 2 and b"not valid" in p.stderr and not calls(), "the action mode re-validates its arguments (a bad name: 2, nothing run)", f"rc={p.returncode} {p.stderr!r}")
+
+# delete: no table, a confirmation, --yes added by the wrapper, a failure shown
+for kind in ("capture", "pipe", "closed", "file"):
+    r = run(SDEL + ["MY_KEY"], kind, env={"FAKE_OUT": "REMAINING-TABLE-" + SEC})
+    check(r.rc == 0 and calls() == [["secrets", "delete", "MY_KEY", "--yes"]] and "REMAINING-TABLE" not in r.seen and SEC not in r.seen,
+          f"delete ({kind} stdout): `secrets delete NAME --yes`, the remaining table is not shown", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(SDEL + ["MY_KEY"], "capture", env={"FAKE_OUT": "t"})
+check(r.seen == "deleted MY_KEY in (configured project/config)\n", "delete: with no -p/-c the scope is named as configured", repr(r.seen))
+r = run(SDEL + ["MY_KEY", "-p", "app", "-c", "prd"], env={"FAKE_OUT": "t"})
+check(r.rc == 0 and calls() == [["secrets", "delete", "MY_KEY", "--yes", "-p", "app", "-c", "prd"]] and r.seen == "deleted MY_KEY in app/prd\n",
+      "delete with -p/-c: forwarded, named in the confirmation", f"{calls()} {r.seen!r}")
+r = run(SDEL + ["MY_KEY"], env={"FAKE_OUT": "REMAINING-TABLE", "FAKE_EXIT": "1", "FAKE_ERR": "Error: secret not found"})
+check(r.rc == 1 and "Error: secret not found" in r.seen and "failed (exit 1)" in r.seen and "REMAINING-TABLE" not in r.seen,
+      "a failed delete shows the CLI's error and its exit status, still no table", f"rc={r.rc} {r.seen!r}")
+
+# the allow list on argv
+for label, argv in (
+    ("set with a bad name", SSET + ["1BAD"]),
+    ("set with a dash in the name", SSET + ["A-B"]),
+    ("set with NAME=value", SSET + ["A=b"]),
+    ("set with two names", SSET + ["A", "B"]),
+    ("set with no name", SSET),
+    ("set with a value as a second word", SSET + ["A", "hunter2"]),
+    ("set with --raw", SSET + ["A", "--raw"]),
+    ("set with --token", SSET + ["A", "--token", "t"]),
+    ("set with --yes", SSET + ["A", "--yes"]),
+    ("set with a debug flag", S + ["--debug", "sassydog-secret-set", "A"]),
+    ("set with a flag value starting with a dash", SSET + ["A", "-p", "-x"]),
+    ("delete with a bad name", SDEL + ["1BAD"]),
+    ("delete with two names", SDEL + ["A", "B"]),
+    ("delete with no name", SDEL),
+    ("delete with --yes (the wrapper adds it)", SDEL + ["A", "--yes"]),
+    ("delete with --raw", SDEL + ["A", "--raw"]),
+    ("delete with --token", SDEL + ["A", "--token", "t"]),
+    ("delete with -p before the subcommand", S + ["-p", "a", "sassydog-secret-delete", "A"]),
+):
+    denied(label, argv, env=set_env())
+sh_denied("secrets delete stays denied (it prints the remaining table; the wrapper's delete is the allowed form)", "%s secrets delete X" % SHIM)
+sh_denied("secrets delete --yes stays denied", "%s secrets delete X --yes" % SHIM)
+sh_allowed("sassydog-secret-set through a spelling the text hook cannot see", 'D=%s; $D sassydog-secret-set N < in.txt' % SHIM, env=set_env())
+sh_allowed("sassydog-secret-delete through a spelling the text hook cannot see", 'D=%s; $D sassydog-secret-delete N' % SHIM, env={"FAKE_OUT": "t"})
+
 # ---- the SessionStart hook ----------------------------------------------------------------------------------------
 
 
@@ -648,6 +849,9 @@ corpus = [
     "D secrets set NAME < in.txt >/dev/null 2>&1", 'D secrets set NAME="$(cat in.txt)" >/dev/null 2>&1',
     "D secrets set NAME -p a -c b < in.txt >/dev/null 2>/dev/null",
     "D sassydog-gh-secret-set NAME", "D sassydog-gh-secret-set NAME --repo o/r -p a -c b",
+    "D sassydog-secret-set NAME < in.txt", "D sassydog-secret-set NAME -p a -c b < in.txt",
+    "D --no-check-version sassydog-secret-set NAME < in.txt", "D sassydog-secret-delete NAME",
+    "D sassydog-secret-delete NAME -p a -c b",
 ]
 for tmpl in corpus:
     cmd = tmpl.replace("D ", D + " ", 1) if tmpl.startswith("D ") else tmpl.replace("(D ", "(" + D + " ")

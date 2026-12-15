@@ -110,6 +110,15 @@
 #     NAME < /path` and `set NAME="$(cat /path)"` is allowed only with stdout AND stderr discarded (a
 #     stdout-only `>/dev/null` stays denied, by design), a blank before the first `>`, a literal path,
 #     one name and no value on the command line.
+#   - #755 (form 3e, the wrapper's `sassydog-secret-set NAME [-p P] [-c C] < path` and `sassydog-secret-delete
+#     NAME [-p P] [-c C]`): the write form above discards stderr, so a failed write shows only an exit code, and
+#     `secrets delete` prints the remaining table so it is denied. The wrapper subcommands are allowed with a
+#     literal `< path` (set) or as a plain simple command (delete) and nothing else: no value, second word,
+#     `--yes`, unknown flag, device or variable path, `$(cat ...)`, output redirect, the old `>/dev/null 2>&1`
+#     tail, pipe, chain, `cd` prefix or here-string, and raw `secrets delete` stays denied. What the wrapper does
+#     at run time (redaction, exit status) is pinned by test-argv-wrapper.sh, not here. hooks/agy-secret-guard.py
+#     delegates to analyze(), so Antigravity gets both forms with no rule of its own; its section below replays one
+#     of each through the adapter.
 #     The message-text sanitizer is ONE tokenizer over an allow-listed grammar (see the module
 #     docstring). A mention inside the quoted strings or quoted-delimiter heredoc body of `git
 #     commit|tag`, `gh issue|pr create|edit|comment|close|reopen|review|merge` and `gh release
@@ -412,7 +421,7 @@
 # emitted text, replays EVERY backticked span that names the CLI (including a cd-prefixed or bash -c
 # wrapped one) plus the advertised run sub-forms (--no-fallback, --only-secrets, -p/-c before run), rejects
 # any offered get/download/substitute span with a redirect, --output or a path, and pins its own counts
-# (8 offered commands, 43 checks). It also compares the hook's exact stderr for three denied commands (CLI,
+# (10 offered commands, 47 checks). It also compares the hook's exact stderr for three denied commands (CLI,
 # credential URL, both) byte for byte with scripts/fixtures/secret-guard-deny-golden.txt: the word lists and
 # replays cannot see a reworded escape hint, a form in plain prose, or a trailing space. A failing golden
 # tells the editor to re-read the #666 decision before updating it; three mutants are marked GOLDEN ONLY
@@ -1450,6 +1459,45 @@ deny "sassydog-gh-secret-set with a redirect" 'doppler sassydog-gh-secret-set X 
 deny "sassydog-gh-secret-set piped on" 'doppler sassydog-gh-secret-set X | cat'
 deny "sassydog-gh-secret-set chained" 'doppler sassydog-gh-secret-set X && cat /tmp/f'
 deny "sassydog-gh-secret-set with a flag value starting with a dash" 'doppler sassydog-gh-secret-set X --repo -x'
+# #755: the wrapper's write and delete subcommands. The set form carries its own `< literal path` and needs no
+# discard (the wrapper hides the value and shows a failure); the delete form is a plain simple command.
+allow "sassydog-secret-set from a literal path" 'doppler sassydog-secret-set DATABASE_URL < /tmp/neon.txt'
+allow "sassydog-secret-set with -p and -c" 'doppler sassydog-secret-set DATABASE_URL -p app -c prd < /tmp/neon.txt'
+allow "sassydog-secret-set with a global flag first" 'doppler --no-check-version sassydog-secret-set X < ~/neon.txt'
+allow "sassydog-secret-set with a blank-free redirect spelled <path" 'doppler sassydog-secret-set X </tmp/f'
+allow "sassydog-secret-delete" 'doppler sassydog-secret-delete OLD_KEY'
+allow "sassydog-secret-delete with -p and -c" 'doppler sassydog-secret-delete OLD_KEY -p app -c prd'
+allow "sassydog-secret-delete with a global flag first" 'doppler --json sassydog-secret-delete OLD_KEY'
+deny "sassydog-secret-set with no stdin file" 'doppler sassydog-secret-set X'
+deny "sassydog-secret-set with a value on the command line" 'doppler sassydog-secret-set X=hunter2 < /tmp/f'
+deny "sassydog-secret-set with a positional value" 'doppler sassydog-secret-set X hunter2 < /tmp/f'
+deny "sassydog-secret-set with two names" 'doppler sassydog-secret-set X Y < /tmp/f'
+deny "sassydog-secret-set with a name that is not a name" 'doppler sassydog-secret-set X-Y < /tmp/f'
+deny "sassydog-secret-set with an unknown flag" 'doppler sassydog-secret-set X --raw < /tmp/f'
+deny "sassydog-secret-set with --token" 'doppler sassydog-secret-set X --token dp.st.x < /tmp/f'
+allow "sassydog-secret-set with repeated scope flags (the wrapper keeps the last)" 'doppler sassydog-secret-set X -p a --project b -p c < /tmp/f'
+deny "sassydog-secret-set with --yes" 'doppler sassydog-secret-set X --yes < /tmp/f'
+deny "sassydog-secret-set from a device path" 'doppler sassydog-secret-set X < /dev/stdin'
+deny "sassydog-secret-set from /proc" 'doppler sassydog-secret-set X < /proc/self/environ'
+deny "sassydog-secret-set from a path with a dot segment" 'doppler sassydog-secret-set X < /tmp/../dev/tty'
+deny "sassydog-secret-set from a variable path" 'doppler sassydog-secret-set X < $F'
+deny "sassydog-secret-set from cat" 'doppler sassydog-secret-set X="$(cat /tmp/f)"'
+deny "sassydog-secret-set with a stdout redirect" 'doppler sassydog-secret-set X < /tmp/f > /tmp/out'
+deny "sassydog-secret-set with the old discard tail" 'doppler sassydog-secret-set X < /tmp/f >/dev/null 2>&1'
+deny "sassydog-secret-set piped on" 'doppler sassydog-secret-set X < /tmp/f | cat'
+deny "sassydog-secret-set chained" 'doppler sassydog-secret-set X < /tmp/f && cat /tmp/f'
+deny "sassydog-secret-set after a cd prefix" 'cd /tmp && doppler sassydog-secret-set X < /tmp/f'
+deny "sassydog-secret-set fed by a here-string" 'doppler sassydog-secret-set X <<< hunter2'
+deny "sassydog-secret-delete with --yes (the wrapper adds it)" 'doppler sassydog-secret-delete X --yes'
+deny "sassydog-secret-delete with no name" 'doppler sassydog-secret-delete'
+deny "sassydog-secret-delete with two names" 'doppler sassydog-secret-delete X Y'
+deny "sassydog-secret-delete with a name that is not a name" 'doppler sassydog-secret-delete X-Y'
+deny "sassydog-secret-delete with --token" 'doppler sassydog-secret-delete X --token dp.st.x'
+deny "sassydog-secret-delete with a redirect" 'doppler sassydog-secret-delete X > /tmp/f'
+deny "sassydog-secret-delete piped on" 'doppler sassydog-secret-delete X | cat'
+deny "sassydog-secret-delete chained" 'doppler sassydog-secret-delete X && doppler secrets get Y'
+deny "raw secrets delete stays denied (it prints the remaining table)" 'doppler secrets delete X --yes'
+deny "the wrapper subcommand name inside another form is not the form" 'doppler secrets get sassydog-secret-set > /tmp/f'
 deny "gh secret set with --body" 'doppler secrets get X --plain | gh secret set X --body y'
 deny "gh secret set with -b" 'doppler secrets get X --plain | gh secret set X -b y'
 deny "get without --plain piped into gh" 'doppler secrets get X | gh secret set X'
@@ -1989,7 +2037,7 @@ for c in (f"{D} secrets get X --plain > /literal/path", f"{D} secrets download -
 # SAFE_FORMS vs the allow decisions: EVERY command the message offers (any backticked span that names the
 # CLI, or the eval bootstrap) is allowed by the hook as written, wrapped or not.
 spans = [s for s in all_spans if D in s or s.startswith("eval ")]
-check(len(spans) == 8, f"the message offers exactly 8 commands to replay ({len(spans)} found)")
+check(len(spans) == 10, f"the message offers exactly 10 commands to replay ({len(spans)} found)")
 for s in spans:
     concrete = s.replace("[flags] ", "").replace("<cmd>", "true").replace("NAME,NAME", "A,B").replace(" [--repo R]", "")
     concrete = re.sub(r"\bNAME\b", "X", concrete)
@@ -2002,7 +2050,8 @@ for c in (f"{D} run --no-fallback -- true", f"{D} run --only-secrets A,B -- true
 
 # SAFE_FORMS vs the README: each offered form is documented there, the file form is documented as allowed
 # but not offered, both overrides are documented with the reason the message omits them.
-for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "gh secret set", "secrets set", "--no-file --format env"):
+for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "gh secret set", "secrets set", "--no-file --format env",
+            "sassydog-secret-set", "sassydog-secret-delete"):
     check(tok in g.SAFE_FORMS and tok in section, f"SAFE_FORMS and the README both carry: {tok}")
 check("> /literal/path" in section and "stays ALLOWED but the deny message does not offer it" in section,
       "the README documents the file form as allowed but not offered")
@@ -2039,7 +2088,7 @@ step666() { python3 -I -B "$WORK/step666.py" "$1" "$2" "${3:-$REPO_ROOT/scripts/
 step_out="$(step666 "$REPO_ROOT/hooks" "$REPO_ROOT/README.md")"
 step_pass="$(grep -c '^PASS ' <<<"$step_out")"
 step_fail="$(grep -c '^FAIL \|Traceback' <<<"$step_out")"
-if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 43 ]; then
+if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 47 ]; then
     ok "#666: the messages, SAFE_FORMS, the allow decisions and the README agree ($step_pass checks)"
 else
     bad "#666: the messages, SAFE_FORMS, the allow decisions and the README agree"
@@ -2165,6 +2214,21 @@ if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.a
     ok "agy guard allows safe doppler --only-names"
 else
     bad "agy guard allows safe doppler --only-names (rc=$rc out=$agy_out)"
+fi
+for agy_form in 'doppler sassydog-secret-set NAME < /tmp/f' 'doppler sassydog-secret-delete NAME'; do
+    agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command "$agy_form")" | bash -c "$agy_cmd")"
+    rc=$?
+    if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
+        ok "agy guard allows the wrapper form (#755): $agy_form"
+    else
+        bad "agy guard allows the wrapper form (#755): $agy_form (rc=$rc out=$agy_out)"
+    fi
+done
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'doppler sassydog-secret-set NAME')" | bash -c "$agy_cmd")"
+if python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="deny"' "$agy_out" 2>/dev/null; then
+    ok "agy guard denies sassydog-secret-set with no stdin file"
+else
+    bad "agy guard denies sassydog-secret-set with no stdin file (out=$agy_out)"
 fi
 agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event read_file 'doppler secrets get X')" | bash -c "$agy_cmd")"
 rc=$?
