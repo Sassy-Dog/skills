@@ -158,6 +158,17 @@
 #      budget and the model flag. Hermes's
 #      `terminal` deadline itself is NOT checked: unverified.
 #
+#  19. Per-agent scratch directory (#760). Parallel workers share one scratch space, and a
+#      worker that picks its own file names picks `pr-body.md` and `commit-msg.txt` like its
+#      siblings, so one PR carried another's body. take-it §5 holds the rule once (base: the
+#      harness scratchpad, else a temp dir named for the repo and outside every checkout;
+#      `<base>/take-<N>/` keyed by issue number; covers the serial and stacked variants) and
+#      the brief carries `{scratch_dir}` in the normal template, the serial variant and the
+#      stacked variant (M144-M147). dispatch-ready's brief and send-it §5 point at that home
+#      (M148, M149), and the coordinator's closing-line check (`Closes #<N>`, a stop and not
+#      a retry) is pinned in take-it §6 and dispatch-ready §2 (M150, M151). The check is
+#      prose: this gate reads that it exists, it does not run it.
+#
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
 # below, each mutant of which must FAIL FOR ITS OWN REASON after an unmutated
 # control copy passes (the same discipline test-model-tiers.sh records: without
@@ -804,6 +815,48 @@ need_re("the doc has the recorded #452 runs section", DOC_RAW,
 need_re("the doc has the #452 terminal-state section", DOC_RAW,
         r"(?m)^### `dispatch-ready`: the tick, its terminal state and its reach \(#452\)$", 14)
 
+# 19. per-agent scratch directory (#760)
+SI_RAW = read("skills/send-it/SKILL.md")
+si = flatten(SI_RAW)
+sd_home = skill[skill.find("**Per-agent scratch directory"):skill.find("**Sub-agent prompt template**")]
+if not sd_home:
+    problems.append("property 19: take-it §5's Per-agent scratch directory paragraph did not slice")
+need("take-it §5 names the base on a harness with no scratchpad", sd_home,
+     "${TMPDIR:-/tmp}/sassy-dog-scratch/<owner>-<repo>", 19)
+need("take-it §5 keeps the base outside every checkout", sd_home,
+     "The base is never inside any checkout or worktree", 19)
+need("take-it §5 keys the directory by issue number", sd_home,
+     "`<base>/take-<N>/`, keyed by the claimed issue number alone", 19)
+need("take-it §5 covers serial and stacked workers", sd_home,
+     "Serial workers get it exactly as parallel ones do. A stacked chain is one worker, and gets one such directory per layer", 19)
+tpl = skill[skill.find("**Sub-agent prompt template**"):skill.find("### Serial variant")]
+ser = skill[skill.find("### Serial variant"):skill.find("### Stacked variant")]
+stk = skill[skill.find("### Stacked variant"):skill.find("## 6. Coordinator")]
+need("the normal brief hands the worker its scratch directory", tpl,
+     "**Your own scratch directory:** `{scratch_dir}`. Keep your PR body, commit message and every other scratch file there. Never write a bare `pr-body.md` or `commit-msg.txt` at a shared scratch root", 19)
+need("the normal brief commits with -F from the scratch directory", tpl,
+     "written to a file in `{scratch_dir}` and committed with `git commit -F`", 19)
+need("the normal brief passes the body by absolute path from the scratch directory", tpl,
+     "written to a file in `{scratch_dir}` and passed by absolute path with `--body-file`", 19)
+need("the serial variant hands the worker its scratch directory, outside the checkout", ser,
+     "Your scratch directory is `{scratch_dir}`, outside this checkout", 19)
+need("the stacked variant gives each layer its own scratch directory", stk,
+     "Each layer has its own scratch directory, `{scratch_dir of layer N}`", 19)
+need("the stacked variant writes each layer's body there", stk,
+     "`{scratch_dir of layer N}/pr-body.md` and passed by absolute path with `--body-file`", 19)
+need("dispatch-ready's brief carries the scratch directory and points at the home", dr,
+     "Give every worker its own scratch directory (#760).** The brief carries take-it's `{scratch_dir}`", 19)
+need("send-it §5 writes the body under the caller's scratch directory", si,
+     "When the caller supplied a scratch directory", 19)
+need("send-it §5 bans a bare pr-body.md at a shared scratch root", si,
+     "Never write a bare `pr-body.md` or `commit-msg.txt` at a scratch root shared with other agents", 19)
+need("take-it §6 holds a PR whose body does not close its issue, as a stop and not a retry",
+     skill, "is a **stop, not a retry**: hold the PR, report it in §7 as `PR body does not close #<N>`", 19)
+need("take-it §6's check requires the exact closing line", skill,
+     "require a line of the body that is exactly `Closes #<N>`", 19)
+need("dispatch-ready's hand-off applies the closing-line check", dr,
+     "Closing-line check, before any hand-off below (#760).** Apply take-it §6's closing-line check", 19)
+
 for p in problems:
     print(p)
 sys.exit(1 if problems else 0)
@@ -811,7 +864,7 @@ PY
 
 # --- the real tree ------------------------------------------------------------
 if out=$(python3 "$CHECKER" "$ROOT" 2>&1); then
-    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (18 properties)"
+    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (19 properties)"
 else
     printf '%s\n' "$out" | while IFS= read -r line; do bad "$line"; done
 fi
@@ -819,7 +872,8 @@ fi
 # --- mutation proof: each mutant must FAIL, for its own reason ----------------
 make_copy() {
     local dst="$WORK/$1"
-    mkdir -p "$dst/skills/take-it/references" "$dst/skills/dispatch-ready" "$dst/skills/repo-cleanup" "$dst/docs"
+    mkdir -p "$dst/skills/take-it/references" "$dst/skills/dispatch-ready" "$dst/skills/repo-cleanup" "$dst/skills/send-it" "$dst/docs"
+    cp "$ROOT/skills/send-it/SKILL.md" "$dst/skills/send-it/SKILL.md"
     cp "$ROOT/skills/repo-cleanup/SKILL.md" "$dst/skills/repo-cleanup/SKILL.md"
     cp "$ROOT/skills/take-it/SKILL.md" "$dst/skills/take-it/SKILL.md"
     cp "$ROOT/skills/dispatch-ready/SKILL.md" "$dst/skills/dispatch-ready/SKILL.md"
@@ -1458,6 +1512,39 @@ expect_fail "M142 Hermes run budget changed" "$d" 'runs the Hermes worker under 
 d=$(make_copy m143)
 mutate "$d/$RF" '-m "$HERMES_MODEL" --run-budget' '--run-budget' || bad "M143: mutation did not apply"
 expect_fail "M143 Hermes model flag dropped" "$d" 'runs the Hermes worker under the checkout guard'
+
+# 19. per-agent scratch directory (#760): drop the sentence from each brief it covers
+d=$(make_copy m144)
+mutate "$d/skills/take-it/SKILL.md" '> **Your own scratch directory:** `{scratch_dir}`. Keep your PR body' '> Keep your PR body' || bad "M144: mutation did not apply"
+expect_fail "M144 normal brief loses its scratch directory" "$d" 'the normal brief hands the worker its scratch directory'
+
+d=$(make_copy m145)
+mutate "$d/skills/take-it/SKILL.md" 'Your scratch directory is `{scratch_dir}`, outside this checkout: write' 'Write' || bad "M145: mutation did not apply"
+expect_fail "M145 serial variant loses its scratch directory" "$d" 'the serial variant hands the worker its scratch directory'
+
+d=$(make_copy m146)
+mutate "$d/skills/take-it/SKILL.md" 'Each layer has its own scratch directory, `{scratch_dir of layer N}`' 'Each layer has a scratch directory' || bad "M146: mutation did not apply"
+expect_fail "M146 stacked variant loses its scratch directory" "$d" 'the stacked variant gives each layer its own scratch directory'
+
+d=$(make_copy m147)
+mutate "$d/skills/take-it/SKILL.md" 'The base is never inside any checkout or worktree' 'The base may be inside the checkout' || bad "M147: mutation did not apply"
+expect_fail "M147 scratch base allowed inside a checkout" "$d" 'keeps the base outside every checkout'
+
+d=$(make_copy m148)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'Give every worker its own scratch directory (#760).' 'Workers may pick names.' || bad "M148: mutation did not apply"
+expect_fail "M148 dispatch-ready brief loses the scratch directory" "$d" "dispatch-ready's brief carries the scratch directory"
+
+d=$(make_copy m149)
+mutate "$d/skills/send-it/SKILL.md" 'When the caller supplied a scratch directory' 'When asked' || bad "M149: mutation did not apply"
+expect_fail "M149 send-it forgets the caller's scratch directory" "$d" 'send-it §5 writes the body under'
+
+d=$(make_copy m150)
+mutate "$d/skills/take-it/SKILL.md" 'is a **stop, not a retry**: hold the PR' 'is retried: hold the PR' || bad "M150: mutation did not apply"
+expect_fail "M150 take-it closing-line mismatch becomes a retry" "$d" 'holds a PR whose body does not close its issue'
+
+d=$(make_copy m151)
+mutate "$d/skills/dispatch-ready/SKILL.md" '**Closing-line check, before any hand-off below (#760).**' 'Skip the check.' || bad "M151: mutation did not apply"
+expect_fail "M151 dispatch-ready closing-line check removed" "$d" "dispatch-ready's hand-off applies the closing-line check"
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2
