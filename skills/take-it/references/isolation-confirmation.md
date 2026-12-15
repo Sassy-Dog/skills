@@ -253,8 +253,13 @@ any claim, and neither is ever repaired by `pi auth`, `/login`, writing settings
 model. Pi has no tier-to-model table (`docs/MODEL-TIERS.md`, "Configured-model harnesses"): the
 worker runs on the operator's configured model whatever tier the dispatch site names. Pass
 `--thinking low` for a `light` effort or `--thinking xhigh` for `deep`, and omit it for `standard`.
-Pi cannot dispatch a nested reviewer and does not load `agents/*.md`, so if the configured review
-site requires a nested worker reviewer, stop before claiming, as on Codex.
+Pi cannot dispatch any reviewer and does not load `agents/*.md`, so a Pi coordinator can run no
+configured review at either site. Unless `review_agent: skip` is configured, stop before claiming
+with `review unavailable on Pi`: otherwise it would claim, open a PR and always land in the
+`SKIPPED` hold. `dispatch-ready` never runs on Pi: it stops before claiming with
+`unattended serial unverified on Pi`, because Pi's bash-tool deadline has not been verified, and an
+unknown deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
+Pi stays attended `take-it` only, until a real run on a configured provider verifies that deadline.
 
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the

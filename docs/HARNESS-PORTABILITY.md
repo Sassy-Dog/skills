@@ -1802,10 +1802,15 @@ below ran a model.
   long Pi's own bash tool deadline is (so the guard's `--timeout` may not be the only bound), and
   whether its shell tools leave process groups the guard must record. A first real run on a
   configured provider should check all three before Pi is relied on unattended.
-- Pi cannot be a review coordinator: with no dispatch tool it cannot fan out the nine reviewers,
-  and it does not load `agents/*.md`. A Pi session running `send-it` or `take-it` therefore hits
-  the existing `review: SKIPPED` / `NO REPORT` hold rather than merging unreviewed; run review from
-  a Claude Code, omp or `agy` coordinator.
+- Pi cannot be a review coordinator: with no dispatch tool it cannot run any review at either
+  site, and it does not load `agents/*.md`. One contract, per skill:
+  - `take-it` on Pi stops **before claiming** with `review unavailable on Pi` unless
+    `review_agent: skip` is configured (then no review is expected and it proceeds).
+  - `dispatch-ready` never runs on Pi: it stops before claiming with
+    `unattended serial unverified on Pi`, since the deadline above is unverified.
+  - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and
+    carries on (`skills/send-it/SKILL.md`), so **a Pi `send-it` run can merge with no review**.
+    Run review from a Claude Code, omp or `agy` coordinator.
 
 ### Model and effort mapping
 

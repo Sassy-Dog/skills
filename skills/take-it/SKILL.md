@@ -258,7 +258,7 @@ tree: either run **serial** (plain independent list only, using the **Serial var
 override in §7**; the config itself is never edited, and the override is never silent.
 On Codex use the reference's serial runner check before claiming any issue. If it cannot run
 or the configured review site requires a nested worker reviewer, stop before claiming.
-On Pi (`pi`, no subagent tool) do the same with the reference's Pi binding: serial only.
+On Pi (`pi`, no subagent tool) use the reference's Pi binding: serial only, and it stops before claiming unless `review_agent: skip`.
 For a quota interruption with verified worker termination, use the reference's preserved-edit
 recovery on that same branch. Retain checkout ownership while waiting for quota to reset.
 On Antigravity CLI (`agy`, workers are `invoke_subagent` calls with `Workspace: "share"`), use the
