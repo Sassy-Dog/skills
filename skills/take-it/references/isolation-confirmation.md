@@ -347,7 +347,7 @@ checked), so the "never launch subagents" prompt rule is its only containment.
    previous launch and push as below. dispatch-ready never launches a second issue this tick.
 2. Write a complete self-contained worker prompt to an absolute file in the Git metadata
    directory, outside tracked files. Build it from take-it §5's template: actual repo slug and
-   checkout path, default/assigned branch, issue number/title/body/comments needed for scope,
+   checkout path, default/assigned branch, `{scratch_dir}` (take-it §5's per-agent scratch directory, outside the checkout), issue number/title/body/comments needed for scope,
    config stack summary, implementation rules, preflight commands and PR sections; authenticated
    `attempt_id`, recovery allowance/reservation and existing PR for a recovery, or the findings
    and round number of a review round (`take-it` §6, which is a worker launch here like any

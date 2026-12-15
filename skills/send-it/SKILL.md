@@ -384,6 +384,17 @@ Apply any `## extra-gates` section from config here.
 **MANDATORY CHECKPOINT.** The body must contain every section listed in `pr_template_sections`,
 matching `pr_template_path`. Never pass a one-liner `--body "fix bug"` that bypasses the template.
 
+### Where the body and commit message are written
+
+Write the body, and the commit message of §6, to files and pass absolute paths (`gh pr create
+--body-file`, `git commit -F`). When the caller supplied a scratch directory, put both files there.
+(`take-it` and `dispatch-ready` workers open their own PRs and never pass through here; they take
+the directory from their brief.) Never write a bare `pr-body.md` or
+`commit-msg.txt` at a scratch root shared with other agents: a sibling agent that picks the same name
+overwrites it, and a PR then carries another PR's description. With no directory supplied (an
+interactive run, one agent), use `mktemp -d`. `take-it` §5's **Per-agent scratch directory** is the
+one home of the rule.
+
 ### Issue references — close-on-merge rules
 
 - Closing an issue requires a literal `Closes #<N>` (or `Fixes`/`Resolves`) **on its own line** —

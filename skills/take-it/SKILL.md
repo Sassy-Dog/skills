@@ -376,6 +376,29 @@ also fails, report the storage failure and retain the issue as unresolved/in-fli
 Embed this subsection verbatim in each cold worker prompt; do not leave its producer contract
 behind in coordinator-only context.
 
+**Per-agent scratch directory (the one home of this rule; `dispatch-ready`, `send-it` §5 and every variant below point here).**
+Workers in one batch share one scratch space (on Claude Code, the session scratchpad), and a worker
+left to choose its own file names chooses the same generic ones (`pr-body.md`, `commit-msg.txt`) as
+its siblings. One then overwrites another's file, and a PR body written for one issue is posted on
+another PR. The coordinator therefore assigns every worker its own directory and never lets a worker
+choose a scratch name. Derive it as follows, on every harness:
+
+- **Base.** The harness's session scratchpad where it names one (Claude Code does, in its system
+  prompt); on a harness that names none (omp, Codex, agy, Pi, OpenClaw, Hermes), `${TMPDIR:-/tmp}/sassy-dog-scratch`.
+  The base is never inside any checkout or worktree: a serial worker shares the coordinator's checkout,
+  and a scratch file inside it fails the supervisor's clean-tree check.
+- **Directory.** `<base>/<owner>/<repo>/take-<N>/`, keyed by the repo's owner and name and the claimed
+  issue number, on every base: the session scratchpad has no repo in its path, so a key of the issue
+  number alone gives one session's #12 in two repos the same directory, and a joined `<owner>-<repo>`
+  is ambiguous (`a-b`/`c` against `a`/`b-c`). A later tick or a redispatch of the same issue derives the
+  same path with no memory. Create it with `mkdir -p`
+  before dispatch and put its absolute path in the prompt as `{scratch_dir}`.
+- **Variants.** Serial workers get it exactly as parallel ones do. A stacked chain is one worker, and
+  gets one such directory per layer under the same `<owner>/<repo>/`, each keyed by that layer's own issue number.
+
+The worker keeps its PR body, commit message and every other scratch file under `{scratch_dir}`, and
+passes absolute paths to `gh pr create --body-file` and `git commit -F`.
+
 **Sub-agent prompt template** (self-contained — the agent has zero conversation context):
 
 > You are shipping GitHub issue **#{N}** in this repo ({stack_summary from config}).
@@ -386,6 +409,10 @@ behind in coordinator-only context.
 > ```
 > {body}
 > ```
+>
+> **Your own scratch directory:** `{scratch_dir}`. Keep your PR body, commit message and every other
+> scratch file there. Never write a bare `pr-body.md` or `commit-msg.txt` at a shared scratch root,
+> and use absolute paths with `--body-file` and `git commit -F`.
 >
 > **Recovery handoff:** `recovery_used={reconciled 0|1}`. This is the ONE automatic allowance shared
 > by missing/faulty reports and parent recovery; it is not a budget for review findings or for a
@@ -514,8 +541,9 @@ behind in coordinator-only context.
 > absence rot silently** ("nothing tests X", "there is no Y yet") because nothing fails when they
 > stop being true.
 > 8. Commit on branch `{prefix}/issue-{N}-{slug}` with a conventional-commit message containing a
-> literal `Closes #{N}` line.
-> 9. Push and open a PR — the body MUST contain `Closes #{N}` on its own line, and must cover
+> literal `Closes #{N}` line, written to a file in `{scratch_dir}` and committed with `git commit -F`.
+> 9. Push and open a PR — the body, written to a file in `{scratch_dir}` and passed by absolute path
+> with `--body-file`, MUST contain `Closes #{N}` on its own line, and must cover
 > {pr_template_sections from config}.
 > 10. **Do NOT merge.** Report back: `RESULT: pr=<N> branch=<name>
 >     status=<opened|skipped|failed|dispute> review=<clean|nits|no-report|skipped|deferred> recovery_used=<0|1> note=<one-line>`
@@ -545,6 +573,8 @@ launches at most one issue total per tick, including recovery.
 > **Never `git stash`, reset, discard edits, delete a branch or force-push.** Never run an editable
 > or dev install into a shared interpreter or global store; use a throwaway env inside the tree instead.
 > Implement inline: no subagents, detached tasks, background services or asynchronous subprocesses.
+> Your scratch directory is `{scratch_dir}`, outside this checkout: write the commit message and PR body
+> there, never at a shared scratch root and never inside the checkout.
 > Run the supplied preflight, reconcile docs, commit with `Closes #{N}`, then
 > `git push -u origin {prefix}/issue-{N}-{slug}` and create or update the assigned PR.
 > On success leave no untracked or modified file behind: remove the throwaway env and any scratch
@@ -569,6 +599,8 @@ coordinator-site step 6 on `coordinator`, neither under `review_agent: skip`) ap
 stack is reviewed layer by layer, because a layer's diff is what its own PR carries.
 
 > You are shipping a STACK of {depth} GitHub issues, bottom → top: {ordered list, e.g. #101 → #102 → #103}.
+> Each layer has its own scratch directory, `{scratch_dir of layer N}` (listed per issue: {scratch_dir list}).
+> Keep that layer's PR body, commit message and other scratch files there, never at a shared scratch root.
 > Each layer's PR targets the branch of the layer below it; the bottom targets `{default_branch}`.
 >
 > Work the layers **strictly in order**. For each one:
@@ -579,10 +611,12 @@ stack is reviewed layer by layer, because a layer's diff is what its own PR carr
 > 2. Implement only that layer's issue. Keep the layers genuinely separable — if you find yourself
 >    editing a lower layer's code from an upper one, STOP and report it, because the split is wrong.
 > 3. Run the pre-flight and fix anything red before moving up: {preflight_commands from config}
-> 4. Commit with a conventional-commit message containing a literal `Closes #{N}` line.
+> 4. Commit with a conventional-commit message containing a literal `Closes #{N}` line, written to
+>    `{scratch_dir of layer N}/commit-msg.txt` and committed with `git commit -F`.
 > 5. Push, then open the PR against the layer below:
 >    `gh pr create --base <branch of the layer below, or {default_branch} for the bottom>`.
->    The body MUST contain `Closes #{N}` on its own line and cover {pr_template_sections from config}.
+>    The body, written to `{scratch_dir of layer N}/pr-body.md` and passed by absolute path with
+>    `--body-file`, MUST contain `Closes #{N}` on its own line and cover {pr_template_sections from config}.
 >    Include this layer's `recovery_used=0|1` and review outcome in its own PR body and issue
 >    comment; never borrow an unused allowance from a sibling layer.
 >
@@ -631,6 +665,16 @@ same shared allowance: if the implementing agent already spent it, take the exis
 uncapped rounds of **Review rounds and arbitration** below. Persist any coordinator recovery before
 dispatch and update the PR body plus issue comment with its outcome and `recovery_used`; a later
 dispatch-ready tick must read the same decision.
+
+**Closing-line check, before any PR is handed to `sassy-dog:pr-shepherd`, on EITHER site (#760).** A
+sub-agent that wrote its PR body to a scratch file another agent also wrote can open or edit a PR
+carrying the wrong body. For each PR, read `gh pr view <PR> --json body,headRefName` and require a
+line of the body that is exactly `Closes #<N>` for the issue the manifest maps to that PR's
+branch (each layer of a stack against its own issue). A body that lacks it, or that closes a different
+issue, is a **stop, not a retry**: hold the PR, report it in §7 as `PR body does not close #<N>`,
+spend no recovery, redispatch nothing, and neither rewrite the body nor hand it off. The operator
+restores the body and re-runs. A PR whose body cannot be read is held the same way and is never handed off, because
+unknown is not verified.
 
 **Before handing anything onward, on EITHER site: a sub-agent whose RESULT line reported
 `review=no-report` OR `review=skipped` is held, never merged.** Both, and for one reason — each
