@@ -636,6 +636,20 @@ need("the reference tears down agy workers via manage_subagents", agy_ref,
      '`manage_subagents(Action: "kill", ConversationIds: [<agent_id>])`', 15)
 need("the reference documents bare-name plugin agents on agy", agy_ref,
      "exposes plugin agents under their **bare** names", 15)
+
+# 16. Pi (pi) has no isolation or subagent tool: serial only, behind the guard (#748)
+pi_ref = flatten(section(REF_RAW, "## 0. Which harness"))
+pi_ser = flatten(REF_RAW)
+need("the reference sends Pi to serial, never to a parallel probe", pi_ref,
+     "**Pi (`pi`)** (no subagent tool and no worktree isolation of its own): parallel isolation is unconfirmed.", 16)
+need("the reference stops a Pi run with no configured model before the claim", pi_ser,
+     "a missing selector is `serial runner model unresolved`", 16)
+need("the reference runs the Pi worker under the checkout guard", pi_ser,
+     'pi --print --no-session --tools read,write,edit,grep,find,ls,bash \\ --model "$PI_MODEL"', 16)
+need("the reference never repairs Pi by logging in or writing settings", pi_ser,
+     "neither is ever repaired by `pi auth`, `/login`, writing settings or inventing a model", 16)
+need("take-it routes Pi to the serial binding only", SKILL_RAW,
+     "On Pi (`pi`, no subagent tool) do the same with the reference's Pi binding: serial only.", 16)
 need("repo-cleanup: any ownership other than free stops local mutation", rc,
      "Any other `ownership` (`held`, `active`, `unresolved`) stops all local mutation", 14)
 need("repo-cleanup: it never passes a token or runs abandon", rc,
@@ -654,7 +668,7 @@ PY
 
 # --- the real tree ------------------------------------------------------------
 if out=$(python3 "$CHECKER" "$ROOT" 2>&1); then
-    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (15 properties)"
+    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (16 properties)"
 else
     printf '%s\n' "$out" | while IFS= read -r line; do bad "$line"; done
 fi
@@ -1071,6 +1085,18 @@ expect_fail "M87 agy manage_subagents kill teardown removed" "$d" 'tears down ag
 d=$(make_copy m88)
 mutate "$d/$RF" 'exposes plugin agents under their **bare** names' 'exposes plugin agents under prefixed names' || bad "M88: mutation did not apply"
 expect_fail "M88 agy bare-name plugin agent rule removed" "$d" 'documents bare-name plugin agents on agy'
+
+d=$(make_copy m89)
+mutate "$d/$RF" 'worktree isolation of its own): parallel isolation is' 'worktree isolation of its own): run one probe, then dispatch in parallel, which is' || bad "M89: mutation did not apply"
+expect_fail "M89 Pi sent to a parallel probe in §0" "$d" 'sends Pi to serial, never to a parallel probe'
+
+d=$(make_copy m90)
+mutate "$d/$RF" 'a missing selector is `serial runner model unresolved`' 'a missing selector falls back to a default model' || bad "M90: mutation did not apply"
+expect_fail "M90 Pi no-model stop removed" "$d" 'stops a Pi run with no configured model'
+
+d=$(make_copy m91)
+mutate "$d/$RF" 'pi --print --no-session --tools read,write,edit,grep,find,ls,bash' 'pi --print --no-session --tools bash' || bad "M91: mutation did not apply"
+expect_fail "M91 Pi guard command reshaped" "$d" 'runs the Pi worker under the checkout guard'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

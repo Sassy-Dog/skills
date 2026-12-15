@@ -34,7 +34,8 @@ requiring `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and on **Antigravity 
 `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, delegating to `bash-secret-guard.py`'s
 `analyze()` on `run_command` tool calls when installed as an Antigravity plugin via
 `.antigravity-plugin/plugin.json`). No other harness has been tested to load either hook file, so on
-`omp` or Codex the guard enforces nothing and says nothing.
+`omp`, Codex or Pi (see [Pi spike results](#pi-pi-spike-results-748)) the guard enforces nothing
+and says nothing.
 
 The argv wrapper (`hooks/shim/`, #670) is Layer 2 and has a harness precondition of its own. Claude
 Code gets it from a SessionStart hook that appends `hooks/shim` to `CLAUDE_ENV_FILE`, so the shim
@@ -1760,6 +1761,66 @@ env var):
   }
 }
 ```
+
+## Pi (`pi`) spike results (#748)
+
+Run on 2026-12-14 on `mac-n87k` against `pi` 1.9.0 (`~/.local/bin/pi`, the
+`@earendil-works/pi-coding-agent` package). Evidence is **observed** unless labelled **documented**
+(Pi's own `docs/`) or **unverified**. **No provider was configured on this machine** (`pi` printed
+`No models available` and `No API key found`), and configuring one was out of bounds, so nothing
+below ran a model.
+
+### Skill discovery (observed)
+
+- Pi discovers `~/.agents/skills/` and `.agents/skills/` itself (**documented**, `docs/skills.md`),
+  the catalog `scripts/codex-skills.py link` already populates; no Pi-specific link step exists.
+- `pi --mode rpc --no-session --no-extensions` answering `{"id":"1","type":"get_commands"}` returned
+  all 23 catalog skills as commands with `source: "skill"`, `name: "skill:<name>"` and
+  `sourceInfo.path` naming `<dir>/<name>/SKILL.md`, with no auth and no model call. The probe ran
+  under a throwaway `HOME` holding a link catalog, never the real one. The path is the **link**
+  path, not a resolved one, so the verifier resolves it before comparing.
+- `scripts/codex-skills.py verify --harness pi` (and `--harness all`) runs that probe and fails on
+  a missing skill, a same-name skill from another path, an RPC `success: false`, or a Pi that exits
+  before answering. Pi needs `node` on `PATH`; a missing `node` surfaces as a discovery failure,
+  not a skip. `scripts/test-codex-skills.py` covers each case with a fake `pi`, and the real binary
+  passed against a temporary `HOME` link catalog.
+
+### Supervised serial execution
+
+- Pi 1.9.0's built-in tools are `read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`
+  and `ls`, with no subagent tool (**documented**: subagents are an extension pattern), and it has
+  no worktree isolation. Parallel isolation is therefore never confirmable, and
+  `skills/take-it/references/isolation-confirmation.md` sends Pi to its serial binding, the one
+  approach shipped: `checkout-guard.sh run -- pi --print --no-session --tools
+  read,write,edit,grep,find,ls,bash --model "$PI_MODEL" "@$WORKER_PROMPT" "<message>"`. A Pi
+  worker thus fails closed on `serial runner unavailable` only when `pi` is absent from `PATH`.
+- **Observed:** `--print`, `--no-session`, `--tools`, `--thinking`, `--model` and an `@file`
+  argument followed by a message are all accepted by the argument parser; the run then stops with
+  exit 1 at `No API key found`. An unknown flag also exits 1, and exit 1 is what the guard reports
+  as `worker-failed`.
+- **Unverified:** that a worker actually edits, commits, pushes and opens a PR under the guard, how
+  long Pi's own bash tool deadline is (so the guard's `--timeout` may not be the only bound), and
+  whether its shell tools leave process groups the guard must record. A first real run on a
+  configured provider should check all three before Pi is relied on unattended.
+- Pi cannot be a review coordinator: with no dispatch tool it cannot fan out the nine reviewers,
+  and it does not load `agents/*.md`. A Pi session running `send-it` or `take-it` therefore hits
+  the existing `review: SKIPPED` / `NO REPORT` hold rather than merging unreviewed; run review from
+  a Claude Code, omp or `agy` coordinator.
+
+### Model and effort mapping
+
+`--model provider/id[:thinking]`, `--thinking off|minimal|low|medium|high|xhigh|max` and the
+`defaultProvider` / `defaultModel` / `defaultThinkingLevel` settings keys exist (observed in
+`--help`; the keys **documented** in `docs/settings.md`). Pi has no tier table, so no
+`docs/MODEL-TIERS.md` column and no inline binding: see its "Configured-model harnesses" section.
+
+### Plugin agents and the secret guard
+
+- Pi does not load `agents/*.md` (no agent concept) or either `hooks.json`. Its extension API can
+  block a call (`tool_call` returns `{ block: true }`, **documented**), so a Pi package could carry
+  the same guard, but none is built here: the Pi extension is future work, not part of #748.
+- **Consequence:** on Pi the PreToolUse secret guard enforces nothing and says nothing, as on omp
+  and Codex. Layer 2 (`hooks/shim`) works if the operator puts it first on the agent shell's `PATH`.
 
 ## Not read
 

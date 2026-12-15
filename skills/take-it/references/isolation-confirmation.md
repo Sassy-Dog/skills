@@ -130,6 +130,9 @@ path. On failed verification stop, preserve everything and report the guard and 
   `Workspace: "share"` or `"branch"`, with teardown via `manage_subagents`): go to
   "Antigravity CLI (agy)" below to confirm isolation with one read-only probe before
   dispatching in parallel.
+- **Pi (`pi`)** (no subagent tool and no worktree isolation of its own): parallel isolation is
+  unconfirmed. Go to "Fail closed" below and use the Pi foreground binding for any permitted
+  serial run.
 - **Anything else:** isolation is **unconfirmed**. Go to "Fail closed" below.
 
 ## 1. Read the three settings (omp)
@@ -241,6 +244,18 @@ Use the foreground CLI below, not an asynchronous `task` or detached shell. This
 serial worker, a dispatch at `B-Tier` (Claude Code: `model: "sonnet"` · omp: `model: "@task"` · agy: `Model: "flash"`);
 on this CLI transport the role resolves to the concrete `TASK_MODEL` selector above.
 
+**Pi.** Pi 1.9.0 has no subagent tool and no git worktree isolation, so a Pi worker only ever runs
+through the foreground runner below. Before claiming, run `command -v pi` and resolve the model:
+read `defaultProvider` and `defaultModel` from `$PI_CODING_AGENT_DIR/settings.json` (default
+`~/.pi/agent/settings.json`) and retain `<provider>/<model>` as `PI_MODEL`. A missing runner is
+`serial runner unavailable`; a missing selector is `serial runner model unresolved`. Both stop before
+any claim, and neither is ever repaired by `pi auth`, `/login`, writing settings or inventing a
+model. Pi has no tier-to-model table (`docs/MODEL-TIERS.md`, "Configured-model harnesses"): the
+worker runs on the operator's configured model whatever tier the dispatch site names. Pass
+`--thinking low` for a `light` effort or `--thinking xhigh` for `deep`, and omit it for `standard`.
+Pi cannot dispatch a nested reviewer and does not load `agents/*.md`, so if the configured review
+site requires a nested worker reviewer, stop before claiming, as on Codex.
+
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the
    previous launch and push as below. dispatch-ready never launches a second issue this tick.
@@ -282,6 +297,17 @@ on this CLI transport the role resolves to the concrete `TASK_MODEL` selector ab
      --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" -- \
      omp --print --no-session --no-pty --tools read,write,edit,grep,glob,bash \
        --model "$TASK_MODEL" --cwd "$CHECKOUT" "@$WORKER_PROMPT"
+   ```
+
+   On Pi use the same guard with the Pi binding. The saved prompt file is attached with `@` and a
+   short message follows it; the CLI rejects an unknown flag with exit 1, which the guard reports as
+   `worker-failed`:
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
+     --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" -- \
+     pi --print --no-session --tools read,write,edit,grep,find,ls,bash \
+       --model "$PI_MODEL" "@$WORKER_PROMPT" "Execute the attached worker instructions."
    ```
 
    On Codex use this same guard with the Codex binding:
