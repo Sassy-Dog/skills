@@ -450,7 +450,7 @@ reviewing each PR after it opens and before it merges. An absent key selects `co
 visibility change cannot silently rewrite a repo's review architecture. It chooses only the site —
 `review_agent:` still chooses the agent — and a Blocking finding is never merged past. On
 `coordinator`, nits are ranked by impact and probability (a high/high nit is treated as Blocking,
-high/medium and medium/high roll in once or become a follow-up issue, the rest are accepted with one
+high/medium and medium/high roll in once or go on one follow-up issue per claimed issue as a checklist, the rest are accepted with one
 line and no issue) and the roll-in set goes back to the same worker once per PR, outside the
 recovery allowance below (`take-it` §6). A Blocking finding, or a failed check the PR itself caused,
 has no retry cap: it is worked in numbered review rounds, each recorded on the issue, and a finding

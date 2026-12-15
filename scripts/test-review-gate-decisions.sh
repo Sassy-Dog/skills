@@ -1325,7 +1325,7 @@ mutant_pin "$dispatch_flat" 'including a later tick.s re-run after exit .11.' \
 mutant_pin "$rollin_disp" 'applies .take-it. §6.s \*\*Delta base rule\*\*' \
     's/Delta base rule//' \
     "dispatch-ready applies the one Delta base rule"
-mutant_pin "$rollin_disp" 'File. nits are filed as follow-up issues as that section defines, and named in the §6 tick report' \
+mutant_pin "$rollin_disp" 'File. nits go on the one follow-up issue as that section defines, and named in the §6 tick report' \
     's/and named in the §6 tick report//' \
     "dispatch-ready files file-bin nits as follow-ups and names them in its own §6 tick report"
 mutant_pin "$takeit_flat" '`\{issue, pr, worktreePath, worktreeBranch, agent_id\}`' \
@@ -1514,7 +1514,7 @@ mutant_pin "$rollin_take" 'a ranking you are unsure of is the .coordinator is un
 mutant_pin "$rollin_take" '\*\*file\*\* is a follow-up issue, filed through .sassy-dog:github-issues.. .file-or-link-issue.sh.' \
     's/file-or-link-issue.sh//' \
     "take-it files a follow-up through file-or-link-issue.sh"
-mutant_pin "$rollin_take" 'It is never silent: the PR body and the §7 report name each issue filed' \
+mutant_pin "$rollin_take" 'It is never silent: the PR body and the §7 report name the one issue filed' \
     's/It is never silent//' \
     "take-it names each follow-up it files, so filing is never silent"
 mutant_forbid "$rollin_take" 'recovery_used=1|recovery=(pending|started|finished)' \
@@ -1820,9 +1820,18 @@ mutant_pin "$rollin_take" 'the .{1,3}same repo.{1,3} as the claimed issue only' 
 mutant_pin "$rollin_take" 'only the bins above .high / medium and medium / high, or a .DESCOPE..' \
     's/high \/ medium and medium \/ high, or a//' \
     "take-it: the standing approval covers the high/medium and medium/high bins and DESCOPE only"
-mutant_pin "$rollin_take" 'carries the marker .take-it-followup-source: #<N>/<file>:<hash of the claim>.' \
+mutant_pin "$rollin_take" 'carries the marker .take-it-followup-source: #<N>. .N the claimed issue; one marker per claimed issue.' \
     's/take-it-followup-source/x/' \
     "take-it: an auto-filed follow-up carries an idempotency marker"
+mutant_pin "$rollin_take" 'At most one nit follow-up issue per claimed issue' \
+    's/At most one/At most ten/' \
+    "take-it: the file bin makes at most one follow-up issue per claimed issue"
+mutant_pin "$rollin_take" 'returns .already-linked. for it .{1,80}do not file: append the new nits as one new checklist comment' \
+    's/do not file: append/file again: append/' \
+    "take-it: already-linked on the nit follow-up means append a checklist comment, never a second issue"
+mutant_pin "$rollin_take" 'A .{1,3}legacy marker.{1,3} .take-it-followup-source: #<N>/<file>:<hash>.' \
+    's/legacy marker/old marker/' \
+    "take-it: the legacy per-claim marker is still read, so nothing is filed twice"
 mutant_pin "$rollin_take" 'exits 2, or the batch would pass its burst rail .more than 5 new issues in one run., an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues' \
     's/an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues//' \
     "take-it: on exit 2 or the burst rail an unattended tick files no nit, records it and continues"
