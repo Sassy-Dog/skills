@@ -1841,7 +1841,7 @@ mutant_pin "$rollin_take" 'A .{1,3}legacy marker.{1,3} .take-it-followup-source:
 mutant_pin "$rollin_take" 'exits 2, or the batch would pass its burst rail .more than 5 new issues in one run., an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues' \
     's/an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues//' \
     "take-it: on exit 2 or the burst rail an unattended tick files no nit, records it and continues"
-mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and one follow-up issue per claimed issue holding its high/medium or medium/high nits as a checklist, only through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
+mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and one issue per claimed issue holding its high/medium or medium/high nits as a checklist, only through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
     's/in the claimed issue.s own repo only, //' \
     "AGENTS.md states the narrow standing approval"
 mutant_pin "$(flatten "$AGENTSMD")" 'It covers no comment or edit on an existing issue' \
