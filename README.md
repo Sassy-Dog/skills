@@ -111,7 +111,7 @@ for worker isolation and workflow support.
 ## Shared catalog across harnesses
 
 Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode,
-Antigravity, Pi, and OpenClaw. Claude Code uses the marketplace below. To check every available local
+Antigravity, Pi, OpenClaw, and Hermes Agent. Claude Code uses the marketplace below. To check every available local
 harness from a consuming repository, run:
 
 ```bash
@@ -119,7 +119,7 @@ python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-re
 ```
 
 Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`, `pi`,
-`openclaw`, or `claude`. Missing CLIs are skipped independently. The Claude Code check
+`openclaw`, `hermes`, or `claude`. Missing CLIs are skipped independently. The Claude Code check
 validates the marketplace checkout and its namespaced catalog. Antigravity's
 ACP discovery reports command names. Run `/skills` in `agy` to inspect the
 selected file paths when skills share a name.
@@ -201,6 +201,44 @@ unverified. See [Harness portability](docs/HARNESS-PORTABILITY.md#openclaw-openc
 for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
 for how it picks a model.
 
+### Hermes Agent
+
+Hermes Agent (`hermes`) does **not** read `~/.agents/skills`. Point it at the linked catalog with one
+line in its own `~/.hermes/config.yaml`, which nothing in this repository writes:
+
+```yaml
+skills:
+  external_dirs:
+    - ~/.agents/skills
+```
+
+(`hermes config set skills.external_dirs '["~/.agents/skills"]'` writes the same list.) Do not rely on a
+repository's own `.agents/skills`: Hermes loads that only after `hermes skills trust` for that
+repository, a per-repository step only you can take. Check the result with:
+
+```bash
+python3 scripts/codex-skills.py verify --harness hermes --cwd /path/to/consuming-repo
+```
+
+The verifier parses `hermes skills list` (it has no `--json` and prints no paths), so it confirms
+every catalog skill is listed as enabled from a local or external source, but it cannot tell your
+linked checkout from a stale copy of the same name. It needs no login and makes no model call, but
+`hermes skills list` is not read-only: it runs Hermes's home maintenance, which can create state
+and fetch Hermes's plugin catalog over HTTPS. Hermes does not load `agents/*.md` or either
+`hooks.json`, so it runs the skills but not the review fan-out or the secret guard. Only attended
+`take-it` uses Hermes's supervised serial binding (`hermes chat --oneshot`), and it stops before
+claiming with `review unavailable on Hermes` unless `review_agent: skip` is configured.
+`dispatch-ready` stops before claiming with `unattended serial unverified on Hermes`. `send-it`
+records `review: SKIPPED` and can merge unreviewed. Use the Hermes binding only for a trusted checkout
+and worker prompt: the worker runs with your Hermes profile (its credentials, memory, plugins, MCP
+servers and shell hooks), the default toolsets on the terminal backend you configured (the default,
+`local`, is not a sandbox), no secret guard and an unobserved approval posture, against text taken from
+the issue, and nothing stops it launching sub-agents. No model call was made in testing, so the worker
+run itself is unverified. See
+[Harness portability](docs/HARNESS-PORTABILITY.md#hermes-agent-hermes-spike-results-750) for the
+reasoning and what was and was not verified, and
+[model tiers](docs/MODEL-TIERS.md#configured-model-harnesses) for how it picks a model.
+
 ### Export for a hosted Copilot workspace
 
 Hosted workspaces need actual files in their checkout. From the skills repo,
@@ -222,7 +260,7 @@ before integrating the files. The exporter refuses an existing destination.
 ### Compatibility checks
 
 Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6,
-Antigravity CLI 1.5.26, Pi 1.9.0, and OpenClaw 2026.9.6 (all 23 skills, from a temporary link catalog).
+Antigravity CLI 1.5.26, Pi 1.9.0, OpenClaw 2026.9.6, and Hermes Agent 1.0.4 (all 23 skills, from a temporary link catalog).
 Copilot CLI discovered the pinned export and ran its bundled read-only scan. OpenCode loaded a skill and read its bundled script. Claude
 Code 2.1.339 exposed the full namespaced marketplace catalog in a session and
 read the same bundled script.

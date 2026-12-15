@@ -30,11 +30,12 @@
 # gate keyed on them would fail on prose or, worse, be loosened until it
 # checked nothing. The raw Google model column of the doc is documentation only,
 # while the `agy` `Model:` column is live and gated alongside Claude Code and omp.
-# Codex, Pi (#748) and OpenClaw (#749) are deliberately absent: none has a tier-shaped selector
-# (Pi's and OpenClaw's `--model` is an operator-chosen `provider/id`), so a binding cannot name a
-# value for them and the pattern is the three-harness form. A `pi:` or `openclaw:` entry added to a
-# site would not match it. What this gate therefore does NOT check is the Pi or OpenClaw worker's
-# model and `--thinking` choice, which docs/MODEL-TIERS.md ("Configured-model harnesses") records as unmeasured.
+# Codex, Pi (#748), OpenClaw (#749) and Hermes Agent (#750) are deliberately absent: none has a
+# tier-shaped selector (Pi's and OpenClaw's `--model` and Hermes's `-m` are operator-chosen model
+# names), so a binding cannot name a value for them and the pattern is the three-harness form. A
+# `pi:`, `openclaw:` or `hermes:` entry added to a site would not match it. What this gate therefore
+# does NOT check is the Pi, OpenClaw or Hermes worker's model and `--thinking` / `--reasoning` choice,
+# which docs/MODEL-TIERS.md ("Configured-model harnesses") records as unmeasured.
 #
 # Seven properties, over every tracked Markdown file under skills/ and agents/
 # (6 also reads docs/ and the root AGENTS.md and README.md, and 2 also reads
