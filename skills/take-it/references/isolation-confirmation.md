@@ -133,6 +133,9 @@ path. On failed verification stop, preserve everything and report the guard and 
 - **Pi (`pi`)** (no subagent tool and no worktree isolation of its own): parallel isolation is
   unconfirmed. Go to "Fail closed" below and use the Pi foreground binding for any permitted
   serial run.
+- **OpenClaw (`openclaw`)** (its `sessions_spawn` can request `worktree: true`, but nothing here
+  can confirm that without a model call): parallel isolation is unconfirmed. Go to "Fail closed"
+  below and use the OpenClaw foreground binding for any permitted serial run.
 - **Anything else:** isolation is **unconfirmed**. Go to "Fail closed" below.
 
 ## 1. Read the three settings (omp)
@@ -261,6 +264,31 @@ with `review unavailable on Pi`: otherwise it would claim, open a PR and always 
 unknown deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
 Pi stays attended `take-it` only, until a real run on a configured provider verifies that deadline.
 
+**OpenClaw.** OpenClaw 2026.9.6 can spawn background sub-agents with a managed git worktree, but
+the isolation, the branch name it would give a worker (`openclaw/<name>`, not the assigned
+branch) and the cleanup were never observed running (no model was configured), so no parallel
+dispatch is confirmed and none is shipped. A worker runs only through the foreground runner
+below, one issue at a time. Before claiming, run `command -v openclaw` and resolve the model:
+`openclaw config get agents.defaults.model.primary` must print a `provider/model` ref, which is
+retained as `OPENCLAW_MODEL`. A missing runner is `serial runner unavailable`; an unset or failing
+read is `serial runner model unresolved`. Both stop before any claim, and neither is ever repaired
+by `openclaw configure`, `openclaw models auth`, `openclaw config set` or inventing a model.
+OpenClaw has no tier-to-model table (`docs/MODEL-TIERS.md`, "Configured-model harnesses"): the
+worker runs on the operator's configured model whatever tier the dispatch site names. Pass
+`--thinking low` for a `light` effort or `--thinking xhigh` for `deep`, and omit it for `standard`.
+OpenClaw's headless turn has a 600 second deadline by default, which would end a worker mid-task,
+so the binding always passes `--timeout`. OpenClaw does not load `agents/*.md` (installing this
+repository as a plugin there exposed no `pr-review-orchestrator` or reviewer), so an OpenClaw
+coordinator can run no configured review at either site. Unless `review_agent: skip` is
+configured, stop before claiming with `review unavailable on OpenClaw`: otherwise it would claim,
+open a PR and always land in the `SKIPPED` hold. `dispatch-ready` never runs on OpenClaw: it
+stops before claiming with `unattended serial unverified on OpenClaw`, because the coordinator's
+`exec` tool deadline has not been observed (the documented `timeoutSeconds: 0` was never run),
+and a deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
+OpenClaw stays attended `take-it` only. There the coordinator runs the guard command with
+`timeoutSeconds: 0`, and if `exec` returns a process handle it waits on that handle until the
+supervisor exits.
+
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the
    previous launch and push as below. dispatch-ready never launches a second issue this tick.
@@ -313,6 +341,17 @@ Pi stays attended `take-it` only, until a real run on a configured provider veri
      --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" -- \
      pi --print --no-session --tools read,write,edit,grep,find,ls,bash \
        --model "$PI_MODEL" "@$WORKER_PROMPT" "Execute the attached worker instructions."
+   ```
+
+   On OpenClaw use the same guard with the OpenClaw binding. The guard supplies an empty standard
+   input, so the prompt is read from the saved file rather than `-`; an unknown flag exits 1, which
+   the guard reports as `worker-failed`. Pass the guard a `--timeout` longer than the agent's own:
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
+     --repo "$CHECKOUT" --token "$TOKEN" --branch "$BRANCH" --timeout 14700 -- \
+     openclaw agent exec --cwd "$CHECKOUT" --message-file "$WORKER_PROMPT" \
+       --model "$OPENCLAW_MODEL" --timeout 14400
    ```
 
    On Codex use this same guard with the Codex binding:

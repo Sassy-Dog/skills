@@ -34,8 +34,9 @@ requiring `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and on **Antigravity 
 `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, delegating to `bash-secret-guard.py`'s
 `analyze()` on `run_command` tool calls when installed as an Antigravity plugin via
 `.antigravity-plugin/plugin.json`). No other harness has been tested to load either hook file, so on
-`omp`, Codex or Pi (see [Pi spike results](#pi-pi-spike-results-748)) the guard enforces nothing
-and says nothing.
+`omp`, Codex, Pi (see [Pi spike results](#pi-pi-spike-results-748)) or OpenClaw (see
+[OpenClaw spike results](#openclaw-openclaw-spike-results-749)) the guard enforces nothing and says
+nothing.
 
 The argv wrapper (`hooks/shim/`, #670) is Layer 2 and has a harness precondition of its own. Claude
 Code gets it from a SessionStart hook that appends `hooks/shim` to `CLAUDE_ENV_FILE`, so the shim
@@ -1827,6 +1828,116 @@ below ran a model.
   the same guard, but none is built here: the Pi extension is future work, not part of #748.
 - **Consequence:** on Pi the PreToolUse secret guard enforces nothing and says nothing, as on omp
   and Codex. Layer 2 (`hooks/shim`) works if the operator puts it first on the agent shell's `PATH`.
+
+## OpenClaw (`openclaw`) spike results (#749)
+
+Run on 2026-12-14 on `mac-n87k` against `openclaw` 2026.9.6 (`/opt/homebrew/bin/openclaw`). Evidence
+is **observed** unless labelled **documented** (the live docs at `docs.openclaw.ai`, read with
+`openclaw docs` and by fetching the `.md` pages) or **unverified**. Every probe ran with `HOME` set
+to a throwaway directory, so OpenClaw's own state under the real `~/.openclaw` was neither read
+nor written, and the real `~/.agents/skills` was not touched. **No provider was configured under that
+home** (a run printed `No API key found for provider`), and configuring one was out of bounds, so
+nothing below ran a model.
+
+### Skill discovery (observed)
+
+- OpenClaw discovers `~/.agents/skills` (source `agents-skills-personal`) and
+  `<workspace>/.agents/skills`, the catalog `scripts/codex-skills.py link` already populates; no
+  OpenClaw-specific link step exists (**documented**: loading order, "Personal agent skills").
+  With 23 symlinks under the throwaway `~/.agents/skills`, `openclaw skills list --json` reported
+  all 23 catalog skills as eligible beside its own 51 bundled ones, and `openclaw skills info
+  <name> --json` named each skill's `filePath`. Neither needs auth or a model.
+- **Trap, observed in the docs and on the CLI:** `~/.agents/skills` is read only for the default
+  state directory. Setting `OPENCLAW_STATE_DIR` (which `--profile` and `--dev` do) listed none of
+  the 23, so a profile-isolated OpenClaw needs the catalog in `<workspace>/.agents/skills` or
+  `skills.load.extraDirs` instead. `verify` checks whichever state the CLI resolves from its
+  environment.
+- `scripts/codex-skills.py verify --harness openclaw` (and `--harness all`) lists the skills, then
+  asks `skills info` for the path of each catalog skill that is eligible and not disabled, and
+  fails on a skill the listing lacks, a disabled or ineligible one, a same-name skill from another
+  path, or any command that exits 1. It took about 25 seconds against the real binary (one CLI
+  start per skill, six at a time). `scripts/test-codex-skills.py` covers each case with a fake
+  `openclaw`, and the real binary passed against the throwaway link catalog.
+- **Installing the repository as a plugin is not the route.** `openclaw plugins install <path>
+  --force --accept-capabilities` detected a `claude` bundle with capabilities `skills`, `agents`
+  and `hooks` and loaded the 23 skills as source `openclaw-extra`, but from a **copy** under
+  `~/.openclaw/extensions/sassy-dog`, so `verify` (which wants the checkout's own path) reports
+  every skill as selected from the wrong path. The same install reported `hookCount: 0` and
+  no `pr-review-orchestrator` or `*-reviewer` skill (`skills info pr-review-orchestrator`: not found).
+  The probe ran in the throwaway home only.
+- **`${CLAUDE_PLUGIN_ROOT}` and `` !`...` `` lines: unverified.** The skills docs describe
+  `{baseDir}` for the skill folder and say OpenClaw "tells the model to read each referenced
+  `SKILL.md` before acting"; they describe no `${CLAUDE_PLUGIN_ROOT}` substitution and no shell
+  expansion of `` !`...` ``. So the model should see both literally and the existing root-resolution
+  and unrun-config-line fallback paragraphs are what apply. No model could be run to see that, so
+  the fallback paragraphs are expected to work out of tree and were not exercised.
+
+### Worker dispatch and isolation
+
+- **Documented:** `sessions_spawn` starts a background sub-agent in its own session, with
+  `model`, `thinking`, `cwd`, `runTimeoutSeconds` and `worktree: true` (a managed git worktree on a
+  branch `openclaw/<worktreeName>`, with `worktreeBaseRef`), and `cleanup: "delete"` snapshots and
+  removes it. `openclaw worktrees create|list|remove|restore|gc` exists as a CLI. **Not observed:**
+  a spawned worker, its worktree, its branch name, whether it can push an assigned branch, or its
+  teardown, since each needs a model call. The managed branch name is not the issue branch
+  `take-it` assigns, so adopting this path would also need a rename or a different branch
+  contract, which is a design change this issue does not make.
+- **One approach is shipped:** the supervised serial runner under `checkout-guard.sh`, as for Pi:
+  `openclaw agent exec --cwd "$CHECKOUT" --message-file "$WORKER_PROMPT" --model "$OPENCLAW_MODEL"
+  --timeout 14400`, in `skills/take-it/references/isolation-confirmation.md`. The reference
+  carries the whole contract; this section only records what was measured.
+- **Observed:** `agent exec` accepts `--cwd`, `--message-file`, `--model`, `--thinking` and
+  `--timeout`, then fails with `No API key found for provider "anthropic"` and exit 1. An unknown
+  flag also exits 1, and exit 1 is what the guard reports as `worker-failed`. It builds a
+  temporary state directory per run (`.../openclaw-agent-exec-*`).
+- **Observed:** the headless turn's deadline defaults to 600 seconds (`--timeout` help), which is
+  why the binding always passes `--timeout`.
+- **Unverified:** that a worker edits, commits, pushes and opens a PR from `--cwd`, whether the
+  headless turn's shell tool is subject to exec approvals that would block `git push` and `gh`
+  unattended, whether `--timeout` ends a worker's in-flight shell command cleanly, and whether its
+  shell tool leaves process groups the guard must record. A first real run on a configured
+  provider should check all four before OpenClaw is relied on.
+- **Coordinator deadline:** the `exec` tool documents `timeoutSeconds` (`0` disables the deadline)
+  and hands back a process handle after a wait. That is documented only. Hence one contract per
+  skill, and it matches Pi's:
+  - `take-it` on OpenClaw stops **before claiming** with `review unavailable on OpenClaw` unless
+    `review_agent: skip` is configured (then no review is expected and it proceeds). It runs the
+    guard with `timeoutSeconds: 0` and waits on any process handle.
+  - `dispatch-ready` never runs on OpenClaw: it stops before claiming with
+    `unattended serial unverified on OpenClaw`, because that deadline rule was never observed.
+  - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and
+    carries on (`skills/send-it/SKILL.md`), so
+    **an OpenClaw `send-it` run can merge with no review**. Run review from a Claude Code, omp or
+    `agy` coordinator.
+
+### Review agents
+
+OpenClaw sub-agents are real (`sessions_spawn`, `agentId`), but `agents/*.md` is not an agent
+registry for them: the plugin probe above produced no agent or skill named for any of the ten.
+The `sessions_spawn` tool could in principle be handed a reviewer's text as its task, but that is
+not the fan-out these skills specify (named agents, one returned report each), and whether a
+spawned child returns the report as its final text was not observed. A **documented** OpenClaw
+reviewer remains future work, so a coordinator there can run no configured review.
+
+### Model and effort mapping
+
+`openclaw agent exec --model <provider/model> --thinking off|minimal|low|medium|high|xhigh|adaptive|
+max|ultra` exist (observed in `--help`), and `sessions_spawn` takes `model` and `thinking`
+(**documented**). The configured default is `agents.defaults.model.primary` (observed: `openclaw
+config get` prints it, exits 1 when unset). OpenClaw has no tier table, so there is no
+`docs/MODEL-TIERS.md` column and no inline binding: see its "Configured-model harnesses" section.
+
+### Hooks and the secret guard
+
+- Claude `hooks/hooks.json` in a bundle is **detect-only**: **documented** ("`hooks/hooks.json` is
+  detected but not executed"), and observed as `hookCount: 0` after the install probe. Neither
+  `hooks/bash-secret-guard.*` nor the SessionStart PATH wiring runs.
+- OpenClaw's own plugin API has `before_tool_call` that can block a tool call (**documented**,
+  "Tool call policy hooks"), so a native OpenClaw plugin could carry the same guard. None is built
+  here, and nothing under `hooks/` changed; that is future work, not part of #749.
+- **Consequence:** on OpenClaw the PreToolUse secret guard enforces nothing and says nothing, as on
+  omp, Codex and Pi. Layer 2 (`hooks/shim`) works if the operator puts it first on `PATH` for the
+  agent's shell.
 
 ## Not read
 

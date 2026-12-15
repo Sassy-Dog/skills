@@ -121,6 +121,14 @@
 #      M96), dispatch-ready never ticks on Pi because Pi's bash-tool deadline is
 #      unverified (M93, M94), and the spike doc says a Pi send-it run can merge
 #      with no review (M97). Pi's deadline itself is NOT checked: unverified.
+#  17. OpenClaw (#749): its sub-agent worktree isolation was never observed running (no model), so
+#      §0 sends it to serial only (M98), a missing model stops before the claim (M99), the worker
+#      runs under checkout-guard.sh with an explicit `--timeout` because the headless turn defaults
+#      to 600s (M100, M101), an OpenClaw coordinator that can run no review stops before claiming
+#      unless `review_agent: skip` (M102, M105), dispatch-ready never ticks on OpenClaw because the
+#      coordinator's `exec` deadline is unobserved (M103, M104), and the spike doc says an
+#      OpenClaw send-it run can merge with no review (M106) and that the plugin route does not load
+#      the review agents (M107). OpenClaw's `exec` deadline itself is NOT checked: unverified.
 #
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
 # below, each mutant of which must FAIL FOR ITS OWN REASON after an unmutated
@@ -664,11 +672,36 @@ need("the reference stops dispatch-ready on Pi before claiming", pi_ser,
 need("dispatch-ready stops on Pi before claiming", DR_RAW,
      "On Pi stop before claiming with `unattended serial unverified on Pi`", 16)
 need("take-it's Pi sentence carries the review pre-claim stop", SKILL_RAW,
-     "it stops before claiming unless `review_agent: skip`", 16)
+     "use the reference's Pi binding: serial only, and it stops before claiming unless `review_agent: skip`", 16)
 need("the spike doc states the same Pi review contract", DOC_RAW,
      "`take-it` on Pi stops **before claiming** with `review unavailable on Pi` unless", 16)
 need("the spike doc says a Pi send-it can merge with no review", DOC_RAW,
      "**a Pi `send-it` run can merge with no review**", 16)
+# 17. OpenClaw (openclaw): serial only, behind the guard, and no review coordinator (#749)
+oc_ref = flatten(section(REF_RAW, "## 0. Which harness"))
+oc_ser = flatten(REF_RAW)
+need("the reference sends OpenClaw to serial, never to a parallel probe", oc_ref,
+     "parallel isolation is unconfirmed. Go to \"Fail closed\" below and use the OpenClaw foreground binding", 17)
+need("the reference stops an OpenClaw run with no configured model before the claim", oc_ser,
+     "an unset or failing read is `serial runner model unresolved`", 17)
+need("the reference runs the OpenClaw worker under the checkout guard", oc_ser,
+     'openclaw agent exec --cwd "$CHECKOUT" --message-file "$WORKER_PROMPT" \\ --model "$OPENCLAW_MODEL" --timeout 14400', 17)
+need("the reference never lets the 600s headless default end an OpenClaw worker", oc_ser,
+     "headless turn has a 600 second deadline by default, which would end a worker mid-task", 17)
+need("the reference stops an OpenClaw coordinator before claiming unless review is skipped", oc_ser,
+     "stop before claiming with `review unavailable on OpenClaw`", 17)
+need("the reference stops dispatch-ready on OpenClaw before claiming", oc_ser,
+     "stops before claiming with `unattended serial unverified on OpenClaw`", 17)
+need("dispatch-ready stops on OpenClaw before claiming", DR_RAW,
+     "On OpenClaw stop before claiming with `unattended serial unverified on OpenClaw`", 17)
+need("take-it routes OpenClaw to the serial binding with the review pre-claim stop", SKILL_RAW,
+     "use the reference's OpenClaw binding: serial only, and it stops before claiming unless `review_agent: skip`", 17)
+need("the spike doc states the same OpenClaw review contract", DOC_RAW,
+     "`take-it` on OpenClaw stops **before claiming** with `review unavailable on OpenClaw` unless", 17)
+need("the spike doc says an OpenClaw send-it can merge with no review", DOC_RAW,
+     "**an OpenClaw `send-it` run can merge with no review**", 17)
+need("the spike doc records that the plugin route loads no review agents", DOC_RAW,
+     "no `pr-review-orchestrator` or `*-reviewer` skill", 17)
 need("repo-cleanup: any ownership other than free stops local mutation", rc,
      "Any other `ownership` (`held`, `active`, `unresolved`) stops all local mutation", 14)
 need("repo-cleanup: it never passes a token or runs abandon", rc,
@@ -687,7 +720,7 @@ PY
 
 # --- the real tree ------------------------------------------------------------
 if out=$(python3 "$CHECKER" "$ROOT" 2>&1); then
-    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (16 properties)"
+    ok "take-it and dispatch-ready confirm isolation before a parallel dispatch; the design doc agrees (17 properties)"
 else
     printf '%s\n' "$out" | while IFS= read -r line; do bad "$line"; done
 fi
@@ -1130,7 +1163,7 @@ mutate "$d/skills/dispatch-ready/SKILL.md" 'On Pi stop before claiming with `una
 expect_fail "M94 dispatch-ready Pi stop removed from its SKILL.md" "$d" 'dispatch-ready stops on Pi before claiming'
 
 d=$(make_copy m95)
-mutate "$d/skills/take-it/SKILL.md" 'it stops before claiming unless `review_agent: skip`' 'it runs' || bad "M95: mutation did not apply"
+mutate "$d/skills/take-it/SKILL.md" "use the reference's Pi binding: serial only, and it stops before claiming unless" "use the reference's Pi binding: serial only, and it runs unless" || bad "M95: mutation did not apply"
 expect_fail "M95 take-it Pi pre-claim review stop removed" "$d" "carries the review pre-claim stop"
 
 d=$(make_copy m96)
@@ -1140,6 +1173,46 @@ expect_fail "M96 spike doc reverts to the post-claim hold" "$d" 'states the same
 d=$(make_copy m97)
 mutate "$d/docs/HARNESS-PORTABILITY.md" '**a Pi `send-it` run can merge with no review**' 'a Pi send-it run is held' || bad "M97: mutation did not apply"
 expect_fail "M97 spike doc hides that Pi send-it can merge unreviewed" "$d" 'a Pi send-it can merge with no review'
+
+d=$(make_copy m98)
+mutate "$d/$RF" 'without a model call): parallel isolation is unconfirmed.' 'without a model call): run one probe, then dispatch in parallel, which is confirmed.' || bad "M98: mutation did not apply"
+expect_fail "M98 OpenClaw sent to a parallel probe in §0" "$d" 'sends OpenClaw to serial, never to a parallel probe'
+
+d=$(make_copy m99)
+mutate "$d/$RF" 'an unset or failing' 'an unset read falls back to a default model, a failing' || bad "M99: mutation did not apply"
+expect_fail "M99 OpenClaw no-model stop removed" "$d" 'stops an OpenClaw run with no configured model'
+
+d=$(make_copy m100)
+mutate "$d/$RF" 'openclaw agent exec --cwd "$CHECKOUT" --message-file "$WORKER_PROMPT"' 'openclaw agent exec --cwd "$CHECKOUT" "$WORKER_PROMPT"' || bad "M100: mutation did not apply"
+expect_fail "M100 OpenClaw guard command reshaped" "$d" 'runs the OpenClaw worker under the checkout guard'
+
+d=$(make_copy m101)
+mutate "$d/$RF" 'headless turn has a 600 second deadline by default, which would end a worker mid-task' 'headless turn has no deadline' || bad "M101: mutation did not apply"
+expect_fail "M101 OpenClaw 600s default rationale removed" "$d" 'never lets the 600s headless default'
+
+d=$(make_copy m102)
+mutate "$d/$RF" 'stop before claiming with `review unavailable on OpenClaw`' 'hold after claiming with `review unavailable on OpenClaw`' || bad "M102: mutation did not apply"
+expect_fail "M102 OpenClaw review pre-claim stop removed from the reference" "$d" 'stops an OpenClaw coordinator before claiming unless review is skipped'
+
+d=$(make_copy m103)
+mutate "$d/$RF" 'stops before claiming with `unattended serial unverified on OpenClaw`' 'ticks on OpenClaw with `unattended serial unverified on OpenClaw`' || bad "M103: mutation did not apply"
+expect_fail "M103 dispatch-ready OpenClaw stop removed from the reference" "$d" 'stops dispatch-ready on OpenClaw before claiming'
+
+d=$(make_copy m104)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'On OpenClaw stop before claiming with `unattended serial unverified on OpenClaw`' 'On OpenClaw do the same' || bad "M104: mutation did not apply"
+expect_fail "M104 dispatch-ready OpenClaw stop removed from its SKILL.md" "$d" 'dispatch-ready stops on OpenClaw before claiming'
+
+d=$(make_copy m105)
+mutate "$d/skills/take-it/SKILL.md" "use the reference's OpenClaw binding: serial only, and it stops before claiming unless" "use the reference's OpenClaw binding: serial only, and it runs unless" || bad "M105: mutation did not apply"
+expect_fail "M105 take-it OpenClaw pre-claim review stop removed" "$d" 'routes OpenClaw to the serial binding with the review pre-claim stop'
+
+d=$(make_copy m106)
+mutate "$d/docs/HARNESS-PORTABILITY.md" '**an OpenClaw `send-it` run can merge with no review**' 'an OpenClaw send-it run is held' || bad "M106: mutation did not apply"
+expect_fail "M106 spike doc hides that OpenClaw send-it can merge unreviewed" "$d" 'an OpenClaw send-it can merge with no review'
+
+d=$(make_copy m107)
+mutate "$d/docs/HARNESS-PORTABILITY.md" 'no `pr-review-orchestrator` or `*-reviewer` skill' 'every reviewer agent' || bad "M107: mutation did not apply"
+expect_fail "M107 spike doc claims the plugin route loads review agents" "$d" 'plugin route loads no review agents'
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

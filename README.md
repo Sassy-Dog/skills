@@ -111,7 +111,7 @@ for worker isolation and workflow support.
 ## Shared catalog across harnesses
 
 Use the same linked checkout for Codex, OMP, Copilot CLI, OpenCode,
-Antigravity, and Pi. Claude Code uses the marketplace below. To check every available local
+Antigravity, Pi, and OpenClaw. Claude Code uses the marketplace below. To check every available local
 harness from a consuming repository, run:
 
 ```bash
@@ -119,7 +119,7 @@ python3 scripts/codex-skills.py verify --harness all --cwd /path/to/consuming-re
 ```
 
 Run one check with `--harness codex`, `omp`, `copilot`, `opencode`, `agy`, `pi`,
-or `claude`. Missing CLIs are skipped independently. The Claude Code check
+`openclaw`, or `claude`. Missing CLIs are skipped independently. The Claude Code check
 validates the marketplace checkout and its namespaced catalog. Antigravity's
 ACP discovery reports command names. Run `/skills` in `agy` to inspect the
 selected file paths when skills share a name.
@@ -173,6 +173,30 @@ is configured. `dispatch-ready` stops before claiming with `unattended serial un
 for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
 for how it picks a model.
 
+### OpenClaw
+
+OpenClaw (`openclaw`) discovers `~/.agents/skills/` and `<workspace>/.agents/skills/` on its own, so
+the linked catalog above is all it needs, **provided it runs on its default state directory**: a
+`--profile`, `--dev` or `OPENCLAW_STATE_DIR` run skips `~/.agents/skills`, and then the catalog has to
+sit in the workspace's `.agents/skills` or `skills.load.extraDirs`.
+
+```bash
+python3 scripts/codex-skills.py verify --harness openclaw --cwd /path/to/consuming-repo
+```
+
+The verifier runs `openclaw skills list --json`, then `openclaw skills info <name> --json` for each
+catalog skill to read its path (no login and no model call; about 25 seconds). Do not use
+`openclaw plugins install` for this repository: it loads a copy of the skills, not your checkout, and
+`hooks.json` is not run. OpenClaw does not load `agents/*.md` or either `hooks.json`, so it runs the
+skills but not the review fan-out or the secret guard. Only attended `take-it` uses OpenClaw's
+supervised serial binding (`openclaw agent exec`), and it stops before claiming with
+`review unavailable on OpenClaw` unless `review_agent: skip` is configured. `dispatch-ready` stops
+before claiming with `unattended serial unverified on OpenClaw`. `send-it` records `review: SKIPPED`
+and can merge unreviewed. No model call was made in testing, so the worker run itself is
+unverified. See [Harness portability](docs/HARNESS-PORTABILITY.md#openclaw-openclaw-spike-results-749)
+for the reasoning and what was and was not verified, and [model tiers](docs/MODEL-TIERS.md#configured-model-harnesses)
+for how it picks a model.
+
 ### Export for a hosted Copilot workspace
 
 Hosted workspaces need actual files in their checkout. From the skills repo,
@@ -194,7 +218,7 @@ before integrating the files. The exporter refuses an existing destination.
 ### Compatibility checks
 
 Catalog discovery was verified with Copilot CLI 1.0.114, OpenCode 1.19.6,
-Antigravity CLI 1.5.26, and Pi 1.9.0 (all 23 skills, from a temporary link catalog).
+Antigravity CLI 1.5.26, Pi 1.9.0, and OpenClaw 2026.9.6 (all 23 skills, from a temporary link catalog).
 Copilot CLI discovered the pinned export and ran its bundled read-only scan. OpenCode loaded a skill and read its bundled script. Claude
 Code 2.1.339 exposed the full namespaced marketplace catalog in a session and
 read the same bundled script.
