@@ -161,13 +161,19 @@
 #  19. Per-agent scratch directory (#760). Parallel workers share one scratch space, and a
 #      worker that picks its own file names picks `pr-body.md` and `commit-msg.txt` like its
 #      siblings, so one PR carried another's body. take-it §5 holds the rule once (base: the
-#      harness scratchpad, else a temp dir named for the repo and outside every checkout;
-#      `<base>/take-<N>/` keyed by issue number; covers the serial and stacked variants) and
+#      harness scratchpad, else a fixed temp dir, outside every checkout;
+#      `<base>/<owner>/<repo>/take-<N>/` on every base, because the scratchpad has no repo in
+#      its path and a joined owner-repo is ambiguous; covers the serial and stacked variants) and
 #      the brief carries `{scratch_dir}` in the normal template, the serial variant and the
 #      stacked variant (M144-M147). dispatch-ready's brief and send-it §5 point at that home
-#      (M148, M149), and the coordinator's closing-line check (`Closes #<N>`, a stop and not
-#      a retry) is pinned in take-it §6 and dispatch-ready §2 (M150, M151). The check is
-#      prose: this gate reads that it exists, it does not run it.
+#      (M148, M149). The key is pinned against losing the owner and repo (M152, M153).
+#      The coordinator's closing-line check (`Closes #<N>`) is pinned as follows. take-it §6:
+#      the stop-not-retry sentence (M150) and the unreadable-body no-hand-off sentence (M157).
+#      dispatch-ready §2: the heading sentence (M151), stop-not-retry with one demotion
+#      (M154), no recovery and no redispatch (M155), the unreadable-body hold (M156) and
+#      the demotion command whole on one source line (M158). It does NOT pin the comment's
+#      wording or that the demotion really lands, and the check is prose: this gate reads
+#      that it exists, it does not run it.
 #
 # A gate that passes a mutant is vacuous for that property. Mutation-proven
 # below, each mutant of which must FAIL FOR ITS OWN REASON after an unmutated
@@ -822,11 +828,13 @@ sd_home = skill[skill.find("**Per-agent scratch directory"):skill.find("**Sub-ag
 if not sd_home:
     problems.append("property 19: take-it §5's Per-agent scratch directory paragraph did not slice")
 need("take-it §5 names the base on a harness with no scratchpad", sd_home,
-     "${TMPDIR:-/tmp}/sassy-dog-scratch/<owner>-<repo>", 19)
+     "${TMPDIR:-/tmp}/sassy-dog-scratch", 19)
 need("take-it §5 keeps the base outside every checkout", sd_home,
      "The base is never inside any checkout or worktree", 19)
-need("take-it §5 keys the directory by issue number", sd_home,
-     "`<base>/take-<N>/`, keyed by the claimed issue number alone", 19)
+need("take-it §5 keys the directory by owner, repo and issue number", sd_home,
+     "`<base>/<owner>/<repo>/take-<N>/`, keyed by the repo's owner and name and the claimed issue number, on every base", 19)
+need("take-it §5's fallback base has no repo joined into it", sd_home,
+     "`${TMPDIR:-/tmp}/sassy-dog-scratch`.", 19)
 need("take-it §5 covers serial and stacked workers", sd_home,
      "Serial workers get it exactly as parallel ones do. A stacked chain is one worker, and gets one such directory per layer", 19)
 tpl = skill[skill.find("**Sub-agent prompt template**"):skill.find("### Serial variant")]
@@ -854,6 +862,16 @@ need("take-it §6 holds a PR whose body does not close its issue, as a stop and 
      skill, "is a **stop, not a retry**: hold the PR, report it in §7 as `PR body does not close #<N>`", 19)
 need("take-it §6's check requires the exact closing line", skill,
      "require a line of the body that is exactly `Closes #<N>`", 19)
+need("dispatch-ready's closing-line check is a stop, not a retry, and demotes once", dr,
+     "is a stop, not a retry: demote the issue ONCE exactly as the `CONFLICTING` bullet below does", 19)
+need("dispatch-ready's closing-line check spends no recovery and redispatches nothing", dr,
+     "Hand the PR to nothing, spend no recovery and redispatch nothing", 19)
+need("dispatch-ready holds a PR whose body is unreadable", dr,
+     "If the body is unreadable, hold the PR for this tick.", 19)
+need_re("dispatch-ready's demotion command sits whole on one source line", DR_RAW,
+        r'(?m)^`issue-claim\.sh block N --comment "dispatch-ready: PR #<pr> body does not close #N [^\n]*--add-label in-progress"`', 19)
+need("take-it §6 never hands off a PR whose body cannot be read", skill,
+     "A PR whose body cannot be read is held the same way and is never handed off", 19)
 need("dispatch-ready's hand-off applies the closing-line check", dr,
      "Closing-line check, before any hand-off below (#760).** Apply take-it §6's closing-line check", 19)
 
@@ -1545,6 +1563,35 @@ expect_fail "M150 take-it closing-line mismatch becomes a retry" "$d" 'holds a P
 d=$(make_copy m151)
 mutate "$d/skills/dispatch-ready/SKILL.md" '**Closing-line check, before any hand-off below (#760).**' 'Skip the check.' || bad "M151: mutation did not apply"
 expect_fail "M151 dispatch-ready closing-line check removed" "$d" "dispatch-ready's hand-off applies the closing-line check"
+
+d=$(make_copy m152)
+mutate "$d/skills/take-it/SKILL.md" '`<base>/<owner>/<repo>/take-<N>/`, keyed by' '`<base>/take-<N>/`, keyed by' || bad "M152: mutation did not apply"
+expect_fail "M152 scratch key drops owner and repo" "$d" 'keys the directory by owner, repo and issue number'
+
+d=$(make_copy m153)
+mutate "$d/skills/take-it/SKILL.md" '`${TMPDIR:-/tmp}/sassy-dog-scratch`.' '`${TMPDIR:-/tmp}/sassy-dog-scratch/<owner>-<repo>`.' || bad "M153: mutation did not apply"
+expect_fail "M153 fallback base joins owner and repo" "$d" "fallback base has no repo joined into it"
+
+d=$(make_copy m154)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'is a stop, not a retry: demote the issue ONCE' 'is retried next tick: redispatch the issue ONCE' || bad "M154: mutation did not apply"
+expect_fail "M154 dispatch-ready closing-line stop becomes a retry" "$d" "closing-line check is a stop, not a retry, and demotes once"
+
+d=$(make_copy m155)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'spend no recovery and redispatch nothing' 'spend the shared recovery allowance and redispatch it' || bad "M155: mutation did not apply"
+expect_fail "M155 dispatch-ready closing-line check spends recovery" "$d" "spends no recovery and redispatches nothing"
+
+d=$(make_copy m156)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'If the body is unreadable, hold the PR for this tick.' 'If the body is unreadable, hand it off anyway.' || bad "M156: mutation did not apply"
+expect_fail "M156 dispatch-ready hands off an unreadable body" "$d" "holds a PR whose body is unreadable"
+
+d=$(make_copy m157)
+mutate "$d/skills/take-it/SKILL.md" 'A PR whose body cannot be read is held the same way and is never handed off' 'A PR whose body cannot be read is handed off' || bad "M157: mutation did not apply"
+expect_fail "M157 take-it hands off an unreadable body" "$d" "never hands off a PR whose body cannot be read"
+
+d=$(make_copy m158)
+mutate "$d/skills/dispatch-ready/SKILL.md" 'body does not close #N — restore the body,' 'body does not close #N —
+restore the body,' || bad "M158: mutation did not apply"
+expect_fail "M158 dispatch-ready demotion command wrapped" "$d" "demotion command sits whole on one source line"
 
 if [ "$FAILED" = 0 ]; then
     echo "isolation-contract tests: all green" >&2

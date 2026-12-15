@@ -384,14 +384,17 @@ another PR. The coordinator therefore assigns every worker its own directory and
 choose a scratch name. Derive it as follows, on every harness:
 
 - **Base.** The harness's session scratchpad where it names one (Claude Code does, in its system
-  prompt); on a harness that names none (omp, Codex, agy, Pi, OpenClaw, Hermes), `${TMPDIR:-/tmp}/sassy-dog-scratch/<owner>-<repo>`.
+  prompt); on a harness that names none (omp, Codex, agy, Pi, OpenClaw, Hermes), `${TMPDIR:-/tmp}/sassy-dog-scratch`.
   The base is never inside any checkout or worktree: a serial worker shares the coordinator's checkout,
   and a scratch file inside it fails the supervisor's clean-tree check.
-- **Directory.** `<base>/take-<N>/`, keyed by the claimed issue number alone, so a later tick or a
-  redispatch of the same issue derives the same path with no memory. Create it with `mkdir -p`
+- **Directory.** `<base>/<owner>/<repo>/take-<N>/`, keyed by the repo's owner and name and the claimed
+  issue number, on every base: the session scratchpad has no repo in its path, so a key of the issue
+  number alone gives one session's #12 in two repos the same directory, and a joined `<owner>-<repo>`
+  is ambiguous (`a-b`/`c` against `a`/`b-c`). A later tick or a redispatch of the same issue derives the
+  same path with no memory. Create it with `mkdir -p`
   before dispatch and put its absolute path in the prompt as `{scratch_dir}`.
 - **Variants.** Serial workers get it exactly as parallel ones do. A stacked chain is one worker, and
-  gets one such directory per layer, each keyed by that layer's own issue number.
+  gets one such directory per layer under the same `<owner>/<repo>/`, each keyed by that layer's own issue number.
 
 The worker keeps its PR body, commit message and every other scratch file under `{scratch_dir}`, and
 passes absolute paths to `gh pr create --body-file` and `git commit -F`.
@@ -670,7 +673,7 @@ line of the body that is exactly `Closes #<N>` for the issue the manifest maps t
 branch (each layer of a stack against its own issue). A body that lacks it, or that closes a different
 issue, is a **stop, not a retry**: hold the PR, report it in §7 as `PR body does not close #<N>`,
 spend no recovery, redispatch nothing, and neither rewrite the body nor hand it off. The operator
-restores the body and re-runs. A PR whose body cannot be read is held the same way, because
+restores the body and re-runs. A PR whose body cannot be read is held the same way and is never handed off, because
 unknown is not verified.
 
 **Before handing anything onward, on EITHER site: a sub-agent whose RESULT line reported

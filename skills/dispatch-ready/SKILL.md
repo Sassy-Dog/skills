@@ -175,10 +175,9 @@ Never create a PR, redispatch or reset recovery to make this handoff visible.
 **Closing-line check, before any hand-off below (#760).** Apply take-it §6's closing-line check to each
 resolved PR: the body must carry a line exactly `Closes #<N>` for that PR's own issue. A body that
 lacks it, or closes a different issue, is a stop, not a retry: demote the issue ONCE exactly as the
-`CONFLICTING` bullet below does, with the comment `dispatch-ready: PR #<pr> body does not close #N —
-restore the body, then resume: gh issue edit N --remove-label blocked --add-label in-progress`
-(written whole on ONE source line), hand the PR to nothing, spend no recovery and redispatch
-nothing. If the body is unreadable, hold the PR for this tick.
+`CONFLICTING` bullet below does, with the whole command on ONE source line:
+`issue-claim.sh block N --comment "dispatch-ready: PR #<pr> body does not close #N — restore the body, then resume: gh issue edit N --remove-label blocked --add-label in-progress"`.
+Hand the PR to nothing, spend no recovery and redispatch nothing. If the body is unreadable, hold the PR for this tick.
 
 - **Open PRs from those branches** → delegate to `sassy-dog:pr-shepherd`: mergeable check,
   merge greens per the configured merge policy, tear down worktrees for merged PRs, reconcile the
@@ -878,9 +877,8 @@ committing, and **its review gate**, under the site this repo configures. Keep a
 when appending failure context for a §2 redispatch.
 
 **Give every worker its own scratch directory (#760).** The brief carries take-it's `{scratch_dir}`,
-derived by take-it §5's **Per-agent scratch directory** (the one home): `<base>/take-<N>/`, keyed by
-the issue number alone, so this tick derives it with no memory and a §2 redispatch gets the same
-path. It covers the serial variant and every layer of a stacked chain, and no worker is left to
+derived by take-it §5's **Per-agent scratch directory** (the one home, which owns the base and the
+key), so this tick derives it with no memory and a §2 redispatch gets the same path. It covers the serial variant and every layer of a stacked chain, and no worker is left to
 choose a scratch file name.
 
 **Honour `review_site:` when you build the prompt.** With `review_site: agent`, take-it's step-6

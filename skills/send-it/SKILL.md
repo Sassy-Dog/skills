@@ -387,8 +387,9 @@ matching `pr_template_path`. Never pass a one-liner `--body "fix bug"` that bypa
 ### Where the body and commit message are written
 
 Write the body, and the commit message of §6, to files and pass absolute paths (`gh pr create
---body-file`, `git commit -F`). When the caller supplied a scratch directory (a `take-it` or
-`dispatch-ready` worker's `{scratch_dir}`), put both files there. Never write a bare `pr-body.md` or
+--body-file`, `git commit -F`). When the caller supplied a scratch directory, put both files there.
+(`take-it` and `dispatch-ready` workers open their own PRs and never pass through here; they take
+the directory from their brief.) Never write a bare `pr-body.md` or
 `commit-msg.txt` at a scratch root shared with other agents: a sibling agent that picks the same name
 overwrites it, and a PR then carries another PR's description. With no directory supplied (an
 interactive run, one agent), use `mktemp -d`. `take-it` §5's **Per-agent scratch directory** is the
