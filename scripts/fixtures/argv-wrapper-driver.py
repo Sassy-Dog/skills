@@ -624,7 +624,7 @@ r = run(SSET + ["MY_KEY", "-p", "app", "-c", "prd"], stdin="val.txt", env=set_en
 check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY", "-p", "app", "-c", "prd"]] and r.seen == "set MY_KEY in app/prd\n",
       "set with -p/-c: forwarded after the subcommand, named in the confirmation, a stderr warning on success is not shown", f"{calls()} {r.seen!r}")
 r = run(S + ["--no-check-version", "sassydog-secret-set", "MY_KEY", "--project=app"], stdin="val.txt", env=set_env())
-check(r.rc == 0 and calls() == [["--no-check-version", "secrets", "set", "MY_KEY", "--project", "app"]],
+check(r.rc == 0 and calls() == [["--no-check-version", "secrets", "set", "MY_KEY", "-p", "app"]],
       "set with a global flag first: the global flag stays before `secrets`", repr(calls()))
 
 # failure: the CLI's reason is shown, the value is not, the status is the CLI's
@@ -672,13 +672,33 @@ check(r.rc == 0 and r.seen == "set MY_KEY in b/(configured config)\n", "repeated
 r = run(SSET + ["MY_KEY", "-c", "prd"], stdin="val.txt", env=set_env())
 check(r.rc == 0 and r.seen == "set MY_KEY in (configured project)/prd\n", "only -c passed: the project is named as configured", repr(r.seen))
 
+for label, flagv, want_call, want_line in (
+    ("-p a --project b -p c", ["-p", "a", "--project", "b", "-p", "c"], ["-p", "c"], "c/(configured config)"),
+    ("-p a -p b", ["-p", "a", "-p", "b"], ["-p", "b"], "b/(configured config)"),
+    ("--project=a -c x --config y -p b", ["--project=a", "-c", "x", "--config", "y", "-p", "b"], ["-p", "b", "-c", "y"], "b/y"),
+):
+    r = run(SSET + ["MY_KEY"] + flagv, stdin="val.txt", env=set_env())
+    check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY"] + want_call] and r.seen == f"set MY_KEY in {want_line}\n",
+          f"repeated scope flags ({label}): the CLI is given ONE, the last, and the line names it", f"{calls()} {r.seen!r}")
+
+# a directory as stdout or stderr: Python cannot start, which must never read as a crash that fails open
+for label, redirect in (("stderr", "2<."), ("stdout", "1<.")):
+    r = run(None, "capture", shell="D=%s; $D secrets get X %s" % (SHIM, redirect), env=set_env())
+    check(r.rc == 126 and not calls(), f"a directory as {label}: refused (126), the real CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+    r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY < val.txt %s" % (SHIM, redirect), env=set_env())
+    check(r.rc == 126 and not calls(), f"a directory as {label} with the wrapper's own subcommand: refused (126), nothing run", f"rc={r.rc} {calls()}")
+
 # failure paths of the value read and of the CLI's death
 r = run(SSET + ["MY_KEY"], stdin=".", env=set_env())
 check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
       "stdin is a directory: 2, said, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
 r = run(None, "capture", shell="%s sassydog-secret-set MY_KEY <&-" % SHIM, env=set_env())
-check(r.rc == 2 and not calls() and "cannot read the value from stdin" in r.seen and "Traceback" not in r.seen,
-      "stdin closed (<&-): 2, said, no traceback, the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+check(r.rc == 2 and not calls() and "stdin is closed; nothing was changed" in r.seen and "Traceback" not in r.seen,
+      "stdin closed (<&-): the shim refuses on every platform (2, said, no traceback), the CLI never run", f"rc={r.rc} {calls()} {r.seen!r}")
+r = run(None, "capture", shell="%s sassydog-gh-secret-set MY_KEY <&-" % SHIM, env={"FAKE_OUT": "v"})
+check(r.rc == 0 and gh_calls(), "stdin closed does not stop sassydog-gh-secret-set (it never reads stdin)", f"rc={r.rc} {r.seen!r}")
+r = run(None, "capture", shell="D=%s; $D secrets get X 2>&-" % SHIM, env=set_env())
+check(r.rc == 126 and not calls(), "a closed stderr (2>&-) is not a directory: the printing form is still denied, as before", f"rc={r.rc} {calls()}")
 r = run(SSET + ["MY_KEY"], stdin="val.txt", env=set_env(FAKE_KILL="1"))
 check(r.rc == 1 and "failed (killed by signal 9)" in r.seen, "a CLI killed by a signal: status 1 (a signal has no exit status), said", f"rc={r.rc} {r.seen!r}")
 r = run(SDEL + ["MY_KEY"], env=set_env(FAKE_KILL="1"))

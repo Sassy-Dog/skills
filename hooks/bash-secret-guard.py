@@ -954,7 +954,21 @@ def parse_secret_wrapper(toks, i):
     parsed = parse_args(toks, i, GLOBAL_BOOL, GLOBAL_VAL | PC_VAL)
     if parsed is None or len(parsed[1]) != 1 or not GH_NAME_RE.fullmatch(parsed[1][0]):
         return None
-    return parsed[0], parsed[1][0]
+    # -p/--project and -c/--config each collapse to ONE key holding the LAST value given, as the CLI reads
+    # them: parse_args keeps one key per spelling, which would hide which spelling came last (#755).
+    flags = {k: v for k, v in parsed[0].items() if k not in PC_VAL}
+    last = {}
+    j = i
+    while j < len(toks):
+        name, eq, val = toks[j].partition("=")
+        if name in PC_VAL:
+            canon = "-p" if name in ("-p", "--project") else "-c"
+            last[canon] = val if eq else toks[j + 1]
+            j += 1 if eq else 2
+        else:
+            j += 2 if name in GLOBAL_VAL and not eq else 1
+    flags.update(last)
+    return flags, parsed[1][0]
 
 
 def allowed_bootstrap(cmd):

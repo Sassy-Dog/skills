@@ -20,7 +20,10 @@ Two modes, one process each (the entry point reads the exit code):
                              stdin, runs the real `secrets set NAME` with it on the CLI's stdin and stdout on
                              /dev/null, CAPTURES the CLI's stderr and prints it with every occurrence of the
                              value (and of each line of it) replaced by `[redacted]`, so a failed write says
-                             why. Success prints one line and nothing else. The exit status is the CLI's.
+                             why; a fail-closed backstop withholds the whole message when part of the value
+                             still shows. Success prints one line and nothing else. The exit status is the
+                             CLI's; a CLI killed by a signal gives 1; an empty value gives 1; stdin closed,
+                             a directory or a terminal gives 2 and nothing is set.
                              `sassydog-secret-delete NAME [-p P] [-c C]` runs `secrets delete NAME --yes`
                              with stdout discarded (it prints the remaining table) and stderr passed on.
 
@@ -69,11 +72,17 @@ NOT covered, named so nothing here reads as a claim of more:
   - a child of `run` printing its own environment (`run -- env`): the child decides;
   - everything the text guard names as out of scope (a symlink rename, an on-disk script, a redirected
     file read back);
+  - the shim refuses a directory as stdout or stderr (Python cannot start with one, which would otherwise read
+    as a crash and fail open). Any OTHER descriptor state that makes Python exit 1 at startup is not
+    measured here and still fails open, loudly;
   - the redaction in `sassydog-secret-set` removes, from raw bytes, the value, its stripped form and each
     non-empty line, each also as Python JSON, Go encoding/json (with the < > & U+2028 U+2029 escapes) and Go
     %q. A backstop then withholds the CLI's whole stderr when any 8-byte window of a raw line (the whole
-    line when shorter) survives. Still uncaught: an encoding such as base64 or percent-encoding, and a
-    fragment shorter than the window of a line longer than the window; the real CLI is not known to echo
+    line when shorter) survives. Still uncaught: an encoding such as base64 or percent-encoding; a
+    fragment shorter than the window of a line longer than the window; characters Go's %q escapes that
+    _go_quote leaves as-is (non-printable Unicode such as U+00A0 or U+200B, written as a \\u escape); the
+    control-character spelling of older Go encoding/json versions; and fragments of an escaped spelling,
+    which the raw-byte window backstop does not test (it looks for raw bytes only); the real CLI is not known to echo
     values in its errors, and the fake used by the gate echoes text.
 """
 

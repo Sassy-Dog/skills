@@ -1475,6 +1475,7 @@ deny "sassydog-secret-set with two names" 'doppler sassydog-secret-set X Y < /tm
 deny "sassydog-secret-set with a name that is not a name" 'doppler sassydog-secret-set X-Y < /tmp/f'
 deny "sassydog-secret-set with an unknown flag" 'doppler sassydog-secret-set X --raw < /tmp/f'
 deny "sassydog-secret-set with --token" 'doppler sassydog-secret-set X --token dp.st.x < /tmp/f'
+allow "sassydog-secret-set with repeated scope flags (the wrapper keeps the last)" 'doppler sassydog-secret-set X -p a --project b -p c < /tmp/f'
 deny "sassydog-secret-set with --yes" 'doppler sassydog-secret-set X --yes < /tmp/f'
 deny "sassydog-secret-set from a device path" 'doppler sassydog-secret-set X < /dev/stdin'
 deny "sassydog-secret-set from /proc" 'doppler sassydog-secret-set X < /proc/self/environ'
