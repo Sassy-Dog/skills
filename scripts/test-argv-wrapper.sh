@@ -49,6 +49,19 @@
 #   - sassydog-gh-secret-set: success (value reaches gh's stdin, flags forwarded, nothing printed), the real
 #     CLI missing, gh missing, the CLI failing (its status, gh never run), an empty value (gh never run), gh
 #     failing (its status), a bad name or flag (denied at classify, nothing run);
+#   - sassydog-secret-set and sassydog-secret-delete (#755): `secrets set` with fd 1 and fd 2 both on /dev/null
+#     cannot say WHY a write failed (the CLI's reason is on stderr), and the text hook's bypass never reached the
+#     shim, so the wrapper owns the write instead. Pinned: success prints exactly one line and shows neither the
+#     value nor the CLI's table, whatever stdout the shim is handed; the value reaches the CLI on its stdin; -p/-c
+#     and a leading global flag land where the real CLI takes them; a failed write shows the CLI's stderr with the
+#     value removed (the whole value, each line of a multi-line value, the JSON-escaped form, every occurrence, a
+#     value holding a quote and a backslash; the fake CLI echoes the value, which is what a real one could do) and
+#     exits with the CLI's status; an error with no value in it passes through unchanged; an empty or blank value,
+#     no stdin, a terminal stdin, a real CLI that cannot be run and a bad name each stop with nothing set and say
+#     why; delete runs `secrets delete NAME --yes` without printing the remaining table, confirms in one line and
+#     shows a failure; raw `secrets delete` stays denied; every malformed spelling is denied at classify. Not
+#     proved: that the real CLI reads a `set` value from stdin (the fake only records it), and a value the CLI
+#     re-encodes before echoing (base64, a prefix): the redaction names the forms it removes in doppler-wrapper.py.
 #   - session-path.sh: no CLAUDE_ENV_FILE, an unwritable one, a missing shim (each exit 1 with a message), no
 #     real CLI on PATH (exit 0, nothing written), the written line putting the shim first, idempotent when
 #     sourced twice, and a shim path holding a space and a quote;

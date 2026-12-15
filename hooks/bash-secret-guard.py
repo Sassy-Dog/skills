@@ -59,7 +59,16 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
         or `... set NAME="$(cat <literal path>)" ...`, in both cases ending in `>/dev/null 2>&1`
         or `>/dev/null 2>/dev/null` (a blank before the first `>` is required, after it optional; nothing after it). `set` prints a table with the values
         unless its output is discarded, and the value comes from a file, so it never appears in
-        the command text. A value on the command line (`set NAME=value`) is not allowed
+        the command text. A value on the command line (`set NAME=value`) is not allowed.
+        The cost of that form is that its stderr is discarded too, so a failed write shows only
+        an exit code; form 3e is the same write with a readable failure
+     3e. the wrapper's `doppler [global flags] sassydog-secret-set NAME [-p P] [-c C] < <literal path>`
+        and `doppler [global flags] sassydog-secret-delete NAME [-p P] [-c C]` (#755). Neither
+        takes a redirect of its own output: the wrapper runs the real `secrets set` (value on stdin,
+        stdout discarded) or `secrets delete NAME --yes`, captures the CLI's stderr and prints it
+        with every occurrence of the value removed, so a failed write says why and a successful one
+        prints one confirmation line. The set form needs `< literal path` (nothing after it); the
+        delete form is a plain simple command
      4. a bare non-printing subcommand: login, logout, setup, configs, projects,
         environments, me, update, activity, changelog, open, settings, flags, help,
         --version, --help
@@ -186,7 +195,10 @@ SAFE_FORMS = (
     "-p/-c before it); `doppler secrets --only-names`; "
     "a bare non-printing subcommand such as `doppler setup` or `doppler configs`; "
     "`doppler sassydog-gh-secret-set NAME [--repo R]` (the plugin's wrapper reads the value and hands it "
-    "to `gh secret set`); to WRITE a secret without printing it: "
+    "to `gh secret set`); to WRITE a secret without printing it and with a readable error if it fails: "
+    "`doppler sassydog-secret-set NAME < /literal/path` (the wrapper hides the value and shows the CLI's "
+    "error with the value removed); to REMOVE one: `doppler sassydog-secret-delete NAME`; the older "
+    "write form, whose failure shows only an exit code: "
     "`doppler secrets set NAME < /literal/path >/dev/null 2>&1` or `doppler secrets set "
     "NAME=\"$(cat /literal/path)\" >/dev/null 2>&1` (stdout and stderr must both be discarded); `eval \"$(doppler secrets download "
     "--no-file --format env 2>/dev/null)\"` (alone: nothing may follow it)."
@@ -612,6 +624,11 @@ GH_SET_SUB = "sassydog-gh-secret-set"
 GH_SET_BOOL = {"--no-store"}
 GH_SET_VAL = {"-R", "--repo", "-e", "--env", "-a", "--app", "-o", "--org", "-v", "--visibility"}
 GH_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The wrapper's other two subcommands (#755): `sassydog-secret-set NAME [-p P] [-c C] < path` and
+# `sassydog-secret-delete NAME [-p P] [-c C]`. Only global flags and -p/-c, one name, nothing else.
+SECRET_SET_SUB = "sassydog-secret-set"
+SECRET_DEL_SUB = "sassydog-secret-delete"
+SECRET_SET_RE = re.compile(r"(?:^|[ \t])" + SECRET_SET_SUB + r"(?:[ \t]|$)")
 # The secret_bootstrap shape: `eval "$(doppler secrets download --no-file ...)"`. The shell
 # consumes the output, nothing prints it. Only `2>/dev/null` may ride inside the substitution.
 BOOTSTRAP_RE = re.compile(
@@ -816,6 +833,8 @@ def allowed_strict(cmd):
         return allowed_run(cmd)
     if cmd.startswith("doppler ") and SECRETS_SET_RE.search(cmd):
         return allowed_set(cmd)
+    if cmd.startswith("doppler ") and SECRET_SET_RE.search(cmd):
+        return allowed_wrapper_set(cmd)
     if not STRICT_RE.fullmatch(cmd):
         return False
     toks = cmd.split()
@@ -865,6 +884,8 @@ def allowed_simple(toks, redirect, has_tail):
         return allowed_secrets(toks, i + 1, redirect, has_tail)
     if sub == GH_SET_SUB and not has_tail and redirect is None:
         return parse_gh_secret_set(toks, i + 1) is not None
+    if sub == SECRET_DEL_SUB and not has_tail and redirect is None:
+        return parse_secret_wrapper(toks, i + 1) is not None
     if sub in BARE_SUBS and not has_tail and redirect is None:
         bools, vals = BARE_SUBS[sub]
         if sub == "me":
@@ -911,6 +932,29 @@ def allowed_set(cmd):
         return False
     name = parsed[1][0]
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=@FILE", name) if subs else NAME_RE.fullmatch(name))
+
+
+def allowed_wrapper_set(cmd):
+    """`doppler sassydog-secret-set NAME [-p P] [-c C] < literal path`, as the whole command (docstring 3e)."""
+    m = STDIN_RE.search(cmd)
+    if not m or not literal_path(m.group(1)):
+        return False
+    body = cmd[:m.start()]
+    if not STRICT_RE.fullmatch(body) or any(c in body for c in "|>"):
+        return False
+    toks = body.split()
+    g = parse_global(toks)
+    if g is None or g[0] >= len(toks) or toks[g[0]] != SECRET_SET_SUB:
+        return False
+    return parse_secret_wrapper(toks, g[0] + 1) is not None
+
+
+def parse_secret_wrapper(toks, i):
+    """(doppler flags, NAME) for the args of `sassydog-secret-set|delete` at toks[i:], else None."""
+    parsed = parse_args(toks, i, GLOBAL_BOOL, GLOBAL_VAL | PC_VAL)
+    if parsed is None or len(parsed[1]) != 1 or not GH_NAME_RE.fullmatch(parsed[1][0]):
+        return None
+    return parsed[0], parsed[1][0]
 
 
 def allowed_bootstrap(cmd):

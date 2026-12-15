@@ -62,7 +62,7 @@ rc=$?
 case "$rc" in
     0) exec "$real" "$@" ;;
     3) exit 126 ;;
-    4) exec python3 -I -X utf8 "$py" gh-secret-set "$real" "$@" ;;
+    4) exec python3 -I -X utf8 "$py" action "$real" "$@" ;;
     *)
         echo "doppler-wrapper: classifier crashed (exit $rc); command NOT checked (fail open)" >&2
         exec "$real" "$@" ;;
