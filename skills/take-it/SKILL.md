@@ -938,18 +938,29 @@ runs this same step and points here for its definition.
 
    **file** is a follow-up issue, filed through `sassy-dog:github-issues`' `file-or-link-issue.sh`
    (marker-keyed, so a re-run never duplicates it; its burst rail, more than 5 new issues in one run,
-   stops and shows the list). It is never silent: the PR body and the §7 report name each issue filed
-   with its title and labels. **The standing filing approval is narrow** (the operator's policy for
+   stops and shows the list). **At most one nit follow-up issue per claimed issue**: every **file**
+   nit of the PR goes on it as a checklist item (the claim, `file:line`, impact / probability, a
+   one-line reason), never one issue each. It is never silent: the PR body and the §7 report name the
+   one issue filed with its title, labels and item count. **The standing filing approval is narrow** (the operator's policy for
    this skill, #667, standing in for the github-issues preview-then-confirm rule on exactly this
    path and the `DESCOPE` verdict's): the **same repo** as the claimed issue only; only the bins
    above (high / medium and medium / high, or a `DESCOPE`); and never a security-labelled or
    security-surface finding, which is not filed as a public issue at all (`SECURITY.md`): every
    security nit that is not rolled in, at any impact, is listed for the operator in the §7 report
-   instead, and is not filed. Every auto-filed follow-up carries the marker
-   `take-it-followup-source: #<N>/<file>:<hash of the claim>` (N the claimed issue; the hash is the
-   sha256 of the claim text lowercased with every run of whitespace collapsed to one space and the
-   ends trimmed, first 12 hex characters), so a re-run or a later tick finds it and files nothing
-   twice. **An auto-filed follow-up is filed without `ready`** (and onto the board's Backlog column
+   instead, and is not filed, and is never an item on the checklist. The nit follow-up carries the marker
+   `take-it-followup-source: #<N>` (N the claimed issue; one marker per claimed issue), so a re-run or
+   a later tick finds it and files no second issue. When `file-or-link-issue.sh` returns
+   `already-linked` for it (a later review round on the same PR, or a re-run), file nothing and
+   comment nothing: the standing approval covers no comment or edit on an existing issue, a closed
+   one included. The new nits go in the PR body's `Nit sort:` list, each marked `not filed —
+   follow-up #<M> exists (already-linked)`, and the §7 report names them the same way, so the
+   operator can add them by hand. A **legacy marker**, `take-it-followup-source: #<N>/<file>:<hash>`
+   (the earlier one-issue-per-claim form; the hash is the sha256 of the claim text lowercased with
+   every run of whitespace collapsed to one space and the ends trimmed, first 12 hex characters), is
+   still read: before filing a claim, run `file-or-link-issue.sh --dry-run` with its legacy marker,
+   and a claim that returns `already-linked` is already filed, so it is dropped from the new
+   checklist and nothing is filed twice. Nothing writes the legacy form any more. A `DESCOPE` follow-up is its own issue and never joins the checklist.
+   **An auto-filed follow-up is filed without `ready`** (and onto the board's Backlog column
    when `board:` is set), so unattended filing never feeds unattended dispatch: a human or
    `groom-backlog` promotes it. When `file-or-link-issue.sh` exits 2, or the batch would pass its
    burst rail (more than 5 new issues in one run), an unattended tick files no nit, records the
@@ -1094,7 +1105,7 @@ When no board is configured, clear the claim label for every MERGED row via
 does not strip labels, and a stale claim label misleads the next loop's in-flight reconcile.
 
 Put each PR's review round count (`review round <n>`) and every arbitration verdict in its Notes
-cell, and name every follow-up issue filed (a `DESCOPE` or a filed nit), every refused filing, every
+cell, and name every follow-up issue filed (a `DESCOPE`, or the one nit follow-up with its item count), every refused filing, every
 security nit left for the operator and every arbitration hold, so the cost of an
 uncapped loop is visible to the operator.
 

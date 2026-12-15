@@ -372,7 +372,7 @@ Never create a PR, redispatch or reset recovery to make this handoff visible.
   with a head past `reviewed_head` applies `take-it` §6's **Delta base rule**. The PR is held from
   `sassy-dog:pr-shepherd` until that review is done; `take-it` §6 step 7 defines when the hold ends
   and what is recorded, and a tick never sees the worker's return, so condition (c), 30 minutes
-  since `sent_at`, is what fires that release across ticks. "File" nits are filed as follow-up issues as that section defines, and named in the §6 tick report, not a §7 report. A missing
+  since `sent_at`, is what fires that release across ticks. "File" nits go on the one follow-up issue as that section defines, and named in the §6 tick report, not a §7 report. A missing
   or unreachable `agent_id` (a session restart is the usual cause) means sort into file and accept
   only. A roll-in commit that breaks CI takes the failed-check bullet above, and a Blocking finding in
   the delta takes the Blocking bullet below.
