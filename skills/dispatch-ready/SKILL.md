@@ -5,7 +5,9 @@ description: >
   then tops the pipeline back up to the configured concurrency limit, pulling ONLY from issues
   marked Ready, respecting dependencies and migration/codegen sequencing, until the loop reaches
   one of its four terminal states.
-  Designed to run under "/loop 5m /dispatch-ready" but a single manual invocation is also valid.
+  Runs under "/loop 5m /dispatch-ready" on Claude Code; on omp, where 5m only bounds the loop and
+  nothing paces it, ask "/skill:dispatch-ready loop command" for the --until form. A single manual
+  invocation is also valid.
   Use when the user says "let's work ready items", "work ready items", "dispatch ready items",
   "dispatch ready items in the backlog", "dispatch the backlog", "work the ready queue", "drain
   it", "drain the backlog", "work through Ready", "keep shipping until Ready is empty", or invokes
@@ -22,6 +24,12 @@ remember nothing. **dispatch-ready pulls exclusively from Ready** and trusts tha
 Anything that smells undispatchable gets bounced back, never patched up inline.
 
 > Formerly `drain-it`. The "drain it" trigger still resolves here.
+
+**Tick start.** If the invocation asks only for the **loop command**, run §7's `command` step, print
+its one line and end: no tick runs and nothing is claimed. Otherwise run §7's `clear` step before
+anything else, so a tick that dies early never leaves a previous drain's stop signal behind. A
+`clear` that exits non-zero is reported on the tick report as `stop signal: not cleared — <its
+line>`, and the tick continues.
 
 ## 1. Repo config
 
@@ -1386,6 +1394,7 @@ Stop the loop yourself, according to how this tick was invoked:
 | --- | --- | --- |
 | **Self-paced loop** (ScheduleWakeup) | This tick was woken by a wake-up the previous tick scheduled | Do not schedule another wake-up — the loop ends here |
 | **Cron / fixed interval** (CronCreate-backed) | A cron job fires the skill on a schedule | **Self-cancel the cron** — see below. Do not merely advise the user to cancel; act |
+| **Condition-gated or unlisted loop** (omp `/loop --until`; any harness with no tick-side stop) | Nothing a tick can observe: omp's `/loop` re-submits after every yield, so a re-submitted tick looks like a hand-typed one, and a hand-typed omp tick takes the Manual row's announcement (and this row's recording) | Nothing to cancel from inside a tick. The stop is the recorded signal (*Condition-gated loops* below); a loop whose `--until` condition reads it ends, and any other loop keeps ticking until the operator ends it. `record STALLED` and `record DEGRADED` run only once that state's two-tick confirmation has matched (STALLED's is `.git/dispatch-ready-stall.json`), never on a single tick, whichever row announced it |
 | **Manual invocation** | No loop context | Nothing to cancel — announce and finish. A stalled manual tick announces STALLED immediately: the two-tick confirmation gates loop cancellation, and there is no loop |
 
 **Cron self-cancel.** Find the loop's job id yourself: run `CronList` and select the job whose
@@ -1417,6 +1426,38 @@ advance, an empty held set, or a hold-set that changed since the recorded tick m
 still make progress — stay alive. An API-failure tick never self-cancels and never counts toward
 stall confirmation. Ticks that fire between confirmation and cancellation are no-ops, not errors:
 each re-runs this section and retries.
+
+### Condition-gated loops — the stop signal
+
+omp's `/loop` re-submits the prompt after every yield. A tick on it has no wake-up to withhold, no
+cron job to delete and no tool that turns loop mode off; the loop ends on its own count or
+duration, on a second `/loop` (Esc only pauses it), or on a `--until '<cmd>'` condition, evaluated before each
+re-submission, whose exit status 0 halts it. So the tick **records** what this section decided and
+the operator's condition **reads** it. That is a recording, never a second decision: run it only
+after a state above is confirmed, in every mode, because a tick cannot tell which driver started
+it. Claude Code ignores the file, and its two stop paths above are unchanged.
+
+Resolve the plugin root as §4's **Plugin root.** paragraph describes, then:
+
+```bash
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh clear
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh record STATE
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh command
+```
+
+`clear` is the tick's first act (see *Tick start*); `record` takes exactly `COMPLETE`, `DEFERRED`,
+`STALLED` or `DEGRADED` and runs as this tick takes the stop path, only on the confirming tick for
+`STALLED` and `DEGRADED`, never on a suspected one, which leaves the signal cleared. A `record`
+that exits non-zero is reported as `stop signal: NOT RECORDED — <its line>`: on omp nothing else
+can end the loop, and the stop path still runs. The marker is untracked, under the checkout's git
+dir, and keyed to that checkout.
+
+On omp, append to the terminal report: `Stop signal recorded: <STATE>. A loop started with --until
+'<check>' ends now. A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and the next prompt you type becomes the loop body.` and the one line `command` prints, labelled `loop command:`. Print it from the same
+`command` step; never assemble a path by hand. `command` prints the form with `--pace 20`: omp
+re-submits at once with no interval, so the condition sleeps that many seconds before it says
+"continue", always under omp's 30 s default deadline. Without `--pace` a drain waiting on CI re-ticks
+back to back, each tick a full model turn. The tick never changes an omp setting.
 
 ## Guardrails
 
