@@ -89,12 +89,13 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertFalse(renamed.is_symlink())
 
     def test_unlink_relative_symlink_into_catalog_is_removed(self):
+        # The catalog is a sibling of the destination, so the target is "../repo/skills/alpha"
+        # and only means something against the link's own directory.
+        repo = self.scratch_repo()
         self.destination.mkdir()
-        skill = sorted((SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))[0].parent
-        relative = self.destination / skill.name
-        relative.symlink_to(os.path.relpath(skill, self.destination.resolve()), target_is_directory=True)
-        self.assertFalse(os.path.isabs(os.readlink(relative)))
-        result = self.unlink()
+        relative = self.destination / "alpha"
+        relative.symlink_to("../repo/skills/alpha", target_is_directory=True)
+        result = self.run_scratch(repo, "unlink", "--destination", str(self.destination))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"removed {relative}", result.stdout)
         self.assertFalse(relative.is_symlink())
@@ -109,14 +110,49 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertNotIn("removed", result.stdout)
         self.assertTrue(root_link.is_symlink())
 
+    def scratch_repo(self):
+        # The tool finds its catalog from its own location, so a copy of it inside the scratch
+        # directory has a private skills/ that a test may write beside and run against.
+        repo = self.temp / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPT, repo / "scripts" / "codex-skills.py")
+        for name in ("alpha", "beta"):
+            (repo / "skills" / name).mkdir(parents=True)
+            (repo / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+        return repo
+
+    def run_scratch(self, repo, *args):
+        return subprocess.run(
+            [sys.executable, "-I", str(repo / "scripts" / "codex-skills.py"), *args],
+            env=dict(os.environ, PATH=str(self.temp), HOME=str(self.home)),
+            capture_output=True, text=True,
+        )
+
+    def test_unlink_same_prefix_sibling_of_the_catalog_is_left(self):
+        repo = self.scratch_repo()
+        sibling = repo / "skills-old" / "gamma"
+        sibling.mkdir(parents=True)
+        self.destination.mkdir()
+        foreign = self.destination / "gamma"
+        foreign.symlink_to(sibling, target_is_directory=True)
+        ours = self.destination / "alpha"
+        ours.symlink_to(repo / "skills" / "alpha", target_is_directory=True)
+        result = self.run_scratch(repo, "unlink", "--destination", str(self.destination))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {foreign}", result.stdout)
+        self.assertIn(f"removed {ours}", result.stdout)
+        self.assertTrue(foreign.is_symlink())
+        self.assertFalse(ours.is_symlink())
+
     def test_unlink_destination_is_the_catalog_removes_nothing(self):
-        catalog = SCRIPT.parents[1] / "skills"
-        before = self.catalog_state()
-        result = self.run_tool("unlink", "--destination", str(catalog))
+        repo = self.scratch_repo()
+        catalog = repo / "skills"
+        before = sorted(str(p.relative_to(repo)) for p in repo.rglob("*"))
+        result = self.run_scratch(repo, "unlink", "--destination", str(catalog))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("removed", result.stdout)
-        self.assertEqual(result.stdout.count("left "), len(list(catalog.iterdir())))
-        self.assertEqual(self.catalog_state(), before)
+        self.assertEqual(result.stdout.count("left "), 2)
+        self.assertEqual(sorted(str(p.relative_to(repo)) for p in repo.rglob("*")), before)
 
     def test_unlink_symlinked_destination_cleans_the_target_and_keeps_the_symlink(self):
         real = self.temp / "real-skills"
