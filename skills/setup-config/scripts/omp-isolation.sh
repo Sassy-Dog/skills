@@ -36,23 +36,32 @@
 # is refused, never accepted by default. After any `- ` item markers a line is blank, a
 # comment, `key:` or `key: VALUE` with a PLAIN key (first `:` followed by a space or the line
 # end), or a VALUE alone (which is also what a continuation of a multi-line plain scalar looks
-# like). A PLAIN token does not start with one of `? : , [ ] { } # & * ! | > ' " % @` and a `-`
-# only when a non-blank follows; a plain value holding `: ` is refused. A QUOTED value
-# ("..." with backslash escapes, '...' with the '' escape) must close on its line, followed by
-# nothing or blanks and a comment. A FLOW value ([...] or {...}) must balance on its line, hold
-# no `#` outside quotes and no quote except at a token start (after `[`, `{`, `,` or `: `),
-# followed likewise by nothing or a comment. Hence refused ON PURPOSE, wherever they sit: any
-# block scalar (`|`, `>`), any multi-line quoted or flow value, any tag, anchor or alias, any
-# quoted or complex key, a tab anywhere, any whitespace character other than space and LF
-# (NBSP, NEL, U+2028 and the rest: a YAML parser reads some as content or as a line break
-# where this script reads blank), CR, NUL, a BOM, an indented first content line, a document
-# marker, a top-level sequence, a `<<` merge key, a dotted `task.*` key. What it does NOT prove:
-# that the file is valid YAML, or that a parser agrees with this line reading outside those
-# shapes (an exotic multi-line plain scalar passes line by line, and insertion lands after its
-# last line). The structural rules then apply: `task:` and `isolation:` as bare block
-# mappings (no flow `{}`, no value on the key line), no duplicate of `task`,
-# `isolation`, `enabled`, `apply` or `merge`, # and the three values spelled `true` /
-# `false` / `patch|branch` (a trailing ` # comment` is fine). Unrelated keys, comments
+# like). A `#` starts a comment only at the start of a line or after a space. A PLAIN token
+# does not start with one of `? : , [ ] { } # & * ! | > ' " % @` or a backtick, and starts
+# with `-` only when a non-blank follows; a plain value that holds `: ` or ends in `:` is
+# refused. A QUOTED value ("..." with backslash escapes, '...' with the '' escape) must close
+# on its line, followed by nothing or blanks and a comment. A FLOW value ([...] or {...}) must
+# balance on its line, hold no `#` outside quotes, no quote except at a token start (after
+# `[`, `{`, `,` or `: `) and no quote left open, followed likewise by nothing or a comment.
+# Nothing else INSIDE a flow value that closes on its line is inspected: a tag, anchor, alias,
+# quoted key or `? ` key there is accepted, because the value still ends on its line.
+# Hence refused ON PURPOSE: any block scalar (`|`, `>`); any quoted or flow value that does
+# not close on its line; a tag, anchor or alias at the start of a line, of a list item or of
+# a value; a quoted, flow or `? ` key in those same positions; a tab anywhere; any whitespace
+# character other than space and LF (NBSP, NEL, U+2028 and the rest: a YAML parser reads some
+# as content or as a line break where this script reads blank); CR; NUL; a leading byte-order
+# mark; an indented first content line; a document marker; a top-level sequence; a top-level
+# content line that is not a plain `name:` key (a letter or `_`, then letters, digits, `_`,
+# `.`, `-`), which is also what refuses a top-level `<<` merge key; a dotted `task.*` key. What it does NOT prove: that the
+# file is valid YAML, or that a parser agrees with this line reading outside those shapes (an
+# exotic multi-line plain scalar passes line by line, and insertion lands after its last
+# line). The structural rules then apply: `task:` and `isolation:` as bare block mappings (no
+# flow `{}`, no value or comment on the key line, no sequence); each direct child of either is
+# a plain `name:` key, none indented less than its siblings (so a `<<` there is refused; a
+# `<<` nested deeper, or under another top-level key, is not looked at); no `isolation.*` key
+# under `task:`; no duplicate of `task`, `isolation`, `enabled`, `apply` or `merge`; and the
+# three values spelled `true` / `false` / `patch|branch` (a trailing ` # comment` is fine)
+# with nothing nested under them. Unrelated keys, comments
 # and blank lines are kept byte for byte; only missing keys are inserted. A key that is
 # present with a DIFFERENT value is a `conflict`: the explicit choice is the operator's,
 # nothing is written, and a partial file is never produced. A second run on a written
@@ -114,7 +123,7 @@ def quote_end(s):
 def flow_end(s):
     """Index of the bracket closing the flow collection that opens at s[0], or -1 when it
     does not close on this line, holds a `#` outside quotes (a parser may read it as a comment
-    that hides the closer) or holds a quote that is not a token start."""
+    that hides the closer), holds a quote that is not a token start or leaves a quote open."""
     depth, i = 0, 0
     while i < len(s):
         ch = s[i]
@@ -301,8 +310,6 @@ def analyze(text):
             if not m:
                 raise Unsupported("line %d is not a plain `key:` line this script can read" % (i + 1))
             key = m.group(1)
-            if key == "<<":
-                raise Unsupported("line %d uses a merge key" % (i + 1))
             if key.startswith("task."):
                 raise Unsupported("line %d is a dotted `task.*` key" % (i + 1))
             tops.append((i, key, m.group(2) or ""))

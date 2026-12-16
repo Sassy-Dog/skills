@@ -9,7 +9,8 @@
 # macOS). A prose recipe for "merge three keys, keep comments" is what a model gets
 # subtly wrong in a way nothing reports: a swallowed comment, an overwritten
 # `enabled: false` the operator chose, a half-written block. The script edits only a
-# shape it can prove and refuses the rest; this gate runs every shape.
+# shape it can prove and refuses the rest; this gate runs the shapes it names (the refused
+# shapes by case, the safe shapes byte-compared, and the three insert branches).
 #
 # WHAT IT RUNS. Scratch `git init` repos under mktemp -d, a temporary HOME, and a fake
 # `omp` on PATH-free seam (OMP_ISOLATION_OMP_BIN) that implements only `config get`
@@ -28,13 +29,16 @@
 # and verify never reports it otherwise); malformed input (CRLF, tab indentation, flow
 # mapping, dotted `task.*` key, duplicate `task`, duplicate key, bad and quoted value,
 # top-level sequence, document marker, merge key, byte-order mark, invalid UTF-8,
-# nested content under a key, `isolation:` carrying a value): each is `unsupported`
+# nested content under a key (refused by the line classifier), `isolation:` carrying a value, and the
+# round-4 additions: an unclosed quote inside a flow value, a `#` or quote glued to a key or
+# flow token, a NUL, odd keys and nested or dedented content under `task:` / `isolation:`): each is `unsupported`
 # and apply exits 4; a symlinked file and a symlinked `.omp`; other layers
 # (`.omp/settings.json` or `.claude/settings.json` disagreeing, equal, unreadable);
 # tracking (local adds one exclude line exactly once, committed over an ignore rule is
 # `blocked`, a tracked file with target local is noted and untouched); a stale plan-id
 # (the file changed between plan and apply, exit 3); apply without a plan-id and
-# unknown arguments (exit 64); not a git repo (exit 2); a write failure (read-only
+# unknown arguments (exit 64); an empty `task:` block and an empty `isolation:` block receiving
+# their keys, byte-compared; not a git repo (exit 2); a write failure (read-only
 # `.omp`, exit 6, skipped as root); and the profile guard (HOME stays empty, the fake
 # omp is never called with anything but `config get`, and no `config set` sentinel
 # exists, in every scenario above).
@@ -50,22 +54,33 @@
 # concurrently between the plan-id check and the write (the plan-id narrows the window, it
 # is not a lock).
 #
-# MUTATION PROOF. The suite runs once against the script and then against mutated COPIES
-# of it; each mutant must make the suite FAIL, or the check it breaks was vacuous:
-# M1 a conflict is overwritten, M2 the CRLF refusal is dropped, M3 a disagreeing other
-# layer no longer blocks, M4 a stale plan-id is accepted, M5 a second apply is not a
-# no-op (the aligned state is treated as needing keys), M6 the script runs `omp config
-# set`, M7 the exclude line is appended on every apply, M8 the effective read is
-# reported as runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a
-# refused line shape is edited through, M11 a duplicate isolation is accepted, M12 a missing
-# Python 3 is not exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is
-# written through a symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is
-# refused, M18 the line default arm accepts, M19 the value default arm accepts, M20 an unclosed
-# quote is accepted, M21 `- ` items are refused, M22 text after a closed quote is accepted,
-# M23 text after a closed flow collection is accepted, M24 a `#` inside flow is ignored, M25 a
-# mid-token quote in flow is accepted, M26 a plain value holding `: ` is accepted, M27 the
-# whitespace check is dropped, M28 an indented root is accepted, M29 only lines under `task:`
-# are classified, M30 the '' escape is not honoured, M31 the backslash escape is not honoured.
+# Mutants are one per refusal STATEMENT, not one per condition inside it: the leading-space
+# clause of the `#` test in the classifier's key-line scan and the `-` rule of `plain_first`
+# have no mutant of their own.
+#
+# MUTATION PROOF. The suite runs once, unfiltered, against the script, then each mutant runs
+# ONLY the case(s) it names (the fourth argument of `mutant`; a mutant that names none FAILS)
+# against a mutated COPY; the case must FAIL, or the check it breaks was vacuous. Running one
+# case per mutant keeps the gate to well under a minute (every mutant used to rerun the whole
+# suite, and the `ci` job nearly hit its 30-minute timeout). M1 a conflict is overwritten, M2
+# the CRLF refusal is dropped, M3 a disagreeing other layer no longer blocks, M4 a stale
+# plan-id is accepted, M5 a second apply is not a no-op, M6 the script runs `omp config
+# set`, M7 the exclude line is appended on every apply, M8 the effective read is reported as
+# runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a refused line
+# shape is edited through, M11 a duplicate isolation is accepted, M12 a missing Python 3 is not
+# exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is written through a
+# symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is refused, M18 the
+# line default arm accepts, M19 the value default arm accepts, M20 an unclosed quote is
+# accepted, M21 `- ` items are refused, M22 text after a closed quote is accepted, M23 text
+# after a closed flow collection is accepted, M24 a `#` inside flow is ignored, M25 a mid-token
+# quote in flow is accepted, M26 a plain value holding `: ` is accepted, M27 the whitespace
+# check is dropped, M28 an indented root is accepted, M29 only lines under `task:` are
+# classified, M30 the '' escape is not honoured, M31 the backslash escape is not honoured,
+# M32 an unclosed quote inside a flow value is accepted, M33 a flow value that does not close
+# on its line is accepted, M34 a non-key child of `task:` is skipped, M35 content nested under
+# `enabled`/`apply`/`merge` is ignored, M36 a non-key child of `isolation:` is skipped, M37 a
+# quote straight after a colon inside flow starts a token, M38 a `#` with no blank before it
+# ends a key line.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -128,6 +143,9 @@ run() { # repo, args...  (stdout JSON in $OUT, exit in $RC)
   set -e
 }
 
+# want NAME: true when the run is unfiltered, or NAME is one of the names in $ONLY.
+want() { [ -z "${ONLY:-}" ] && return 0; case " $ONLY " in *" $1 "*) return 0 ;; esac; return 1; }
+
 plan_id() { printf '%s' "$OUT" | j 'd["plan_id"]'; }
 
 BLOCK=$'task:\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n'
@@ -142,6 +160,7 @@ suite() {
   unset OMP_BIN FAKE_OMP_MODE || true
   local r id before after
 
+  if want fresh; then
   echo "--- fresh opt-in, decline, repeat"
   r="$(new_repo fresh)"
   run "$r" plan --repo "$r"
@@ -164,6 +183,8 @@ suite() {
   check "verify passes on the written file" test "$RC" = 0
   check "verify reports runtime unconfirmed, never confirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
 
+  fi
+  if want refresh; then
   echo "--- refresh into an existing file"
   r="$(new_repo refresh)"
   mkdir -p "$r/.omp"
@@ -187,6 +208,20 @@ suite() {
   run "$r" apply --repo "$r" --plan-id "$id"
   check "no trailing newline on the old file: block appended after it" test "$(cat "$r/.omp/config.yml"; printf x)" = "$(printf 'ui: dark\ntask:\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\nx')"
 
+  fi
+  if want overrides; then
+  r="$(new_repo refresh4)"
+  mkdir -p "$r/.omp"
+  printf 'ui: dark\ntask:\n  # none yet\nz: 1\n' >"$r/.omp/config.yml"
+  run "$r" plan --repo "$r"; id="$(plan_id)"
+  run "$r" apply --repo "$r" --plan-id "$id"
+  check "an empty task block receives the isolation block as its first child" test "$(cat "$r/.omp/config.yml"; printf x)" = "$(printf 'ui: dark\ntask:\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n  # none yet\nz: 1\nx')"
+  r="$(new_repo refresh5)"
+  mkdir -p "$r/.omp"
+  printf 'task:\n    isolation:\nz: 1\n' >"$r/.omp/config.yml"
+  run "$r" plan --repo "$r"; id="$(plan_id)"
+  run "$r" apply --repo "$r" --plan-id "$id"
+  check "an empty isolation block receives the three keys at twice its indent" test "$(cat "$r/.omp/config.yml"; printf x)" = "$(printf 'task:\n    isolation:\n        enabled: true\n        apply: false\n        merge: patch\nz: 1\nx')"
   echo "--- explicit overrides are never overwritten"
   for kv in 'enabled: false' 'apply: true' 'merge: branch'; do
     r="$(new_repo "ov-${kv%%:*}")"
@@ -201,6 +236,8 @@ suite() {
     check "$kv: file untouched, no partial insert" test "$(cat "$r/.omp/config.yml")" = "$before"
   done
 
+  fi
+  if want reads; then
   echo "--- effective reads: configured is not runtime-confirmed"
   r="$(new_repo reads)"
   run "$r" plan --repo "$r"; id="$(plan_id)"
@@ -233,9 +270,11 @@ D
   OMP_BIN="$SCRATCH/no-such-omp" run "$r2" plan --repo "$r2"
   check "missing omp reported in the plan" test "$(printf '%s' "$OUT" | j 'd["omp"]["present"]')" = False
 
+  fi
   echo "--- malformed or unsupported input is reported and never rewritten"
   i=0
   while IFS= read -r case_name; do
+    want "$case_name" || continue
     i=$((i + 1))
     r="$(new_repo "bad$i")"
     mkdir -p "$r/.omp"
@@ -304,6 +343,16 @@ D
       linesep)     printf 'task:\n  other:\n    k: x\342\200\250    # lit\n' ;;
       tabcomment)  printf 'task:\n  note:\n    just text\n    \t# c\n' ;;
       indentroot)  printf '  ui: dark\n  task:\n    other: 1\n' ;;
+      flowdqopen)  printf 'task:\n  note: [a, "b]\n  # x\n  # y"]\n' ;;
+      flowsqopen)  printf "task:\n  note: [a, 'b]\n  # x\n  # y']\n" ;;
+      nul)         printf 'ui: dark\000\ntask:\n  other: 1\n' ;;
+      taskoddkey)  printf 'task:\n  isolation :\n    enabled: false\n' ;;
+      isooddkey)   printf 'task:\n  isolation:\n    enabled : false\n' ;;
+      isocont)     printf 'task:\n  isolation:\n    enabled: true\n      more\n    apply: false\n    merge: patch\n' ;;
+      isoseq)      printf 'task:\n  isolation:\n    - a\n' ;;
+      isodedent)   printf 'task:\n  isolation:\n      enabled: true\n    stray: 1\n' ;;
+      flowcolonq)  printf 'task:\n  note: [a:"b, "c]\n  # x\n  # y"]\n' ;;
+      hashkey)     printf 'task:\n  other:\n    a#b: |\n      text\n      # lit\n' ;;
       hiddeniso)   printf 'task:\n  other:\n    a:b: "x\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n  # y"\n' ;;
     esac >"$r/.omp/config.yml"
     before="$(cksum <"$r/.omp/config.yml")"
@@ -380,12 +429,23 @@ linesep
 tabcomment
 indentroot
 hiddeniso
+flowdqopen
+flowsqopen
+nul
+taskoddkey
+isooddkey
+isocont
+isoseq
+isodedent
+flowcolonq
+hashkey
 CASES
 
   echo "--- shapes that look risky but are safe to edit"
   ISO2=$'  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n'
   i=0
   while IFS= read -r case_name; do
+    want "$case_name" || continue
     i=$((i + 1))
     r="$(new_repo "safe$i")"
     mkdir -p "$r/.omp"
@@ -422,6 +482,7 @@ ownline
 trailing
 SAFE
 
+  if want sym; then
   r="$(new_repo symfile)"
   mkdir -p "$r/.omp"; printf 'task:\n' >"$SCRATCH/side/elsewhere.yml"; ln -s "$SCRATCH/side/elsewhere.yml" "$r/.omp/config.yml"
   run "$r" plan --repo "$r"
@@ -433,6 +494,8 @@ SAFE
   run "$r" apply --repo "$r" --plan-id anything
   check "a symlinked .omp: apply refuses and writes nothing outside" test "$RC" = 4 -a -z "$(ls -A "$SCRATCH/side/elsedir")"
 
+  fi
+  if want layers; then
   echo "--- other layers omp reads"
   r="$(new_repo layer)"
   mkdir -p "$r/.omp" "$r/.claude"
@@ -455,6 +518,8 @@ SAFE
   run "$r" apply --repo "$r" --plan-id anything
   check "layer-unreadable: apply refuses (exit 4)" test "$RC" = 4
 
+  fi
+  if want tracking; then
   echo "--- tracking choice"
   r="$(new_repo trk-local)"
   run "$r" plan --repo "$r" --tracking local
@@ -481,6 +546,8 @@ SAFE
   run "$r" plan --repo "$r" --tracking local
   check "tracked file with target local: noted, no exclude action" test "$(printf '%s' "$OUT" | j 'd["tracking"]["action"]')" = none -a -n "$(printf '%s' "$OUT" | j 'd["tracking"]["note"]')"
 
+  fi
+  if want stale; then
   echo "--- stale plan, usage, probes, write failure"
   r="$(new_repo stale)"
   run "$r" plan --repo "$r"; id="$(plan_id)"
@@ -507,6 +574,8 @@ SAFE
     ok "write-failure case skipped as root"
   fi
 
+  fi
+  if want emptyfile; then
   echo "--- empty file, verify on an unconfigured repo, tracking switch, tool failures"
   r="$(new_repo emptyfile)"
   mkdir -p "$r/.omp"; : >"$r/.omp/config.yml"
@@ -514,11 +583,15 @@ SAFE
   check "a zero-byte config.yml is planned as absent" test "$(printf '%s' "$OUT" | j 'd["state"]')" = absent
   run "$r" apply --repo "$r" --plan-id "$id"
   check "a zero-byte file receives exactly the block" test "$RC" = 0 -a "$(cat "$r/.omp/config.yml"; printf x)" = "${BLOCK}x"
+  fi
+  if want unconf; then
   r="$(new_repo unconf)"
   run "$r" verify --repo "$r"
   check "verify on an unconfigured repo exits 1" test "$RC" = 1
   check "verify reports configured=false" test "$(printf '%s' "$OUT" | j 'd["configured"]')" = False
 
+  fi
+  if want switch; then
   r="$(new_repo switch)"
   run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
   run "$r" apply --repo "$r" --plan-id "$id" --tracking local
@@ -532,6 +605,8 @@ SAFE
   run "$r" plan --repo "$r" --tracking local
   check "the same file is still aligned for target local" test "$(printf '%s' "$OUT" | j 'd["state"]')" = aligned
 
+  fi
+  if want nopython; then
   # Python 3 missing: a PATH with no python3, bash by absolute path
   mkdir -p "$SCRATCH/nopy"
   r="$(new_repo nopython)"
@@ -539,6 +614,8 @@ SAFE
   check "no python3 on PATH exits 64" test "$RC" = 64
   check "no python3: the reason says Python 3 is required" test "$(printf '%s' "$OUT" | j '"Python 3" in d["reason"]')" = True
 
+  fi
+  if want gitfail; then
   # git probe failures: a wrapper that fails one subcommand and runs the real git otherwise
   REAL_GIT="$(command -v git)"
   for fail in check-ignore --git-path; do
@@ -563,6 +640,8 @@ FG
     fi
   done
 
+  fi
+  if want exclude; then
   # info/exclude write failures (config.yml already written, then the exclude step fails)
   r="$(new_repo exsym)"
   run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
@@ -586,14 +665,18 @@ FG
   run "$r" apply --repo "$r" --plan-id "$id" --tracking local
   check "an info/exclude directory is git's own refusal: exit 2, never a write" test "$RC" = 2
 
+  fi
+  if want profile; then
   echo "--- the operator's profile is never touched"
   check "HOME is still empty" test -z "$(ls -A "$SCRATCH/home")"
   check "omp was only ever asked to config get" test "$(grep -vc '^get task\.isolation\.' "$SCRATCH/omp.log")" = 0
   check "no omp config set sentinel exists" test ! -e "$SCRATCH/set-called"
+  fi
   ok "suite finished"
 }
 
 echo "== omp-isolation.sh"
+ONLY=""
 suite "$SCRIPT_REAL"
 real_fail=$FAIL
 real_pass=$PASS
@@ -631,8 +714,8 @@ word_fail=$FAIL
 # --- mutation proof -----------------------------------------------------------
 echo "--- mutation proof"
 PASS=0; FAIL=0
-mutant() { # name, python-literal old, python-literal new
-  local name="$1" old="$2" new="$3" m="$SCRATCH/mutant-${1%% *}.sh"
+mutant() { # name, python-literal old, python-literal new, the case(s) that must catch it
+  local name="$1" old="$2" new="$3" only="${4:-}" m="$SCRATCH/mutant-${1%% *}.sh"
   python3 -I - "$SCRIPT_REAL" "$m" "$old" "$new" <<'PY'
 import sys
 src, dst, old, new = sys.argv[1:5]
@@ -642,57 +725,81 @@ if s.count(old) < 1:
 open(dst, "w", encoding="utf-8").write(s.replace(old, new))
 PY
   if [ $? -ne 0 ]; then bad "$name: mutation did not apply"; return; fi
+  if [ -z "$only" ]; then bad "$name: names no case to catch it"; return; fi
   chmod +x "$m"
   local f
-  f="$( (set +e; suite "$m" >"$SCRATCH/mut.out" 2>&1; echo "$FAIL") | tail -1)" || true
+  f="$( (set +e; ONLY="$only"; suite "$m" >"$SCRATCH/mut.out" 2>&1; echo "$FAIL") | tail -1)" || true
   if [ -n "${MUT_SHOW:-}" ]; then grep FAIL "$SCRATCH/mut.out" | head -4 >&2; fi
-  if [ "${f:-0}" -gt 0 ]; then ok "$name: the suite fails against the mutant ($f failures)"; else bad "$name: the suite passed against the mutant"; fi
+  if [ "${f:-0}" -gt 0 ]; then ok "$name: caught by [$only] ($f failures)"; else bad "$name: [$only] passed against the mutant"; fi
 }
 mutant "M1 conflict overwritten" '    if conflicts:
         return "conflict", found, None, []' '    if False:
-        return "conflict", found, None, []'
-mutant "M2 CRLF accepted" '    if "\r" in text:' '    if False:'
-mutant "M3 layer conflict ignored" 'elif state in ("absent", "needs-keys", "aligned") and c:' 'elif False:'
-mutant "M4 stale plan-id accepted" 'if plan["plan_id"] != opts["plan-id"]:' 'if False:'
+        return "conflict", found, None, []' 'overrides'
+mutant "M2 CRLF accepted" '    if "\r" in text:' '    if False:' 'crlf'
+mutant "M3 layer conflict ignored" 'elif state in ("absent", "needs-keys", "aligned") and c:' 'elif False:' 'layers'
+mutant "M4 stale plan-id accepted" 'if plan["plan_id"] != opts["plan-id"]:' 'if False:' 'stale'
 mutant "M5 aligned treated as needing keys" '    if not missing:
         return "aligned", found, None, []' '    if not missing:
-        return "needs-keys", found, text, []'
-mutant "M6 runs omp config set" 'reads["values"][k] = p.stdout.strip()' 'reads["values"][k] = p.stdout.strip(); subprocess.run([exe, "config", "set", "task.isolation." + k, "x"], cwd=repo)'
-mutant "M7 exclude line appended every apply" 'elif not trk["ignored"]:' 'else:'
-mutant "M9 committed target ignores an aligned file's ignore rule" 'if state in ("absent", "needs-keys", "aligned") and target == "committed" and trk["ignored"]' 'if state in ("absent", "needs-keys") and target == "committed" and trk["ignored"]'
-mutant "M10 open value accepted" '        if why:' '        if False:'
-mutant "M11 duplicate isolation accepted" '    if len(iso) > 1:' '    if False:'
-mutant "M12 python check dropped" 'if ! command -v python3 >/dev/null 2>&1; then' 'if false; then'
-mutant "M13 check-ignore failure read as not ignored" '    elif p.returncode != 1:' '    elif False:'
+        return "needs-keys", found, text, []' 'fresh'
+mutant "M6 runs omp config set" 'reads["values"][k] = p.stdout.strip()' 'reads["values"][k] = p.stdout.strip(); subprocess.run([exe, "config", "set", "task.isolation." + k, "x"], cwd=repo)' 'reads profile'
+mutant "M7 exclude line appended every apply" 'elif not trk["ignored"]:' 'else:' 'tracking'
+mutant "M9 committed target ignores an aligned file's ignore rule" 'if state in ("absent", "needs-keys", "aligned") and target == "committed" and trk["ignored"]' 'if state in ("absent", "needs-keys") and target == "committed" and trk["ignored"]' 'switch'
+mutant "M10 open value accepted" '        if why:' '        if False:' 'dquote'
+mutant "M11 duplicate isolation accepted" '    if len(iso) > 1:' '    if False:' 'dupiso'
+mutant "M12 python check dropped" 'if ! command -v python3 >/dev/null 2>&1; then' 'if false; then' 'nopython'
+mutant "M13 check-ignore failure read as not ignored" '    elif p.returncode != 1:' '    elif False:' 'gitfail'
 mutant "M14 git-path failure ignored" '    if p.returncode != 0:
         out({"result": "error", "reason": "git rev-parse failed: "' '    if False:
-        out({"result": "error", "reason": "git rev-parse failed: "'
-mutant "M15 symlinked exclude written through" '            if os.path.islink(ex):' '            if False:'
-mutant "M16 verify ignores configured" 'ok = configured and eff != "differs"' 'ok = eff != "differs"'
+        out({"result": "error", "reason": "git rev-parse failed: "' 'gitfail'
+mutant "M15 symlinked exclude written through" '            if os.path.islink(ex):' '            if False:' 'exclude'
+mutant "M16 verify ignores configured" 'ok = configured and eff != "differs"' 'ok = eff != "differs"' 'badvalue'
 mutant "M17 empty file refused" '    if text == "":
         lines = []' '    if text == "":
-        raise Unsupported("empty")'
+        raise Unsupported("empty")' 'emptyfile'
 mutant "M18 a line the classifier cannot name is accepted" '    if not plain_first(t):
         return "a line that starts with' '    if False:
-        return "a line that starts with'
+        return "a line that starts with' 'ownblock'
 mutant "M19 a value the classifier cannot name is accepted" '    if not plain_first(v):
         return "a value that starts with' '    if False:
-        return "a value that starts with'
-mutant "M20 unclosed quote accepted" '            return "a quoted value that does not close on its line"' '            return None'
-mutant "M21 a list item is refused" '    while t == "-" or t.startswith("- "):' '    while False:'
-mutant "M22 text after a closed quoted scalar accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed quoted scalar' '        return None if True else "text after a closed quoted scalar'
-mutant "M23 text after a closed flow collection accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed flow collection"' '        return None if True else "text after a closed flow collection"'
+        return "a value that starts with' 'scalar'
+mutant "M20 unclosed quote accepted" '            return "a quoted value that does not close on its line"' '            return None' 'dquote'
+mutant "M21 a list item is refused" '    while t == "-" or t.startswith("- "):' '    while False:' 'plainlist'
+mutant "M22 text after a closed quoted scalar accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed quoted scalar' '        return None if True else "text after a closed quoted scalar' 'qkeyspace'
+mutant "M23 text after a closed flow collection accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed flow collection"' '        return None if True else "text after a closed flow collection"' 'flowkey'
 mutant "M24 a # inside a flow collection is ignored" '        elif ch == "#":
             return -1' '        elif False:
-            return -1'
-mutant "M25 a quote that does not start a flow token is accepted" '            if before[-1:] not in ("[", "{", ",") and not (before[-1:] == ":" and s[i - 1] == " "):' '            if False:'
-mutant "M26 a plain value holding a mapping separator is accepted" '            return "a plain value that holds `: `"' '            return None'
-mutant "M27 the whitespace check is dropped" '    if odd:' '    if False:'
-mutant "M28 an indented root mapping is accepted" '        if indent_of(ln) > 0 and not tops:' '        if False:'
-mutant "M29 only lines under task are classified" '        why = line_shape(ln)' '        why = line_shape(ln) if tops and tops[-1][1] == "task" else None'
-mutant "M30 a single-quote escape is not honoured" '            if q == "'"'"'" and s[i + 1:i + 2] == "'"'"'":' '            if False:'
-mutant "M31 a double-quote escape is not honoured" '        if q == '"'"'"'"'"' and s[i] == "\\":' '        if False:'
-mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"'
+            return -1' 'flowhash'
+mutant "M25 a quote that does not start a flow token is accepted" '            if before[-1:] not in ("[", "{", ",") and not (before[-1:] == ":" and s[i - 1] == " "):' '            if False:' 'flowquote'
+mutant "M26 a plain value holding a mapping separator is accepted" '            return "a plain value that holds `: `"' '            return None' 'plaincolon'
+mutant "M27 the whitespace check is dropped" '    if odd:' '    if False:' 'nbsp'
+mutant "M28 an indented root mapping is accepted" '        if indent_of(ln) > 0 and not tops:' '        if False:' 'indentroot'
+mutant "M29 only lines under task are classified" '        why = line_shape(ln)' '        why = line_shape(ln) if tops and tops[-1][1] == "task" else None' 'topblock'
+mutant "M30 a single-quote escape is not honoured" '            if q == "'"'"'" and s[i + 1:i + 2] == "'"'"'":' '            if False:' 'closedsq'
+mutant "M31 a double-quote escape is not honoured" '        if q == '"'"'"'"'"' and s[i] == "\\":' '        if False:' 'dqescopen'
+mutant "M32 an unclosed quote inside a flow collection is accepted" '            if j < 0:
+                return -1' '            if j < 0:
+                j = 0' 'flowdqopen'
+mutant "M33 a flow collection that does not close on its line is accepted" '        i += 1
+    return -1
+
+
+def tail_ok' '        i += 1
+    return len(s) - 1
+
+
+def tail_ok' 'flowopen'
+mutant "M34 a child of task that is not a plain key line is skipped" '            if not m:
+                raise Unsupported("line %d under `task:` is not a plain `key:` line" % (k + 1))' '            if not m:
+                continue' 'taskoddkey'
+mutant "M35 content nested under one of the three keys is ignored" '            if cur in ALLOWED:
+                raise Unsupported("`%s` has nested content" % cur)' '            if False:
+                raise Unsupported("`%s` has nested content" % cur)' 'isocont'
+mutant "M36 a child of isolation that is not a plain key line is skipped" '        if not m:
+            raise Unsupported("line %d under `isolation:` is not a plain `key:` line" % (k + 1))' '        if not m:
+            continue' 'isooddkey'
+mutant "M37 a quote straight after a colon inside a flow collection starts a token" 'and not (before[-1:] == ":" and s[i - 1] == " "):' 'and not (before[-1:] == ":"):' 'flowcolonq'
+mutant "M38 a # with no blank before it ends a key line" '        if t[i] == "#" and t[i - 1] == " ":' '        if t[i] == "#":' 'hashkey'
+mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"' 'fresh'
 
 mut_fail=$FAIL
 echo "== real script: $real_fail failed; wording: $word_fail failed; mutants: $mut_fail not caught"

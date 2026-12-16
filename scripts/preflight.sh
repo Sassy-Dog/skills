@@ -1762,8 +1762,8 @@
 #      omp parallel-isolation writer (skills/setup-config/scripts/omp-isolation.sh) run on
 #      scratch repos with a fake omp and a temporary HOME: fresh opt-in, decline, refresh,
 #      explicit overrides, effective reads, malformed input, other layers, tracking, stale
-#      plan-id and write failure; the one-home harness table's wording; eight mutants
-#      (issue #763). Scratch space only. No gh, no network.
+#      plan-id and write failure; the one-home harness table's wording;
+#      mutation-proven (header lists the mutants) (issue #763). Scratch space only. No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -3149,7 +3149,8 @@ fi
 
 # --- 68d. omp-isolation tests -----------------------------------------------------
 # setup-config's omp-isolation.sh planned, applied and verified on scratch repos, with the
-# one-home harness table's wording and eight mutants (issue #763). It ships to users'
+# one-home harness table's wording, mutation-proven
+# (the header lists the mutants) (issue #763). It ships to users'
 # Macs, so the gate is in BASH32_SET. Scratch space only.
 if pg_gate scripts/test-omp-isolation.sh; then
     pass "omp-isolation tests (scripts/test-omp-isolation.sh)"
