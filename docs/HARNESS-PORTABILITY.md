@@ -1224,8 +1224,15 @@ check --pace 20' /skill:dispatch-ready`, optionally with a duration or count fir
 sleeps that long before answering "continue" and stays under the 30 s deadline; `check` refuses a
 value above 25, and nothing here raises `loop.conditionTimeoutMs`. Without `--pace` a drain
 waiting on CI re-ticks back to back, each tick a full model turn. A `/loop` typed without `--until`
-cannot be stopped by the tick, and the terminal report says so. **Not verified:** a run through a
-model, and that omp's embedded shell starts the `bash` child the printed condition names (**source**:
+cannot be stopped by the tick, and the terminal report says so. A tick cannot tell a re-submitted
+tick from a hand-typed one, so every omp tick takes §7's condition-gated row and never the Manual
+row: a first stalled tick reports `stall: suspected` and `DRAIN STALLED` is announced only on the
+confirming tick, because the loop is still ticking and an immediate announcement would read as
+final (#769). The cost is that a lone hand-typed omp tick on a stall needs a second run to
+confirm. DEGRADED has no such case: its first tick is always `degraded: suspected` on every
+harness. **Not verified:** the omp stall report on a live drain (no model-driven omp run was made
+for #769; the change is prose pinned by `scripts/test-drain-terminal-states.sh`), any other run
+through a model, and that omp's embedded shell starts the `bash` child the printed condition names (**source**:
 `src/exec/bash-executor.ts` runs conditions through `@oh-my-pi/pi-natives`' `Shell`).
 
 **Codex.** None evidenced: codex-cli 0.177.3's `--help` lists `exec`, `resume`, `queue`, `review` and
