@@ -11,7 +11,7 @@
 # (self-paced), CronDelete (cron). omp's /loop (src/slash-commands/builtin-modes.ts,
 # src/modes/loop-limit.ts, src/modes/loop-condition.ts, omp 19.4.4) has neither. It re-submits the
 # prompt after every yield, `5m` is a duration bound, the model has no tool to turn loop mode off,
-# and the loop ends only on its count or duration, Esc or a second /loop, or a `--while`/`--until
+# and the loop ends only on its count or duration, a second /loop (Esc only pauses it), or a `--while`/`--until
 # '<cmd>'` condition. So a drained queue kept ticking. This script is the one thing such a
 # condition can read: a tick RECORDS what §7 decided, and the loop driver CHECKS it by exit status.
 # §7 stays the only place a terminal state is decided. `record` never derives a state, and `check`
@@ -59,16 +59,16 @@
 # `check` sleeps S seconds first. It sleeps ONLY on exit 1, never before a terminal answer or an
 # error. omp's deadline for one evaluation is `loop.conditionTimeoutMs`, default 30 s, and a
 # timeout disables the loop, so S is capped at 25 and a larger value is a usage error rather than
-# a silent clamp. This script never changes an omp setting; an operator who raised the deadline can
-# raise --pace within it.
+# a silent clamp. This script never changes an omp setting; the cap is hard (`check --pace 60` is a
+# usage error), and an operator who LOWERED the deadline (omp offers 10 s) must pass a --pace below it.
 #
 # DIAGNOSTICS go to stdout, one line. omp's error message previews the condition's `output`; this
 # file did not verify that stderr is part of it, so the line that matters is on stdout.
 #
 # Shipped script: it runs on macOS's bash 3.2 (no mapfile, no associative array, no empty array
 # under `set -u`), needs only git, cksum, date, mv, rm and sleep, and writes nothing but the marker.
-# `scripts/test-loop-stop-signal.sh` executes every path below and mutation-proves the fail-closed
-# ones.
+# `scripts/test-loop-stop-signal.sh` executes the paths below, one case per exit-3 branch (case_exit3),
+# and mutation-proves each. Untested by name: none.
 set -u
 export LC_ALL=C
 
@@ -153,6 +153,12 @@ cmd_record() {
         say "cannot record the stop signal: the clock is unreadable"
         return 3
     }
+    # `mv -f` onto a directory moves the temp file INTO it and exits 0, a record that wrote nothing.
+    # A symlink to a regular file is fine: rename replaces the link itself.
+    if [ -e "$marker" ] && [ ! -f "$marker" ]; then
+        say "cannot record the stop signal: $marker exists and is not a regular file"
+        return 3
+    fi
     tmp="$marker.tmp.$$"
     if ! printf '%s\n' "$MARKER_HEADER" "state=$state" "at=$now" "top=$top" "$MARKER_END" >"$tmp" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null
@@ -162,6 +168,11 @@ cmd_record() {
     if ! mv -f "$tmp" "$marker" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null
         say "could not move the stop signal into place"
+        return 3
+    fi
+    # Never report a record that is not there: read back what the rename was supposed to leave.
+    if [ -L "$marker" ] || [ ! -f "$marker" ] || [ "$(sed -n 2p "$marker" 2>/dev/null)" != "state=$state" ]; then
+        say "the stop signal is not in place after the write: $marker"
         return 3
     fi
     say "stop signal recorded: $state at $now"

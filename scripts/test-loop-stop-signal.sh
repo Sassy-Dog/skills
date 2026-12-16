@@ -4,7 +4,7 @@
 #
 # THE BUG. dispatch-ready §7 ends a drain by cancelling its driver: no further ScheduleWakeup,
 # CronDelete. omp's /loop has neither: it re-submits after every yield, `5m` is a duration bound,
-# the model cannot turn loop mode off, and only a count, a duration, Esc or `--until '<cmd>'` ends
+# the model cannot turn loop mode off, and only a count, a duration, a second /loop or `--until '<cmd>'` ends
 # it. A drained queue ticked forever. The fix records what §7 decided in an untracked marker under
 # the checkout's git dir and gives the loop a read-only `check` whose exit status is omp's
 # `--until` verdict (0 halts, 1 continues, anything above 1 disables the loop with an error).
@@ -23,6 +23,11 @@
 #      A stale marker (older than --max-age) is the ordinary "not a verdict on this drain" and
 #      exits 1. Outside a git checkout, or with no git on PATH, every subcommand exits 3 and never
 #      0: a condition that cannot run is an error, not "drained";
+#      EVERY exit-3 BRANCH of record, clear and the resolver is reached by case_exit3 and has a
+#      return-3-to-0 mutant: clear over a directory, record over a directory (which `mv -f` used to
+#      "succeed" at by moving the temp file INTO it), an unwritable git dir, a failing and a lying
+#      rename, an empty cksum key, an empty git-path, and an unreadable clock in record and check.
+#      No exit-3 branch is left untested;
 #   5. two checkouts, a subdirectory of one, and a linked worktree of one never share a marker, and
 #      a marker copied between checkouts is rejected;
 #   6. `check --pace S` sleeps only when it answers "continue", never before a terminal answer or
@@ -341,6 +346,83 @@ case_pace() {
     done
 }
 
+# shim <name> <body…>: a stand-in for one tool on a private PATH directory; prints the directory.
+mk_shim() {
+    local d name="$1"
+    shift
+    d=$(mktemp -d "$WORK/shim.XXXXXX")
+    printf '#!/bin/sh\n%s\n' "$*" >"$d/$name"
+    chmod +x "$d/$name"
+    printf '%s\n' "$d"
+}
+# run_shim <shimdir> <script> <repo> <args…>: like run, with the shim directory first on PATH.
+run_shim() {
+    local sd="$1" s="$2" d="$3"
+    shift 3
+    out=$(cd "$d" && PATH="$sd:$PATH" bash "$s" "$@" 2>&1)
+    rc=$?
+}
+expect_out() { # label substring
+    case "$out" in *"$2"*) ok "$1: says '$2'" ;; *) bad "$1: output lacks '$2' (got: $out)" ;; esac
+}
+
+# One case per exit-3 branch of record/clear/resolve/clock. Each is reached for real: a directory
+# at the marker path, a git whose git-path is empty or unwritable, and PATH shims for cksum, date
+# and mv. Every branch must exit 3, say why, and leave no marker that reads as terminal.
+case_exit3() {
+    local s="$1" r m sd real_git
+    real_git=$(command -v git)
+    # A directory where the marker goes.
+    r=$(mk_repo)
+    run "$s" "$r" record COMPLETE
+    m=$(marker_of "$r")
+    rm -f "$m"
+    mkdir "$m"
+    run "$s" "$r" record STALLED
+    expect_eq "$rc" 3 "record over a directory exits 3, not a silent 0"
+    expect_out "record over a directory" "not a regular file"
+    expect_eq "$(ls "$m" 2>/dev/null)" "" "and nothing was moved into the directory"
+    run "$s" "$r" clear
+    expect_eq "$rc" 3 "clear over a directory exits 3 (it cannot remove it)"
+    expect_out "clear over a directory" "could not clear"
+    rmdir "$m"
+    # git gives no git-path.
+    r=$(mk_repo)
+    sd=$(mk_shim git "case \"\$*\" in *--git-path*) exit 1 ;; esac; exec $real_git \"\$@\"")
+    run_shim "$sd" "$s" "$r" check
+    expect_eq "$rc" 3 "check with no git-path exits 3"
+    expect_out "no git-path" "git gave no git-path"
+    # git-path points into a directory that does not exist: the temp write fails.
+    sd=$(mk_shim git "case \"\$*\" in *--git-path*) echo $WORK/no-such-dir/marker; exit 0 ;; esac; exec $real_git \"\$@\"")
+    run_shim "$sd" "$s" "$r" record COMPLETE
+    expect_eq "$rc" 3 "record that cannot write exits 3"
+    expect_out "unwritable git dir" "could not write"
+    # cksum gives no number.
+    sd=$(mk_shim cksum "exit 0")
+    run_shim "$sd" "$s" "$r" check
+    expect_eq "$rc" 3 "check with no cksum key exits 3"
+    expect_out "no cksum" "cksum gave no number"
+    # The clock is unreadable.
+    sd=$(mk_shim date "echo notanumber")
+    run_shim "$sd" "$s" "$r" record COMPLETE
+    expect_eq "$rc" 3 "record with an unreadable clock exits 3"
+    expect_out "record clock" "the clock is unreadable"
+    run_shim "$sd" "$s" "$r" check
+    expect_eq "$rc" 3 "check with an unreadable clock exits 3"
+    expect_out "check clock" "cannot judge the stop signal"
+    # mv fails, and mv lies (exits 0 and moves nothing).
+    sd=$(mk_shim mv "exit 1")
+    run_shim "$sd" "$s" "$r" record COMPLETE
+    expect_eq "$rc" 3 "record whose rename fails exits 3"
+    expect_out "failed rename" "could not move"
+    sd=$(mk_shim mv "exit 0")
+    run_shim "$sd" "$s" "$r" record COMPLETE
+    expect_eq "$rc" 3 "record whose rename silently does nothing exits 3"
+    expect_out "lying rename" "not in place after the write"
+    run "$s" "$r" check
+    expect_eq "$rc" 1 "and none of the failed records left a terminal marker (1)"
+}
+
 case_usage() {
     local s="$1" r a
     r=$(mk_repo)
@@ -404,7 +486,7 @@ case_command() {
     done
 }
 
-ALL_CASES="record_states record_bad_state clear nonterminal_tick absent damaged stale cannot_run per_checkout pace usage command"
+ALL_CASES="record_states record_bad_state clear nonterminal_tick absent damaged stale cannot_run per_checkout pace usage command exit3"
 for c in $ALL_CASES; do
     section "case $c"
     "case_$c" "$SCRIPT"
@@ -446,6 +528,15 @@ mutant "clear leaves the marker" 's/rm -f "\$marker" "\$marker".tmp.\* 2>\/dev\/
 mutant "no git checkout is not an error" '/not inside a git checkout"/{n;s/return 1/return 0/;}' cannot_run
 mutant "unknown subcommand is not a usage error" '/^        usage$/{n;s/exit 64/exit 0/;}' usage
 mutant "command does not refuse a quote in the path" 's/^        \*"[^ ]*"\* | .*)$/        NEVERMATCH)/' command
+mutant "clear that cannot remove reports success" '/could not clear the stop signal/{n;s/return 3/return 0/;}' exit3
+mutant "record over a directory is not refused" '/exists and is not a regular file"/{n;s/return 3/return 0/;}' exit3
+mutant "record write failure reports success" '/could not write the stop signal under the git dir/{n;s/return 3/return 0/;}' exit3
+mutant "record rename failure reports success" '/could not move the stop signal into place/{n;s/return 3/return 0/;}' exit3
+mutant "record is not read back" '/the stop signal is not in place after the write/{n;s/return 3/return 0/;}' exit3
+mutant "empty cksum key is not an error" '/cannot key the stop signal/{n;s/return 1/return 0/;}' exit3
+mutant "empty git-path is not an error" '/git gave no git-path/{n;s/return 1/return 0/;}' exit3
+mutant "record with an unreadable clock reports success" '/cannot record the stop signal: the clock is unreadable/{n;s/return 3/return 0/;}' exit3
+mutant "check with an unreadable clock continues" '/cannot judge the stop signal/{n;s/return 3/return 0/;}' exit3
 
 # ---- prose pins: only that the pieces this script needs exist --------------------------------
 section "prose: the skill, the harness table and the README point at the script"
@@ -463,7 +554,7 @@ has "$skill_flat" 'loop-stop-signal.sh command' "SKILL.md carries the command st
 has "$skill_flat" '`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`' "SKILL.md names all four terminal states beside record"
 has "$skill_flat" '**Tick start.**' "SKILL.md has a Tick start paragraph that runs clear first"
 has "$skill_flat" '**Condition-gated or unlisted loop**' "SKILL.md's stop-path table has the condition-gated row"
-has "$skill_flat" 'A loop started without it cannot be stopped by this tick: press Esc, or type /loop.' "the terminal report says a condition-less loop cannot be stopped by the tick"
+has "$skill_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "the terminal report says a condition-less loop cannot be stopped by the tick"
 lacks "$skill_flat" 'Designed to run under "/loop 5m /dispatch-ready" but' "the description no longer claims /loop 5m for every harness"
 has "$skill_flat" '/skill:dispatch-ready loop command' "the description gives the way to ask for the omp command"
 # The condition-gated section must come after the stop path and before Guardrails.

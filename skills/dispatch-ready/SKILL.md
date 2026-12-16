@@ -1394,7 +1394,7 @@ Stop the loop yourself, according to how this tick was invoked:
 | --- | --- | --- |
 | **Self-paced loop** (ScheduleWakeup) | This tick was woken by a wake-up the previous tick scheduled | Do not schedule another wake-up — the loop ends here |
 | **Cron / fixed interval** (CronCreate-backed) | A cron job fires the skill on a schedule | **Self-cancel the cron** — see below. Do not merely advise the user to cancel; act |
-| **Condition-gated or unlisted loop** (omp `/loop --until`; any harness with no tick-side stop) | No wake-up was scheduled by the previous tick and no cron job fires this skill, yet the tick was re-submitted: omp's `/loop` re-submits after every yield | Nothing to cancel from inside a tick. The stop is the recorded signal (*Condition-gated loops* below); a loop whose `--until` condition reads it ends, and any other loop keeps ticking until the operator ends it |
+| **Condition-gated or unlisted loop** (omp `/loop --until`; any harness with no tick-side stop) | Neither of the two rows above applies, and the harness has no tick-side stop: omp's `/loop` re-submits after every yield | Nothing to cancel from inside a tick. The stop is the recorded signal (*Condition-gated loops* below); a loop whose `--until` condition reads it ends, and any other loop keeps ticking until the operator ends it. `record STALLED` runs here only once the two-tick confirmation has matched (`.git/dispatch-ready-stall.json`), never on a single tick |
 | **Manual invocation** | No loop context | Nothing to cancel — announce and finish. A stalled manual tick announces STALLED immediately: the two-tick confirmation gates loop cancellation, and there is no loop |
 
 **Cron self-cancel.** Find the loop's job id yourself: run `CronList` and select the job whose
@@ -1431,7 +1431,7 @@ each re-runs this section and retries.
 
 omp's `/loop` re-submits the prompt after every yield. A tick on it has no wake-up to withhold, no
 cron job to delete and no tool that turns loop mode off; the loop ends on its own count or
-duration, on Esc or a second `/loop`, or on a `--until '<cmd>'` condition, evaluated before each
+duration, on a second `/loop` (Esc only pauses it), or on a `--until '<cmd>'` condition, evaluated before each
 re-submission, whose exit status 0 halts it. So the tick **records** what this section decided and
 the operator's condition **reads** it. That is a recording, never a second decision: run it only
 after a state above is confirmed, in every mode, because a tick cannot tell which driver started
@@ -1453,8 +1453,7 @@ can end the loop, and the stop path still runs. The marker is untracked, under t
 dir, and keyed to that checkout.
 
 On omp, append to the terminal report: `Stop signal recorded: <STATE>. A loop started with --until
-'<check>' ends now. A loop started without it cannot be stopped by this tick: press Esc, or type
-/loop.` and the one line `command` prints, labelled `loop command:`. Print it from the same
+'<check>' ends now. A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and the next prompt you type becomes the loop body.` and the one line `command` prints, labelled `loop command:`. Print it from the same
 `command` step; never assemble a path by hand. `command` prints the form with `--pace 20`: omp
 re-submits at once with no interval, so the condition sleeps that many seconds before it says
 "continue", always under omp's 30 s default deadline. Without `--pace` a drain waiting on CI re-ticks

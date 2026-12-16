@@ -1212,8 +1212,8 @@ and in-session slash commands were not enumerated.
 `src/modes/interactive-mode.ts`). It re-submits the prompt after every yield, after an 800 ms Esc
 window, with no interval: a leading `5m` is a duration bound, so `/loop 5m /dispatch-ready` runs
 back to back for five minutes and stops, drained or not. The first iteration is submitted without
-the condition; later ones are gated by it. It ends on its count or duration, on Esc or a second
-`/loop`, or when `--until '<cmd>'` exits 0 (exit 1 continues; any other status, or a timeout, is
+the condition; later ones are gated by it. It ends on its count or duration, on a second
+`/loop` (Esc only pauses it: `src/modes/controllers/input-controller.ts` calls `pauseLoop()`, and the next prompt becomes the loop body), or when `--until '<cmd>'` exits 0 (exit 1 continues; any other status, or a timeout, is
 reported as a broken condition and also disables the loop). The condition runs in the session's
 cwd, under `loop.conditionTimeoutMs` (`src/modes/settings.ts`, default 30 000 ms). The model has no
 tool that turns loop mode off, so the tick cannot end the loop; the operator's `--until` condition

@@ -437,7 +437,7 @@ marker under the checkout's git dir (`skills/dispatch-ready/scripts/loop-stop-si
 stops when its own `--until` condition reads it: `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
 check --pace 20' /skill:dispatch-ready`. Ask `/skill:dispatch-ready loop command` for the line with
 the real path; `--pace 20` is the only pacing omp allows, inside its 30 s condition deadline. A
-`/loop` typed without `--until` cannot be stopped by the tick (press Esc, or type `/loop`). Claude
+`/loop` typed without `--until` cannot be stopped by the tick (type `/loop` to end it; Esc only pauses it). Claude
 Code keeps `ScheduleWakeup` and cron; Codex, agy and Pi have no loop driver evidenced, and Pi, OpenClaw
 and Hermes Agent refuse unattended drains before claiming. The per-harness rows are
 [row 11](docs/HARNESS-PORTABILITY.md#11-loop).
