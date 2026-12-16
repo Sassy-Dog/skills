@@ -1764,6 +1764,12 @@
 #      explicit overrides, effective reads, malformed input, other layers, tracking, stale
 #      plan-id and write failure; the one-home harness table's wording;
 #      mutation-proven (header lists the mutants) (issue #763). Scratch space only. No gh, no network.
+#  68e. loop-stop-signal tests (scripts/test-loop-stop-signal.sh) — dispatch-ready's stop
+#      signal (skills/dispatch-ready/scripts/loop-stop-signal.sh) run on scratch repos: each
+#      terminal state recorded and read, a cleared checkout continuing, every damaged, stale,
+#      foreign or unreadable marker failing closed, pacing, the printed omp command, and the
+#      prose that points at it; mutation-proven (issue #766). Scratch space only. No gh, no
+#      network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1844,6 +1850,7 @@ scripts/test-gotcha-claims.sh
 scripts/test-issue-images.sh
 scripts/test-label-migrate.sh
 scripts/test-label-taxonomy.sh
+scripts/test-loop-stop-signal.sh
 scripts/test-npm-lane-conversion.sh
 scripts/test-omp-isolation.sh
 scripts/test-platform-health-probe.sh
@@ -3156,6 +3163,15 @@ if pg_gate scripts/test-omp-isolation.sh; then
     pass "omp-isolation tests (scripts/test-omp-isolation.sh)"
 else
     failed "omp-isolation tests (scripts/test-omp-isolation.sh)"
+fi
+
+# --- 68e. loop-stop-signal tests ---------------------------------------------------
+# dispatch-ready's stop signal executed on scratch repos, mutation-proven (issue #766). It
+# ships to users' Macs, so the gate is in BASH32_SET. Scratch space only.
+if pg_gate scripts/test-loop-stop-signal.sh; then
+    pass "loop-stop-signal tests (scripts/test-loop-stop-signal.sh)"
+else
+    failed "loop-stop-signal tests (scripts/test-loop-stop-signal.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------

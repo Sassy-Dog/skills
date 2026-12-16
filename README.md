@@ -281,7 +281,7 @@ checks do not certify live dispatch, merge, or reviewer orchestration.
 | `sassy-dog` | `survey-work` | Prioritized work plate — customer pain, backlog, tech debt, security exposure, dev experience, synthesized next bets (formerly `plate-it`) |
 | `sassy-dog` | `groom-backlog` | Backlog grooming — refine issues until dispatchable, then promote to Ready (formerly `groom-it`, originally `fill-it`) |
 | `sassy-dog` | `take-it` | Parallel issue-shipping — "take #341, #432", one worktree sub-agent per issue |
-| `sassy-dog` | `dispatch-ready` | Loop-driven Ready dispatcher — one idempotent tick per invocation, under `/loop` (formerly `drain-it`) |
+| `sassy-dog` | `dispatch-ready` | Loop-driven Ready dispatcher — one idempotent tick per invocation, under `/loop`, with a recorded stop signal for omp (formerly `drain-it`) |
 | `sassy-dog` | `send-it` | Single-PR end-to-end — worktree audit, freshness gates, pre-flight, doc reconciliation, PR body, watch, merge |
 | `sassy-dog` | `tidy-repo` | Post-shipping git reconciliation — stale branches, worktrees, stashes, untracked noise (formerly `clean-it`) |
 | `sassy-dog` | `github-secrets` | GitHub Actions secrets & variables — scope hierarchy, CLI usage, common mistakes |
@@ -429,6 +429,18 @@ checkout under a guard they hold no token for.
 This is cooperative exclusion, not a sandbox. See [runtime evidence and limits](docs/HARNESS-PORTABILITY.md#safe-serial-runtime-checks-484).
 The matrix leaves the full workflow untested rather than treating a serial smoke as proof of
 parallel dispatch, live review or merge behavior.
+
+**A `dispatch-ready` drain on omp ends through a recorded stop signal, not a stop the tick performs.**
+omp's `/loop` re-submits after every yield, so `/loop 5m /dispatch-ready` only bounds the loop's
+duration and nothing in a tick can end it. Every tick records what §7 decided in an untracked
+marker under the checkout's git dir (`skills/dispatch-ready/scripts/loop-stop-signal.sh`), and omp
+stops when its own `--until` condition reads it: `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
+check --pace 20' /skill:dispatch-ready`. Ask `/skill:dispatch-ready loop command` for the line with
+the real path; `--pace 20` is the only pacing omp allows, inside its 30 s condition deadline. A
+`/loop` typed without `--until` cannot be stopped by the tick (press Esc, or type `/loop`). Claude
+Code keeps `ScheduleWakeup` and cron; Codex, agy and Pi have no loop driver evidenced, and Pi, OpenClaw
+and Hermes Agent refuse unattended drains before claiming. The per-harness rows are
+[row 11](docs/HARNESS-PORTABILITY.md#11-loop).
 
 | Skill | Family | Claude Code | omp | Inventory rows |
 |-------|--------|-------------|-----|----------------|

@@ -103,7 +103,7 @@ shell targets GitHub's runners (bash 5) and is outside this rule.
 | 8 | Plugin and marketplace declaration in `.claude/settings.json` | 5 | `git grep -l -e extraKnownMarketplaces -e enabledPlugins -- skills agents` |
 | 9 | Claude Code settings and hooks generation | 9 settings, 5 hooks | `git grep -l '\.claude/settings' -- skills agents` and `git grep -l '\.claude/hooks' -- skills agents` |
 | 10 | `AskUserQuestion` interview tool | 1 | `git grep -l AskUserQuestion -- skills agents` |
-| 11 | `/loop` driver | 2 | `git grep -l '/loop' -- skills agents` |
+| 11 | `/loop` driver | 4 | `git grep -l '/loop' -- skills agents` |
 | 12 | Agent frontmatter `color:` | 10 | `git grep -l '^color:' -- agents` |
 | 13 | `claude plugin` CLI and install state | 8 | `git grep -l -e 'claude plugin' -e installed_plugins -- skills agents` |
 | 14 | `mcp__...` tool-id literals | 6 | `git grep -l 'mcp__' -- skills agents` |
@@ -978,7 +978,8 @@ Only `ls ~/.omp/wt` and that hash were read under `~/.omp`.
   `$ARGUMENTS` substitution and no shell injection. `/loop [count|duration] [--while|--until '<cmd>']
   [prompt]` re-submits after every yield (**source**, `src/slash-commands/builtin-modes.ts`). That is
   not `/loop 5m /dispatch-ready`: the duration bounds the loop and there is no per-tick interval. Row 11
-  is therefore a partial equivalent, and `dispatch-ready`'s tick idempotency is what makes it usable.
+  records how a `dispatch-ready` drain ends on it: a recorded stop signal that a `--until` condition
+  reads (#766), not a stop the tick performs.
 - **custom-tools** (`https://omp.sh/docs/custom-tools`): TypeScript or JavaScript modules, shippable in
   plugins, discovered in `.omp/tools/<name>/index.ts` and, as a legacy path, `.claude/tools`. The
   factory host exposes the session working directory as `pi.cwd`. It documents no plugin-root value and
@@ -1188,15 +1189,66 @@ derive the answer" (`https://omp.sh/docs/tools`). Batching several questions int
 
 ### 11. `/loop`
 
-**Used for.** `dispatch-ready` is designed to run as `/loop 5m /dispatch-ready`, each tick idempotent
-and with no memory of the previous one. `verify-issue-refs.sh` also names it.
+**Used for.** `dispatch-ready` runs one idempotent tick per invocation, with no memory of the previous
+one, and §7 ends the drain at a terminal state by stopping whatever re-invokes it. `verify-issue-refs.sh`
+also names `/loop`. The tick cannot tell which driver started it, so the stop has two halves: the
+driver's own stop path where the tick has one (Claude Code), and a recorded stop signal, written by
+every tick that §7 confirmed terminal and read by a driver that can test a command (#766). The
+signal is `skills/dispatch-ready/scripts/loop-stop-signal.sh`: `clear` is a tick's first act,
+`record <STATE>` its last act on a terminal state, and `check` exits 0 when the last tick was
+terminal and 1 otherwise, under the exit-code rules in that script's header. Every tick records it on
+every harness; only a driver that reads it is affected.
 
-**omp.** Before #424 none had been found in the pages read, and the slash-command page
-(`https://omp.sh/docs/slash`) was unread, so an interval driver was **unknown, not documented**. The skill is already
-tick-idempotent, so any external scheduler that re-invokes it would work.
+One evidenced row per supported harness. "None evidenced" means nothing in this repo or in the
+harness's own `--help` names a loop or scheduling driver for it; it is not a claim that none exists,
+and in-session slash commands were not enumerated.
 
-**Spike.** omp has `/loop [count|duration] [--while|--until '<cmd>'] [prompt]`, which re-submits after
-every yield. It has no per-tick interval, so it is a partial equivalent only.
+**Claude Code.** `ScheduleWakeup` (self-paced) and `CronCreate`, `CronList` and `CronDelete`
+(cron). The tick ends the drain by not scheduling another wake-up, or by deleting its own cron job
+(§7's stop-path table). Unchanged by #766; the signal file is written and never read.
+
+**omp.** `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` (**source**, omp 19.4.4,
+`src/slash-commands/builtin-modes.ts`, `src/modes/loop-limit.ts`, `src/modes/loop-condition.ts`,
+`src/modes/interactive-mode.ts`). It re-submits the prompt after every yield, after an 800 ms Esc
+window, with no interval: a leading `5m` is a duration bound, so `/loop 5m /dispatch-ready` runs
+back to back for five minutes and stops, drained or not. The first iteration is submitted without
+the condition; later ones are gated by it. It ends on its count or duration, on Esc or a second
+`/loop`, or when `--until '<cmd>'` exits 0 (exit 1 continues; any other status, or a timeout, is
+reported as a broken condition and also disables the loop). The condition runs in the session's
+cwd, under `loop.conditionTimeoutMs` (`src/modes/settings.ts`, default 30 000 ms). The model has no
+tool that turns loop mode off, so the tick cannot end the loop; the operator's `--until` condition
+does, by reading the signal. The exact command, from the tick's `command` step (ask for it with
+`/skill:dispatch-ready loop command`), is `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
+check --pace 20' /skill:dispatch-ready`, optionally with a duration or count first as a backstop
+(`/loop 4h --until '…' …`). `--pace 20` is the pacing: omp offers no interval, so the condition
+sleeps that long before answering "continue" and stays under the 30 s deadline; `check` refuses a
+value above 25, and nothing here raises `loop.conditionTimeoutMs`. Without `--pace` a drain
+waiting on CI re-ticks back to back, each tick a full model turn. A `/loop` typed without `--until`
+cannot be stopped by the tick, and the terminal report says so. **Not verified:** a run through a
+model, and that omp's embedded shell starts the `bash` child the printed condition names (**source**:
+`src/exec/bash-executor.ts` runs conditions through `@oh-my-pi/pi-natives`' `Shell`).
+
+**Codex.** None evidenced: codex-cli 0.177.3's `--help` lists `exec`, `resume`, `queue`, `review` and
+others, none of which loops or schedules. A Codex tick is one invocation; `dispatch-ready` §5 runs
+Codex serial workers under the checkout guard (see [Codex foreground worker](#codex-foreground-worker)).
+The tick records the signal, and a wrapper the operator writes can test `check`'s exit status, but no
+Codex mechanism that does so is claimed.
+
+**agy.** None evidenced: `agy` 1.5.31's `--help` lists print mode, `--continue` and `--conversation`,
+`remote-control` and `acp`, and no loop or schedule option. The same reading as Codex.
+
+**Pi.** None evidenced: Pi 1.9.0's `--help` lists `install`, `config`, `auth`, `mcp` and print mode, and
+no loop or schedule. `dispatch-ready` never runs unattended on Pi (§5 stops before claiming with
+`unattended serial unverified on Pi`), so no drain on Pi reaches a terminal state.
+
+**OpenClaw.** `openclaw cron` (alias `automations`: add, list, run, status and others, through the
+Gateway), per OpenClaw 2026.9.6's `--help`; not exercised, and no cron-removal path for a
+`dispatch-ready` job is evidenced. It is moot for the same reason as Pi: §5 stops before claiming
+with `unattended serial unverified on OpenClaw`, so no drain on OpenClaw reaches a terminal state.
+
+**Hermes Agent.** `hermes cron` (`create`, `pause`, `cancel`, `remove`, `tick` and others), per Hermes
+Agent 1.0.4's `--help`; not exercised, and no removal path for a `dispatch-ready` job is evidenced.
+Moot for the same reason: §5 stops before claiming with `unattended serial unverified on Hermes`.
 
 ### 12. Agent frontmatter `color:`
 
