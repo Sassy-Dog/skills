@@ -1225,8 +1225,9 @@ sleeps that long before answering "continue" and stays under the 30 s deadline; 
 value above 25, and nothing here raises `loop.conditionTimeoutMs`. Without `--pace` a drain
 waiting on CI re-ticks back to back, each tick a full model turn. A `/loop` typed without `--until`
 cannot be stopped by the tick, and the terminal report says so. A tick cannot tell a re-submitted
-tick from a hand-typed one, so every omp tick takes §7's condition-gated row and never the Manual
-row: a first stalled tick reports `stall: suspected` and `DRAIN STALLED` is announced only on the
+tick from a hand-typed one, so every omp tick, and every tick on a harness §5's identification does not recognise, takes §7's
+condition-gated row and never the Manual row (a recognised non-omp harness without a loop, such as
+Codex or agy, keeps it): a first stalled tick reports `stall: suspected` and `DRAIN STALLED` is announced only on the
 confirming tick, because the loop is still ticking and an immediate announcement would read as
 final (#769). The cost is that a lone hand-typed omp tick on a stall needs a second run to
 confirm. DEGRADED has no such case: its first tick is always `degraded: suspected` on every
