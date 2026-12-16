@@ -39,7 +39,11 @@
 # omp is never called with anything but `config get`, and no `config set` sentinel
 # exists, in every scenario above).
 #
-# WHAT IT MISSES, named so the header claims no more than the cases prove: a real omp
+# WHAT IT MISSES, named so the header claims no more than the cases prove: a value under
+# `task:` that runs past its line in a form the line check does not name (it names block scalars
+# with a tag, anchor, `- ` or chomping prefix, unclosed single/double quotes and unbalanced flow
+# collections; an exotic multi-line plain scalar is allowed and only its last line is trusted),
+# a real omp
 # (precedence of a project file over a profile value was read in omp's source and never
 # run, docs/HARNESS-PORTABILITY.md #453), YAML the script's line scanner and a real
 # parser would read differently outside the refused shapes (the refusals are the
@@ -55,7 +59,10 @@
 # reported as runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a block
 # scalar is edited through, M11 a duplicate isolation is accepted, M12 a missing Python 3 is not
 # exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is written through a
-# symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is refused.
+# symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is refused, M18 the open-value check is
+# dropped, M19 a tag or anchor prefix hides a block scalar, M20 an unclosed double quote is accepted,
+# M21 a `- ` prefix hides a block scalar. (A comment-only line cannot open a value under any
+# mutant of the skip, so no mutant is claimed for it; its safe-shape case guards the false refusal.)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -238,6 +245,12 @@ D
       dupiso)      printf 'task:\n  isolation:\n    enabled: true\n  isolation:\n    apply: false\n' ;;
       scalar)      printf 'task:\n  note: |\n    text\n    # lit\n' ;;
       scalar2)     printf 'task:\n  isolation:\n    enabled: true\n  doc: >-\n    folded\n' ;;
+      tagscalar)   printf 'task:\n  note: !!str |\n    text\n    # lit\n' ;;
+      anchscalar)  printf 'task:\n  note: &a >-\n    text\n    # lit\n' ;;
+      listscalar)  printf 'task:\n  notes:\n    - |\n      text\n      # lit\n' ;;
+      dquote)      printf 'task:\n  note: "first\n    # second"\n' ;;
+      squote)      printf "task:\n  note: 'first\n    # second'\n" ;;
+      flowopen)    printf 'task:\n  note: [a,\n    b]\n' ;;
       dupkey)      printf 'task:\n  isolation:\n    enabled: true\n    enabled: true\n' ;;
       badvalue)    printf 'task:\n  isolation:\n    enabled: yes\n' ;;
       quoted)      printf 'task:\n  isolation:\n    enabled: "true"\n' ;;
@@ -271,6 +284,12 @@ duptask
 dupiso
 scalar
 scalar2
+tagscalar
+anchscalar
+listscalar
+dquote
+squote
+flowopen
 dupkey
 badvalue
 quoted
@@ -289,6 +308,29 @@ isodotted
 oddtop
 dedent
 CASES
+
+  echo "--- shapes that look risky but are safe to edit"
+  i=0
+  while IFS= read -r case_name; do
+    i=$((i + 1))
+    r="$(new_repo "safe$i")"
+    mkdir -p "$r/.omp"
+    case "$case_name" in
+      commentonly) printf 'task:\n  # note: |\n  other: 1\n' ;;
+      closeddq)    printf 'task:\n  note: "a # b: |"\n' ;;
+      closedsq)    printf "task:\n  note: 'it''s |'\n" ;;
+      flowclosed)  printf 'task:\n  tags: [a, "b]"]\n  m: {x: 1}\n' ;;
+      plainmulti)  printf 'task:\n  note: first\n    second\n' ;;
+    esac >"$r/.omp/config.yml"
+    run "$r" plan --repo "$r"
+    check "$case_name: still editable (needs-keys)" test "$(printf '%s' "$OUT" | j 'd["state"]')" = needs-keys
+  done <<'SAFE'
+commentonly
+closeddq
+closedsq
+flowclosed
+plainmulti
+SAFE
 
   r="$(new_repo symfile)"
   mkdir -p "$r/.omp"; printf 'task:\n' >"$SCRATCH/side/elsewhere.yml"; ln -s "$SCRATCH/side/elsewhere.yml" "$r/.omp/config.yml"
@@ -528,7 +570,7 @@ mutant "M5 aligned treated as needing keys" '    if not missing:
 mutant "M6 runs omp config set" 'reads["values"][k] = p.stdout.strip()' 'reads["values"][k] = p.stdout.strip(); subprocess.run([exe, "config", "set", "task.isolation." + k, "x"], cwd=repo)'
 mutant "M7 exclude line appended every apply" 'elif not trk["ignored"]:' 'else:'
 mutant "M9 committed target ignores an aligned file's ignore rule" 'if state in ("absent", "needs-keys", "aligned") and target == "committed" and trk["ignored"]' 'if state in ("absent", "needs-keys") and target == "committed" and trk["ignored"]'
-mutant "M10 block scalar accepted" '        if SCALAR_RE.search(lines[k]):' '        if False:'
+mutant "M10 open value accepted" '        if why:' '        if False:'
 mutant "M11 duplicate isolation accepted" '    if len(iso) > 1:' '    if False:'
 mutant "M12 python check dropped" 'if ! command -v python3 >/dev/null 2>&1; then' 'if false; then'
 mutant "M13 check-ignore failure read as not ignored" '    elif p.returncode != 1:' '    elif False:'
@@ -540,6 +582,12 @@ mutant "M16 verify ignores configured" 'ok = configured and eff != "differs"' 'o
 mutant "M17 empty file refused" '    if text == "":
         lines = []' '    if text == "":
         raise Unsupported("empty")'
+mutant "M18 value check dropped" '        why = open_value(lines[k]) if content(lines[k]) else None' '        why = None'
+mutant "M19 tag/anchor prefix not stripped" '        m = PROP_RE.match(v)
+        if not m or m.end() == 0:' '        m = None
+        if not m or m.end() == 0:'
+mutant "M20 unclosed double quote accepted" '        return "a double-quoted value that does not close on its line"' '        return None'
+mutant "M21 list-item prefix not stripped" '    while t.startswith("- ") or t == "-":' '    while False:'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"'
 
 mut_fail=$FAIL

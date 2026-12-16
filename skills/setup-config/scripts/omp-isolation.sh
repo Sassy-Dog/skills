@@ -33,9 +33,14 @@
 # THE FILE SHAPE IT WILL EDIT, and everything else it refuses rather than guesses
 # (state `unsupported`, nothing written): UTF-8, LF line endings, no tabs in indentation,
 # block-style mappings with space indentation, no top-level sequence, no document
-# markers, no `<<` merge key, no `|`/`>` block scalar under `task:`, no dotted `task.*` key, `task:` and `isolation:` as bare
+# markers, no `<<` merge key, no dotted `task.*` key, `task:` and `isolation:` as bare
 # block mappings (no flow `{}`, no value on the key line), no duplicate of `task`,
-# `isolation`, `enabled`, `apply` or `merge`, and the three values spelled `true` /
+# `isolation`, `enabled`, `apply` or `merge`, no value under `task:` that can run past its own line
+# (checked line by line, comment-only lines skipped, after any `- `, `!tag` or `&anchor`: a `|` or
+# `>` block scalar with any chomping or indent indicator, a quoted scalar that does not close on
+# its line, a `[`/`{` flow collection that does not balance on its line; a multi-line PLAIN scalar
+# is allowed, since its continuation lines are content lines and insertion falls after the last),
+# and the three values spelled `true` /
 # `false` / `patch|branch` (a trailing ` # comment` is fine). Unrelated keys, comments
 # and blank lines are kept byte for byte; only missing keys are inserted. A key that is
 # present with a DIFFERENT value is a `conflict`: the explicit choice is the operator's,
@@ -68,7 +73,71 @@ import difflib
 DESIRED = (("enabled", "true"), ("apply", "false"), ("merge", "patch"))
 ALLOWED = {"enabled": ("true", "false"), "apply": ("true", "false"), "merge": ("patch", "branch")}
 REL = ".omp/config.yml"
-SCALAR_RE = re.compile(r":[ ]+[|>][-+0-9]*[ ]*(#.*)?$")
+PROP_RE = re.compile(r"^(?:![^\s]*|[&][^\s]+)\s*")
+KEYVAL_RE = re.compile(r"^(?:[^\s\"'\[\]{}#|>&*!%@`,?-][^:]*?|\"[^\"]*\"|'[^']*'):(?:[ ]+(.*))?$")
+
+
+def open_value(line):
+    """Reason the value on this (non-comment) line may continue past it, else None. Only the
+    forms that make an inserted line land INSIDE a value are named: a block scalar (any tag,
+    anchor, chomping or list-item prefix), a quoted scalar that does not close on the line, and
+    a flow collection whose brackets do not balance on the line. A multi-line plain scalar is
+    not refused: its continuation lines are content lines, so insertion falls after the last."""
+    t = line.strip()
+    while t.startswith("- ") or t == "-":
+        t = t[1:].strip()
+    m = KEYVAL_RE.match(t)
+    v = (m.group(1) or "") if m else t
+    v = v.strip()
+    while True:
+        m = PROP_RE.match(v)
+        if not m or m.end() == 0:
+            break
+        v = v[m.end():]
+    if not v:
+        return None
+    c = v[0]
+    if c in "|>":
+        return "a block scalar"
+    if c == '"':
+        i = 1
+        while i < len(v):
+            if v[i] == "\\":
+                i += 2
+                continue
+            if v[i] == '"':
+                return None
+            i += 1
+        return "a double-quoted value that does not close on its line"
+    if c == "'":
+        i = 1
+        while i < len(v):
+            if v[i] == "'":
+                if v[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                return None
+            i += 1
+        return "a single-quoted value that does not close on its line"
+    if c in "[{":
+        depth, q, i = 0, "", 0
+        while i < len(v):
+            ch = v[i]
+            if q:
+                if ch == "\\" and q == '"':
+                    i += 1
+                elif ch == q:
+                    q = ""
+            elif ch in "\"'":
+                q = ch
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            i += 1
+        if depth > 0 or q:
+            return "a flow collection that does not close on its line"
+    return None
 KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ ]+(.*))?$")
 
 
@@ -184,9 +253,10 @@ def analyze(text):
         raise Unsupported("`task:` carries a value on its own line")
     tend = block_end(lines, ti, 0, len(lines))
     for k in range(ti + 1, tend):
-        if SCALAR_RE.search(lines[k]):
-            raise Unsupported("line %d opens a block scalar (`|` or `>`) under `task:`; a `#` line inside "
-                              "one is data, not a comment, so inserted keys could cut its value" % (k + 1))
+        why = open_value(lines[k]) if content(lines[k]) else None
+        if why:
+            raise Unsupported("line %d under `task:` holds %s; keys inserted after it could land inside "
+                              "the value and change it" % (k + 1, why))
     tcont = [k for k in range(ti + 1, tend) if content(lines[k])]
     if not tcont:
         new = lines[: ti + 1] + ["  isolation:"] + ["    %s: %s" % kv for kv in DESIRED] + lines[ti + 1 :]
