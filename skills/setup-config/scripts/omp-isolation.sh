@@ -33,7 +33,7 @@
 # THE FILE SHAPE IT WILL EDIT, and everything else it refuses rather than guesses
 # (state `unsupported`, nothing written): UTF-8, LF line endings, no tabs in indentation,
 # block-style mappings with space indentation, no top-level sequence, no document
-# markers, no `<<` merge key, no dotted `task.*` key, `task:` and `isolation:` as bare
+# markers, no `<<` merge key, no `|`/`>` block scalar under `task:`, no dotted `task.*` key, `task:` and `isolation:` as bare
 # block mappings (no flow `{}`, no value on the key line), no duplicate of `task`,
 # `isolation`, `enabled`, `apply` or `merge`, and the three values spelled `true` /
 # `false` / `patch|branch` (a trailing ` # comment` is fine). Unrelated keys, comments
@@ -68,6 +68,7 @@ import difflib
 DESIRED = (("enabled", "true"), ("apply", "false"), ("merge", "patch"))
 ALLOWED = {"enabled": ("true", "false"), "apply": ("true", "false"), "merge": ("patch", "branch")}
 REL = ".omp/config.yml"
+SCALAR_RE = re.compile(r":[ ]+[|>][-+0-9]*[ ]*(#.*)?$")
 KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ ]+(.*))?$")
 
 
@@ -182,6 +183,10 @@ def analyze(text):
     if strip_comment(tval) != "":
         raise Unsupported("`task:` carries a value on its own line")
     tend = block_end(lines, ti, 0, len(lines))
+    for k in range(ti + 1, tend):
+        if SCALAR_RE.search(lines[k]):
+            raise Unsupported("line %d opens a block scalar (`|` or `>`) under `task:`; a `#` line inside "
+                              "one is data, not a comment, so inserted keys could cut its value" % (k + 1))
     tcont = [k for k in range(ti + 1, tend) if content(lines[k])]
     if not tcont:
         new = lines[: ti + 1] + ["  isolation:"] + ["    %s: %s" % kv for kv in DESIRED] + lines[ti + 1 :]
@@ -377,8 +382,8 @@ def build_plan(repo, target):
     elif state in ("absent", "needs-keys", "aligned") and c:
         state = "layer-conflict"
         plan["reason"] = "; ".join("%s sets task.isolation.%s to %s" % (x["file"], x["key"], x["value"]) for x in c)
-    if state in ("absent", "needs-keys") and target == "committed" and trk["ignored"] and not trk["tracked"]:
-        state, plan["reason"] = "blocked", "the file is ignored by %s; edit that rule, this script never does" % trk["rule"]
+    if state in ("absent", "needs-keys", "aligned") and target == "committed" and trk["ignored"] and not trk["tracked"]:
+        state, plan["reason"] = "blocked", "target committed, but the file is ignored by %s; remove or edit that rule (this script never does), or choose local" % trk["rule"]
     plan["state"] = state
     edits = []
     if state in ("absent", "needs-keys"):

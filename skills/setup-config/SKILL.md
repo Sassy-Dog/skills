@@ -8,7 +8,7 @@ description: >
   the workflow config", "migrate this repo to config-based workflow skills", "move the workflow
   skills to config", "adopt the legacy hand-written workflow skills", or "declare the sassy-dog
   plugin in this repo's settings". Writes and re-syncs a repo's `.claude/sassy-dog/*.md` workflow
-  config plus its `.claude/settings.json` marketplace + plugin declaration, and migrates repos
+  config plus its `.claude/settings.json` marketplace + plugin declaration (and, on opt-in, the omp isolation keys in `.omp/config.yml`, plus one `.git/info/exclude` line under tracking `local`), and migrates repos
   still carrying older generated skills under `.claude/skills/`. Run from inside the target
   repository.
 ---

@@ -118,12 +118,9 @@ earlier. Once `setup-config` has applied, the later generator's plan reads "noth
 (and nothing else), which that generator applies through its own subset check.
 This skill assigns no mechanics of its own.
 
-`setup-config`'s plan also carries one isolation block (project-local omp parallel isolation, the
-effect on other isolated tasks, the tracking choice, and one line per other harness saying why nothing
-is configured for it). Relay it once, as `setup-config` reported it, under `setup-config`'s rows; the
-per-harness facts live in `skills/setup-config/references/isolation-settings.md` and are not restated
-here. It writes only `.omp/config.yml`, uses the one tracking target chosen above, and never touches an
-operator's profile.
+`setup-config`'s plan also carries one isolation block. Relay it once, as `setup-config` reported it,
+under `setup-config`'s rows; what it contains, writes and tracks is owned by
+`skills/setup-config/references/isolation-settings.md`.
 
 Two of the three print their full rendered content before writing as well (`setup-config`,
 `setup-hooks`). This gate is what makes the *sweep* visible: three generators firing across

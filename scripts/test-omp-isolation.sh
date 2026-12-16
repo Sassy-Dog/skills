@@ -52,7 +52,10 @@
 # layer no longer blocks, M4 a stale plan-id is accepted, M5 a second apply is not a
 # no-op (the aligned state is treated as needing keys), M6 the script runs `omp config
 # set`, M7 the exclude line is appended on every apply, M8 the effective read is
-# reported as runtime-confirmed.
+# reported as runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a block
+# scalar is edited through, M11 a duplicate isolation is accepted, M12 a missing Python 3 is not
+# exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is written through a
+# symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is refused.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -107,10 +110,10 @@ new_repo() { # name -> prints path
 run() { # repo, args...  (stdout JSON in $OUT, exit in $RC)
   local repo="$1"; shift
   set +e
-  OUT="$(cd "$repo" && HOME="$SCRATCH/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  OUT="$(cd "$repo" && PATH="${RUN_PATH:-$PATH}" HOME="$SCRATCH/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     OMP_ISOLATION_OMP_BIN="${OMP_BIN:-$SCRATCH/fake-omp}" FAKE_OMP_LOG="$SCRATCH/omp.log" \
     FAKE_OMP_SENTINEL="$SCRATCH/set-called" FAKE_OMP_MODE="${FAKE_OMP_MODE:-}" \
-    bash "$S" "$@" 2>/dev/null)"
+    "${RUN_BASH:-bash}" "$S" "$@" 2>/dev/null)"
   RC=$?
   set -e
 }
@@ -192,14 +195,18 @@ suite() {
   r="$(new_repo reads)"
   run "$r" plan --repo "$r"; id="$(plan_id)"
   run "$r" apply --repo "$r" --plan-id "$id"
+  : >"$SCRATCH/omp.log"
   run "$r" verify --repo "$r"
+  check "verify made exactly three omp config get reads" test "$(grep -c '^get task.isolation.' "$SCRATCH/omp.log")" = 3
   check "fake omp agrees: effective matches" test "$(printf '%s' "$OUT" | j 'd["effective"]')" = matches
   check "agreeing reads still say runtime unconfirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
-  check "exactly three omp config get reads were made" test "$(grep -c '^get task.isolation.' "$SCRATCH/omp.log")" -ge 3
   FAKE_OMP_MODE=lie run "$r" verify --repo "$r"
-  check "reads that agree with the file are fine under any answer shape" test "$RC" = 0 -o "$RC" = 1
+  check "reads that contradict the file (apply and merge differ): verify exits 1" test "$RC" = 1
+  check "contradicting reads are effective=differs" test "$(printf '%s' "$OUT" | j 'd["effective"]')" = differs
+  check "contradicting reads: runtime stays unconfirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
   FAKE_OMP_MODE=fail run "$r" verify --repo "$r"
   check "a failing omp read is unread, not matches" test "$(printf '%s' "$OUT" | j 'd["effective"]')" = unread
+  check "a failing omp read: runtime stays unconfirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
   r2="$(new_repo reads2)"
   mkdir -p "$r2/.omp"; printf 'task:\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n' >"$r2/.omp/config.yml"
   cat >"$SCRATCH/disagree-omp" <<'D'
@@ -209,8 +216,10 @@ D
   chmod +x "$SCRATCH/disagree-omp"
   OMP_BIN="$SCRATCH/disagree-omp" run "$r2" verify --repo "$r2"
   check "effective values that disagree make verify exit 1" test "$RC" = 1 -a "$(printf '%s' "$OUT" | j 'd["effective"]')" = differs
+  check "disagreeing reads: runtime stays unconfirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
   OMP_BIN="$SCRATCH/no-such-omp" run "$r2" verify --repo "$r2"
   check "missing omp: file verified, effective unread, exit 0" test "$RC" = 0 -a "$(printf '%s' "$OUT" | j 'd["effective"]')" = unread
+  check "missing omp: runtime stays unconfirmed" test "$(printf '%s' "$OUT" | j 'd["runtime"]')" = unconfirmed
   OMP_BIN="$SCRATCH/no-such-omp" run "$r2" plan --repo "$r2"
   check "missing omp reported in the plan" test "$(printf '%s' "$OUT" | j 'd["omp"]["present"]')" = False
 
@@ -226,6 +235,9 @@ D
       flow)        printf 'task: {isolation: {enabled: true}}\n' ;;
       dotted)      printf 'task.isolation.enabled: true\n' ;;
       duptask)     printf 'task:\n  a: 1\ntask:\n  b: 2\n' ;;
+      dupiso)      printf 'task:\n  isolation:\n    enabled: true\n  isolation:\n    apply: false\n' ;;
+      scalar)      printf 'task:\n  note: |\n    text\n    # lit\n' ;;
+      scalar2)     printf 'task:\n  isolation:\n    enabled: true\n  doc: >-\n    folded\n' ;;
       dupkey)      printf 'task:\n  isolation:\n    enabled: true\n    enabled: true\n' ;;
       badvalue)    printf 'task:\n  isolation:\n    enabled: yes\n' ;;
       quoted)      printf 'task:\n  isolation:\n    enabled: "true"\n' ;;
@@ -256,6 +268,9 @@ tab
 flow
 dotted
 duptask
+dupiso
+scalar
+scalar2
 dupkey
 badvalue
 quoted
@@ -360,6 +375,85 @@ CASES
     ok "write-failure case skipped as root"
   fi
 
+  echo "--- empty file, verify on an unconfigured repo, tracking switch, tool failures"
+  r="$(new_repo emptyfile)"
+  mkdir -p "$r/.omp"; : >"$r/.omp/config.yml"
+  run "$r" plan --repo "$r"; id="$(plan_id)"
+  check "a zero-byte config.yml is planned as absent" test "$(printf '%s' "$OUT" | j 'd["state"]')" = absent
+  run "$r" apply --repo "$r" --plan-id "$id"
+  check "a zero-byte file receives exactly the block" test "$RC" = 0 -a "$(cat "$r/.omp/config.yml"; printf x)" = "${BLOCK}x"
+  r="$(new_repo unconf)"
+  run "$r" verify --repo "$r"
+  check "verify on an unconfigured repo exits 1" test "$RC" = 1
+  check "verify reports configured=false" test "$(printf '%s' "$OUT" | j 'd["configured"]')" = False
+
+  r="$(new_repo switch)"
+  run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
+  run "$r" apply --repo "$r" --plan-id "$id" --tracking local
+  run "$r" plan --repo "$r" --tracking committed
+  check "local then committed: plan is blocked, not aligned" test "$(printf '%s' "$OUT" | j 'd["state"]')" = blocked
+  check "the block names the script's own exclude rule" test "$(printf '%s' "$OUT" | j '"info/exclude" in d["reason"]')" = True
+  run "$r" verify --repo "$r" --tracking committed
+  check "local then committed: verify does not pass" test "$RC" = 1
+  run "$r" apply --repo "$r" --plan-id anything --tracking committed
+  check "local then committed: apply refuses (exit 4)" test "$RC" = 4
+  run "$r" plan --repo "$r" --tracking local
+  check "the same file is still aligned for target local" test "$(printf '%s' "$OUT" | j 'd["state"]')" = aligned
+
+  # Python 3 missing: a PATH with no python3, bash by absolute path
+  mkdir -p "$SCRATCH/nopy"
+  r="$(new_repo nopython)"
+  RUN_PATH="$SCRATCH/nopy" RUN_BASH="$(command -v bash)" run "$r" plan --repo "$r"
+  check "no python3 on PATH exits 64" test "$RC" = 64
+  check "no python3: the reason says Python 3 is required" test "$(printf '%s' "$OUT" | j '"Python 3" in d["reason"]')" = True
+
+  # git probe failures: a wrapper that fails one subcommand and runs the real git otherwise
+  REAL_GIT="$(command -v git)"
+  for fail in check-ignore --git-path; do
+    mkdir -p "$SCRATCH/fakegit-$fail"
+    cat >"$SCRATCH/fakegit-$fail/git" <<FG
+#!/usr/bin/env bash
+for a in "\$@"; do [ "\$a" = "$fail" ] && { echo "fake failure" >&2; exit 128; }; done
+exec "$REAL_GIT" "\$@"
+FG
+    chmod +x "$SCRATCH/fakegit-$fail/git"
+    r="$(new_repo "gitfail$fail")"
+    if [ "$fail" = check-ignore ]; then
+      RUN_PATH="$SCRATCH/fakegit-$fail:$PATH" run "$r" plan --repo "$r" --tracking local
+      check "git $fail failing exits 2" test "$RC" = 2
+      check "git $fail failing wrote nothing" test ! -e "$r/.omp"
+    else
+      # rev-parse --git-path is only reached by apply's exclude step: plan with the real git first
+      run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
+      RUN_PATH="$SCRATCH/fakegit-$fail:$PATH" run "$r" apply --repo "$r" --plan-id "$id" --tracking local
+      check "git $fail failing exits 2" test "$RC" = 2
+      check "git $fail failing wrote no exclude line" test ! -s "$r/.git/info/exclude" -o -z "$(grep -c '^/.omp' "$r/.git/info/exclude" | grep -v '^0$')"
+    fi
+  done
+
+  # info/exclude write failures (config.yml already written, then the exclude step fails)
+  r="$(new_repo exsym)"
+  run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
+  mkdir -p "$r/.git/info"; rm -f "$r/.git/info/exclude"; : >"$SCRATCH/side/real-exclude"; ln -s "$SCRATCH/side/real-exclude" "$r/.git/info/exclude"
+  run "$r" apply --repo "$r" --plan-id "$id" --tracking local
+  check "a symlinked info/exclude: apply exits 6" test "$RC" = 6
+  check "a symlinked info/exclude: nothing written through the link" test ! -s "$SCRATCH/side/real-exclude"
+  if [ "$(id -u)" != 0 ]; then
+    r="$(new_repo exro)"
+    run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
+    chmod 444 "$r/.git/info/exclude"
+    run "$r" apply --repo "$r" --plan-id "$id" --tracking local
+    chmod 644 "$r/.git/info/exclude"
+    check "a read-only info/exclude: apply exits 6" test "$RC" = 6
+  else
+    ok "read-only exclude case skipped as root"
+  fi
+  r="$(new_repo exdir)"
+  run "$r" plan --repo "$r" --tracking local; id="$(plan_id)"
+  rm -f "$r/.git/info/exclude"; mkdir "$r/.git/info/exclude"
+  run "$r" apply --repo "$r" --plan-id "$id" --tracking local
+  check "an info/exclude directory is git's own refusal: exit 2, never a write" test "$RC" = 2
+
   echo "--- the operator's profile is never touched"
   check "HOME is still empty" test -z "$(ls -A "$SCRATCH/home")"
   check "omp was only ever asked to config get" test "$(grep -vc '^get task\.isolation\.' "$SCRATCH/omp.log")" = 0
@@ -433,6 +527,19 @@ mutant "M5 aligned treated as needing keys" '    if not missing:
         return "needs-keys", found, text, []'
 mutant "M6 runs omp config set" 'reads["values"][k] = p.stdout.strip()' 'reads["values"][k] = p.stdout.strip(); subprocess.run([exe, "config", "set", "task.isolation." + k, "x"], cwd=repo)'
 mutant "M7 exclude line appended every apply" 'elif not trk["ignored"]:' 'else:'
+mutant "M9 committed target ignores an aligned file's ignore rule" 'if state in ("absent", "needs-keys", "aligned") and target == "committed" and trk["ignored"]' 'if state in ("absent", "needs-keys") and target == "committed" and trk["ignored"]'
+mutant "M10 block scalar accepted" '        if SCALAR_RE.search(lines[k]):' '        if False:'
+mutant "M11 duplicate isolation accepted" '    if len(iso) > 1:' '    if False:'
+mutant "M12 python check dropped" 'if ! command -v python3 >/dev/null 2>&1; then' 'if false; then'
+mutant "M13 check-ignore failure read as not ignored" '    elif p.returncode != 1:' '    elif False:'
+mutant "M14 git-path failure ignored" '    if p.returncode != 0:
+        out({"result": "error", "reason": "git rev-parse failed: "' '    if False:
+        out({"result": "error", "reason": "git rev-parse failed: "'
+mutant "M15 symlinked exclude written through" '            if os.path.islink(ex):' '            if False:'
+mutant "M16 verify ignores configured" 'ok = configured and eff != "differs"' 'ok = eff != "differs"'
+mutant "M17 empty file refused" '    if text == "":
+        lines = []' '    if text == "":
+        raise Unsupported("empty")'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"'
 
 mut_fail=$FAIL
