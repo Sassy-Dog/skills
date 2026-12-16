@@ -3,6 +3,7 @@ CONFIG TEMPLATE: take-it — see survey-work.config.md header for render rules.
 review_site uses the resolved Phase 1 choice (including an override), never an optional omission;
 on refresh carry the chosen value forward. Site/stack slots below require the existing interview
 consent; migrations and claim_label render only when applicable (config-contract.md inventory).
+parallel_isolation renders only as `declined`, from a recorded decline, and is otherwise omitted.
 Drop THIS block from the rendered output. The comment below `## subagent-rules` is NOT part of it:
 that one sits after the frontmatter, is body prose, and RENDERS into the consumer config on
 purpose — the same shape as the commented "... go here." placeholders a config carries under its
@@ -27,6 +28,7 @@ review_site: {{REVIEW_SITE}}
 
 claim_label: {{CLAIM_LABEL}}
 execution_site: {{EXECUTION_SITE}}
+parallel_isolation: {{PARALLEL_ISOLATION}}
 stacked_prs:
   max_depth: {{STACK_MAX_DEPTH}}
 board:

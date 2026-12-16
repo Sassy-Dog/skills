@@ -46,6 +46,13 @@ from the short list silently drops two slots.
 
 A fact that cannot be verified is surfaced to the user, never carried forward silently.
 
+**`parallel_isolation: declined` is carried too, and for the same reason.** It records the
+operator's answer to the isolation offer (`references/isolation-settings.md`, "The recorded
+decline"); step 3 has no live state to re-derive it from. Carry it into the regenerated frontmatter
+of the home file (`take-it.md`, else `dispatch-ready.md`; the contract owns the rule), and run `omp-isolation.sh offer` rather than recommending Yes. Drop the
+line only when `offer` reports `stale_record: true` (the file now carries the three keys) or the
+operator asks to be offered again, and say so in the diff. An absent key records no decline; it does not say whether the offer was made or accepted.
+
 **A `none` is an answer already given — carry it forward, never re-ask.** This covers exactly three
 values: `testflight: none`, `posthog: none`, and `mobile: none`. Each records a human's confirmation
 that this product has no such surface (`config-contract.md`, "The one exception"). What step 3

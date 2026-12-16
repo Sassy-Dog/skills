@@ -17,6 +17,26 @@
 #       no longer plans that id, (exit 4) when the plan's state is a refusal
 #       (conflict, unsupported, layer-conflict, layer-unreadable, blocked), (exit 5)
 #       when the plan is `nothing to do`, (exit 6) when a write failed.
+#   offer  --repo DIR [--tracking local|committed]
+#       Writes NOTHING. Prints the decision the plan's offer block needs: the recorded
+#       decline (`parallel_isolation: declined` in the frontmatter of the ONE home file,
+#       `.claude/sassy-dog/take-it.md`, or `dispatch-ready.md` only when `take-it.md` does
+#       not exist; the other file is never read; see setup-config's
+#       references/isolation-settings.md "The recorded decline"), the file's state, and the
+#       recommendation. A recorded decline recommends `no` and is never read as
+#       "configured"; a record the file contradicts (all three keys already hold the values)
+#       is reported `stale_record: true`, and the file always wins. Any value other than
+#       `declined` is `unrecognized` and counts as no record. A frontmatter with no closing
+#       `---`, no frontmatter, a BOM, an indented key and a home that is a symlink or not a
+#       regular file record nothing, and so does a `.claude/sassy-dog/` that cannot be
+#       traversed (the probes swallow that EACCES), which recommends `yes`. Only a home that
+#       exists as a regular file but whose `open()` or UTF-8 decode fails is `unreadable`: that
+#       alone fails CLOSED (recommend `no`), because a decline may be in it.
+#       `record_decline` says whether a No should be recorded: only when the recommendation
+#       was `yes`, so accepting a default No records no decline nobody made. It runs the same
+#       read-only probes `plan` does (`omp config get`, the other settings layers) and no
+#       `omp` write. Exit 0; 2 outside a git work tree (or a failed git probe); 64 on a
+#       usage error such as a bad `--tracking`.
 #   verify --repo DIR [--tracking local|committed]
 #       Reads the file and, when omp is on PATH, the three `omp config get` values.
 #       Exit 0 iff the file carries the three keys and no read contradicts them;
@@ -551,7 +571,7 @@ def build_plan(repo, target):
 
 def parse_args(argv):
     if not argv:
-        usage("usage: omp-isolation.sh plan|apply|verify --repo DIR [--tracking local|committed] [--plan-id ID]")
+        usage("usage: omp-isolation.sh plan|apply|verify|offer --repo DIR [--tracking local|committed] [--plan-id ID]")
     sub, rest = argv[0], argv[1:]
     opts = {"repo": None, "tracking": "committed", "plan-id": None}
     i = 0
@@ -562,13 +582,73 @@ def parse_args(argv):
             i += 2
         else:
             usage("unknown or incomplete argument: %s" % a)
-    if sub not in ("plan", "apply", "verify") or not opts["repo"]:
-        usage("usage: omp-isolation.sh plan|apply|verify --repo DIR [--tracking local|committed] [--plan-id ID]")
+    if sub not in ("plan", "apply", "verify", "offer") or not opts["repo"]:
+        usage("usage: omp-isolation.sh plan|apply|verify|offer --repo DIR [--tracking local|committed] [--plan-id ID]")
     if opts["tracking"] not in ("local", "committed"):
         usage("--tracking must be local or committed")
     if sub == "apply" and not opts["plan-id"]:
         usage("apply requires --plan-id from a previewed plan")
     return sub, opts
+
+
+RECORD_KEY = "parallel_isolation"
+RECORD_HOME = ".claude/sassy-dog/take-it.md"
+RECORD_FALLBACK = ".claude/sassy-dog/dispatch-ready.md"
+
+
+def read_record(repo):
+    """The recorded decline: a top-level `parallel_isolation:` line inside the YAML frontmatter
+    (first line exactly `---`, up to a closing `---`) of the ONE home file: take-it.md, or
+    dispatch-ready.md only when take-it.md does not exist at all. Only the exact value
+    `declined` (optionally followed by ` # comment`) is a record; any other value is
+    `unrecognized` and records nothing. A missing file, a symlink, a non-regular file, no
+    frontmatter, a frontmatter that never closes (a body line must not read as the record) and
+    an indented key record nothing. A file that cannot be read or is not UTF-8 is `unreadable`."""
+    rel = RECORD_HOME if os.path.lexists(os.path.join(repo, RECORD_HOME)) else RECORD_FALLBACK
+    path = os.path.join(repo, rel)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return "none", []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except (OSError, UnicodeError):
+        return "unreadable", [rel]
+    if not lines or lines[0].rstrip() != "---":
+        return "none", []
+    body = []
+    for ln in lines[1:]:
+        if ln.rstrip() == "---":
+            break
+        body.append(ln)
+    else:
+        return "none", []
+    for ln in body:
+        m = re.match(RECORD_KEY + r":[ ]*(.*)$", ln)
+        if m:
+            val = re.sub(r"[ ]+#.*$", "", m.group(1)).strip()
+            return ("declined" if val == "declined" else "unrecognized"), [rel]
+    return "none", []
+
+
+def offer(plan, repo):
+    recorded, sources = read_record(repo)
+    state = plan["state"]
+    present = bool(plan["omp"]["present"]) or os.path.isdir(os.path.join(repo, ".omp"))
+    if state == "aligned":
+        rec, why = "none", "the file already carries the three keys"
+    elif state not in ("absent", "needs-keys"):
+        rec, why = "none", "state %s refuses a write, so nothing is offered; the plan reports why" % state
+    elif recorded == "unreadable":
+        rec, why = "no", "the config file that may hold a decline cannot be read; fix it, then the offer can be made"
+    elif recorded == "declined":
+        rec, why = "no", "the operator declined this offer earlier; opt in only when they ask"
+    elif present:
+        rec, why = "yes", "omp or a .omp directory is present"
+    else:
+        rec, why = "no", "omp was not found; the operator may still opt in"
+    return {"result": "offer", "recorded": recorded, "sources": sources, "state": state,
+            "stale_record": recorded == "declined" and state == "aligned",
+            "recommend": rec, "record_decline": rec == "yes", "reason": why, "runtime": "unconfirmed"}
 
 
 def public(plan):
@@ -584,6 +664,8 @@ def main():
     plan = build_plan(repo, opts["tracking"])
     if sub == "plan":
         out(dict(public(plan), result="plan"))
+    if sub == "offer":
+        out(offer(plan, repo))
     if sub == "verify":
         configured = plan["state"] == "aligned"
         vals = plan["omp"]["values"]
