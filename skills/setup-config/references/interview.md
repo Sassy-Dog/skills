@@ -28,10 +28,12 @@ Parallel issue-shipping is opt-in. Default **yes** if the repo has GitHub Issues
 
 ### 1b. Parallel isolation on omp? (plan item, not a config key; asked in every mode)
 
-Not a policy question and not stored in `.claude/sassy-dog/*.md`: it is the plan's isolation block
+Not a policy question: it is the plan's isolation block
 from `references/isolation-settings.md`, answered Yes or No at the plan gate. Recommend Yes for an omp
-setup. A No is not persisted and a refresh offers it again; an explicit `enabled: false` the operator
-wrote into `.omp/config.yml` is respected and only reported.
+setup, unless `omp-isolation.sh offer` reports a recorded decline. A No is recorded as
+`parallel_isolation: declined` (`references/isolation-settings.md`, "The recorded decline") and every
+refresh carries it, shows it and does not recommend Yes again; the operator opts in by asking. An
+explicit `enabled: false` the operator wrote into `.omp/config.yml` is respected and only reported.
 
 ### 2. survey-work write policy
 

@@ -361,7 +361,8 @@ for each of the others), the offer, the report states and the tracking rules. Di
 (`setup-repo`) runs print the same single block. Never edit an operator's profile, never run
 `omp config set`, never enable anything from a dispatch tick, and never call a model: the script
 reads `omp config get` only. Declined, omp absent, a conflicting explicit value or a file the script
-cannot parse with certainty all write nothing. A configured setting is **not** runtime-confirmed:
+cannot parse with certainty all write nothing to `.omp/config.yml`; a decline is recorded as
+`parallel_isolation: declined` in the config, carried by every refresh and never read as "configured". A configured setting is **not** runtime-confirmed:
 `take-it` and `dispatch-ready` keep their probe, checkout guard and serial fallback unchanged.
 
 ## Phase 7 — verify

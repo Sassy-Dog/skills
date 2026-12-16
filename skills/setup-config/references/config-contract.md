@@ -484,6 +484,26 @@ The preview is still rolling out per-repo, so enablement is exactly the kind of 
 
 **`stacked_prs` and `merge_queue: true` together are refused at merge time,** not at config time: GitHub's queue support for stacks is still rolling out, and `pr-shepherd` stops with exit 24 rather than guessing. Setting both is legal — it simply means the dispatchers may open stacks that a human has to land.
 
+### `parallel_isolation` — read by `setup-config` only
+
+```yaml
+parallel_isolation: declined
+```
+
+The one recorded absence that is not a product fact: it records that the operator **declined the
+project-local parallel-isolation offer** (`references/isolation-settings.md`). `declined` is the
+only value; anything else is unrecognized and records nothing, and there is no `true`, because
+acceptance is visible in the harness's own file and a second copy could disagree with it.
+
+- **Home.** Frontmatter of `take-it.md`, or `dispatch-ready.md` when there is no `take-it.md`. A
+  value in any other file is carried verbatim and read by nobody. No workflow skill reads it:
+  `take-it` and `dispatch-ready` keep their runtime isolation probe unchanged, and the record is never
+  evidence of isolation, configured or confirmed.
+- **Harness-neutral.** It names no harness. Today only omp has a project-local write; the other
+  harnesses' rows in the per-harness table render one plan line each and have nothing to decline.
+- **Presence is the record.** Absent means unasked or accepted, never declined. A refresh carries
+  the line (`references/update-mode.md`) and drops it once the file carries the keys.
+
 ### `execution_site` — read by `dispatch-ready`, `take-it`, `groom-backlog` and `survey-work`
 
 ```yaml
@@ -617,8 +637,8 @@ these paths to its actual frontmatter, not to key mentions in comments or body p
 | --- | --- | --- | --- |
 | `survey-work` | `scan_paths`, `exclude_pathspecs`, `ci_workflow`, `priority_labels`, `write_policy` | `execution_site`, `sentry.org`, `sentry.projects`, `sentry.gate`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id`, `testflight.bundle_id`, `mobile.release_workflow`, `mobile.path_prefix`, `posthog`, `secret_bootstrap` | none |
 | `groom-backlog` | `gotcha_summary` | `execution_site`, `stacked_prs.max_depth`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id` | none |
-| `take-it` | `stack_summary`, `preflight_commands`, `pr_template_sections`, `merge_queue`, `review_site` | `claim_label`, `execution_site`, `stacked_prs.max_depth`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id`, `migrations.dirs`, `migrations.regen_command`, `codegen.hint` | none |
-| `dispatch-ready` | `max_in_flight`, `merge_queue`, `review_site` | `claim_label`, `execution_site`, `stacked_prs.max_depth`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id`, `migrations.dirs`, `migrations.regen_command`, `codegen.hint` | none |
+| `take-it` | `stack_summary`, `preflight_commands`, `pr_template_sections`, `merge_queue`, `review_site` | `claim_label`, `execution_site`, `parallel_isolation`, `stacked_prs.max_depth`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id`, `migrations.dirs`, `migrations.regen_command`, `codegen.hint` | none |
+| `dispatch-ready` | `max_in_flight`, `merge_queue`, `review_site` | `claim_label`, `execution_site`, `parallel_isolation`, `stacked_prs.max_depth`, `board.number`, `board.owner`, `board.project_id`, `board.status_field_id`, `board.ready_option_id`, `board.backlog_option_id`, `board.in_progress_option_id`, `board.in_review_option_id`, `board.done_option_id`, `migrations.dirs`, `migrations.regen_command`, `codegen.hint` | none |
 | `send-it` | `pr_template_path`, `pr_template_sections`, `preflight_commands`, `merge_queue` | `stacked_prs.max_depth`, `migrations.schema_dir`, `migrations.dirs`, `migrations.regen_command`, `codegen.command`, `codegen.output_dirs`, `review_agent` | `review_surfaces` |
 | `tidy-repo` | `dep_version_globs`, `noise_allowlist`, `never_discard` | `claim_label` | none |
 

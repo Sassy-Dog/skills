@@ -17,7 +17,10 @@
 # against the repo's own `.omp/config.yml` and records any other invocation. No
 # network, no gh, no model, nothing written under the checkout or a real home.
 #
-# CASES (each its own labelled assertions): fresh opt-in (plan writes nothing; apply
+# CASES (each its own labelled assertions): the recorded decline (`offer`: decline-then-refresh
+# reads the same answer twice and writes nothing, decline-then-opt-in applies despite the record and
+# then reports it stale, a body line, an odd value, a symlinked file, a conflict and the dispatch-ready
+# home); fresh opt-in (plan writes nothing; apply
 # creates exactly the three keys; a second plan is `aligned`; the file is
 # byte-identical after a repeated apply attempt, which exits 5); decline (a plan with no
 # apply leaves no `.omp`); refresh into an existing file (comments, blank lines,
@@ -80,7 +83,8 @@
 # on its line is accepted, M34 a non-key child of `task:` is skipped, M35 content nested under
 # `enabled`/`apply`/`merge` is ignored, M36 a non-key child of `isolation:` is skipped, M37 a
 # quote straight after a colon inside flow starts a token, M38 a `#` with no blank before it
-# ends a key line.
+# ends a key line, M39 a recorded decline is ignored, M40 a body line is read as the record, M41 a
+# record the file contradicts is not reported stale, M42 a symlinked config file is read.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -666,6 +670,63 @@ FG
   check "an info/exclude directory is git's own refusal: exit 2, never a write" test "$RC" = 2
 
   fi
+  if want offer; then
+  echo "--- a recorded decline: decline-then-refresh, decline-then-opt-in"
+  DEC=$'---\nmax_in_flight: 2\nparallel_isolation: declined\n---\n\n## extra-sequencing\n'
+  r="$(new_repo offer0)"
+  run "$r" offer --repo "$r"
+  check "no record, omp present: recorded none, recommend yes" test "$RC" = 0 -a "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = noneyes
+  OMP_BIN="$SCRATCH/no-such-omp" run "$r" offer --repo "$r"
+  check "no record, no omp, no .omp: recommend no (the operator may still opt in)" test "$(printf '%s' "$OUT" | j 'd["recommend"]')" = no
+  r="$(new_repo offer1)"
+  mkdir -p "$r/.claude/sassy-dog"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/take-it.md"
+  before="$(cksum <"$r/.claude/sassy-dog/take-it.md")"
+  run "$r" offer --repo "$r"
+  check "recorded decline is read from take-it.md" test "$(printf '%s' "$OUT" | j 'd["recorded"]+"|"+",".join(d["sources"])')" = "declined|.claude/sassy-dog/take-it.md"
+  check "a recorded decline recommends no even with omp present" test "$(printf '%s' "$OUT" | j 'd["recommend"]')" = no
+  check "a recorded decline is not configured: state stays absent, nothing written" test "$(printf '%s' "$OUT" | j 'd["state"]')" = absent -a ! -e "$r/.omp"
+  check "offer never rewrites the config file" test "$(cksum <"$r/.claude/sassy-dog/take-it.md")" = "$before"
+  run "$r" offer --repo "$r"
+  check "decline-then-refresh: a second read gives the same answer" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = declinedno
+  run "$r" verify --repo "$r"
+  check "a recorded decline never passes verify" test "$RC" = 1 -a "$(printf '%s' "$OUT" | j 'd["configured"]')" = False
+  run "$r" plan --repo "$r"; id="$(plan_id)"
+  check "the plan still offers the write beside a record" test "$(printf '%s' "$OUT" | j 'd["state"]+d["action"]')" = absentwrite
+  run "$r" apply --repo "$r" --plan-id "$id"
+  check "decline-then-opt-in: apply writes the three keys despite the record" test "$RC" = 0 -a "$(cat "$r/.omp/config.yml"; printf x)" = "${BLOCK}x"
+  run "$r" offer --repo "$r"
+  check "after opting in the record is stale and the file wins" test "$(printf '%s' "$OUT" | j 'str(d["stale_record"])+d["state"]+d["recommend"]')" = Truealignednone
+  check "the stale record is still reported as the sources that carry it" test "$(printf '%s' "$OUT" | j 'len(d["sources"])')" = 1
+  r="$(new_repo offer2)"
+  mkdir -p "$r/.claude/sassy-dog"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/dispatch-ready.md"
+  run "$r" offer --repo "$r"
+  check "a record in dispatch-ready.md counts too" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = declinedno
+  r="$(new_repo offer3)"
+  mkdir -p "$r/.claude/sassy-dog"
+  printf -- '---\nmax_in_flight: 2\n---\n\nparallel_isolation: declined\n' >"$r/.claude/sassy-dog/take-it.md"
+  run "$r" offer --repo "$r"
+  check "a body line that spells the key is not a record" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = noneyes
+  for v in maybe true '"declined"' ''; do
+    r="$(new_repo "offer-odd-$v")"
+    mkdir -p "$r/.claude/sassy-dog"; printf -- '---\nparallel_isolation: %s\n---\n' "$v" >"$r/.claude/sassy-dog/take-it.md"
+    run "$r" offer --repo "$r"
+    check "value [$v] is unrecognized and records no decline" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = unrecognizedyes
+  done
+  r="$(new_repo offer4)"
+  mkdir -p "$r/.claude/sassy-dog"; printf -- '---\nparallel_isolation: declined # operator said no\n---\n' >"$r/.claude/sassy-dog/take-it.md"
+  run "$r" offer --repo "$r"
+  check "a trailing comment after declined still records it" test "$(printf '%s' "$OUT" | j 'd["recorded"]')" = declined
+  r="$(new_repo offer5)"
+  mkdir -p "$r/.claude/sassy-dog" "$r/.omp"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/take-it.md"
+  printf 'task:\n  isolation:\n    enabled: false\n' >"$r/.omp/config.yml"
+  run "$r" offer --repo "$r"
+  check "an explicit enabled: false is a conflict: nothing offered, record or not" test "$(printf '%s' "$OUT" | j 'd["state"]+d["recommend"]')" = conflictnone
+  r="$(new_repo offer6)"
+  mkdir -p "$r/.claude/sassy-dog"; printf '%s' "$DEC" >"$SCRATCH/side/real-take-it.md"; ln -s "$SCRATCH/side/real-take-it.md" "$r/.claude/sassy-dog/take-it.md"
+  run "$r" offer --repo "$r"
+  check "a symlinked config file records nothing" test "$(printf '%s' "$OUT" | j 'd["recorded"]')" = none
+
+  fi
   if want profile; then
   echo "--- the operator's profile is never touched"
   check "HOME is still empty" test -z "$(ls -A "$SCRATCH/home")"
@@ -799,6 +860,24 @@ mutant "M36 a child of isolation that is not a plain key line is skipped" '     
             continue' 'isooddkey'
 mutant "M37 a quote straight after a colon inside a flow collection starts a token" 'and not (before[-1:] == ":" and s[i - 1] == " "):' 'and not (before[-1:] == ":"):' 'flowcolonq'
 mutant "M38 a # with no blank before it ends a key line" '        if t[i] == "#" and t[i - 1] == " ":' '        if t[i] == "#":' 'hashkey'
+mutant "M39 a recorded decline is ignored" '    if found:
+        return "declined", found' '    if False:
+        return "declined", found' 'offer'
+mutant "M40 a body line is read as the record" '        for ln in lines[1:]:
+            if ln.rstrip() == "---":
+                break' '        for ln in lines[1:]:
+            if False:
+                break' 'offer'
+mutant "M41 a record the file contradicts is not reported stale" '"stale_record": recorded == "declined" and state == "aligned"' '"stale_record": False' 'offer'
+mutant "M42 a symlinked config file is read" '        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines' '        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines' 'offer'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"' 'fresh'
 
 mut_fail=$FAIL

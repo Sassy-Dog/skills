@@ -43,10 +43,18 @@ first.
 Shown once in the plan, in every mode that writes config, whether `setup-config` runs directly or
 under `setup-repo`. A dispatch tick never reaches this step and never enables anything.
 
-1. **Decide the default.** Recommend **Yes** when `command -v omp` succeeds or the repo already has
-   a `.omp/` directory. Otherwise the default is **No** and the plan says omp was not found; the
-   user may still opt in (the file then helps whoever runs omp on this repo). Either way nothing
-   outside the repo is read for this, and nothing under a home directory is written, declined or not.
+1. **Decide the default** by running `offer`, which prints the recorded decline, the file's state and
+   the recommendation (the next section owns the record):
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/setup-config/scripts/omp-isolation.sh" offer --repo "$PWD"
+   ```
+
+   It recommends **Yes** when omp is on `PATH` or the repo already has a `.omp/` directory, and **No**
+   otherwise (the plan says omp was not found; the user may still opt in, and the file then helps
+   whoever runs omp on this repo). **A recorded decline recommends No whatever else is present.**
+   Either way nothing outside the repo is read for this, and nothing under a home directory is
+   written, declined or not.
 2. **Plan, read-only.** Pass the tracking target (below):
 
    ```bash
@@ -54,14 +62,15 @@ under `setup-repo`. A dispatch tick never reaches this step and never enables an
    ```
 
 3. **Print the plan lines** (one block, never repeated per generator): the recommendation and its
-   default; the three keys; the **effect on other isolated tasks** (next section); the tracking
+   default, or, when `offer` reports `recorded: declined`, the line `Parallel isolation: declined
+   earlier (recorded in <source>); not recommended again. Say "opt in" to apply it.` in place of a
+   recommendation; the three keys; the **effect on other isolated tasks** (next section); the tracking
    choice; the `diff` the script printed; the one line each for the other six harnesses from the
    table; and, when omp is present, the effective values the plan read (`omp config get`, which
    calls no model) beside what the file would set.
-4. **On approval** run `apply` with the previewed `plan_id`; on a decline run nothing. A declined
-   offer is not persisted, so a later refresh proposes it again; the way to record "no" durably is
-   an explicit `task.isolation.enabled: false` of the operator's own, which the script reports as
-   a `conflict` and never changes.
+4. **On approval** run `apply` with the previewed `plan_id`; on a decline run nothing and record the
+   decline (next section). An explicit `task.isolation.enabled: false` of the operator's own is a
+   separate, older way to say no: the script reports it as a `conflict` and never changes it.
 5. **Verify and report** with `verify`: `configured` (the file carries the three keys),
    `effective` (what `omp config get` reported: `matches`, `differs` or `unread`) and the fixed
    word `runtime: unconfirmed`. A passing `verify` is configured, never runtime-confirmed.
@@ -80,6 +89,34 @@ task:
     apply: false
     merge: patch
 ```
+
+### The recorded decline
+
+A decline writes nothing to `.omp/config.yml`, so it is recorded in the repo's own workflow config,
+the same way the other recorded absences are (`config-contract.md`, `parallel_isolation`):
+
+```yaml
+parallel_isolation: declined
+```
+
+- **Where.** One top-level frontmatter line in `.claude/sassy-dog/take-it.md`, or in
+  `dispatch-ready.md` when the repo has no `take-it.md`. The name is harness-neutral on purpose: it
+  records that the operator said no to the project-local isolation offer, not which harness the
+  offer was made for, so a harness that later gains a project-local write (the table's own rule)
+  starts from the same record. Today only omp has a write, and the other six rows need no record
+  because they offer nothing to decline.
+- **Recording is part of the plan.** It is one more line in the previewed config diff, written on
+  approval like every other key. A direct or `setup-repo` run that writes no config file reports
+  that the decline could not be recorded and will be asked again; it creates no file for it.
+- **A refresh carries it.** Frontmatter is regenerated on a refresh, so the line is on the carry
+  list in `update-mode.md` beside the `none` values; a refresh shows it and does not recommend Yes.
+- **Opting in.** When the operator asks, run the normal `plan` and `apply`: the record never blocks
+  them. Once the file carries the keys, `offer` reports `stale_record: true` and the refresh drops
+  the line when it regenerates the frontmatter. The file always wins over the record.
+- **Not a configuration.** The record means "do not recommend", never "configured" and never
+  "isolation is off or on". `take-it` and `dispatch-ready` do not read it and keep their probe,
+  checkout guard and serial fallback unchanged; `verify` ignores it and still says
+  `runtime: unconfirmed`. An unrecognized value (anything but `declined`) records nothing.
 
 ### Effect on other isolated tasks (shown in the plan)
 

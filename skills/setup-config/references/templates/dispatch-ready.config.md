@@ -5,6 +5,7 @@ is required for any repo that runs it.
 review_site uses the resolved Phase 1 choice (including an override), never an optional omission;
 on refresh carry the chosen value forward. Site/stack slots below require the existing interview
 consent; claim_label renders only when applicable (config-contract.md inventory).
+parallel_isolation renders only as `declined`, from a recorded decline, and is otherwise omitted.
 -->
 ---
 max_in_flight: {{MAX_IN_FLIGHT}}
@@ -15,6 +16,7 @@ review_site: {{REVIEW_SITE}}
 
 claim_label: {{CLAIM_LABEL}}
 execution_site: {{EXECUTION_SITE}}
+parallel_isolation: {{PARALLEL_ISOLATION}}
 stacked_prs:
   max_depth: {{STACK_MAX_DEPTH}}
 board:
