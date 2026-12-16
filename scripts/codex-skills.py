@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link, export, and verify the shared Sassy Dog skill catalog."""
+"""Link, unlink, export, and verify the shared Sassy Dog skill catalog."""
 
 import argparse
 from contextlib import contextmanager
@@ -38,6 +38,38 @@ def sync(catalog, destination, dry_run):
         if not dry_run:
             link.symlink_to(skill, target_is_directory=True)
         print(f"{'would link' if dry_run else 'linked'} {link} -> {skill}")
+    return 0
+
+
+def warn_duplicate_plugin(destination):
+    # Antigravity discovers ~/.agents/skills and ~/.gemini/config/skills as well as a copied
+    # `agy plugin install`, and the copy resolves to different files, so each skill appears twice
+    # (observed with agy 1.5.32, #770). Warn only: the operator may be moving off one of the two.
+    home = Path(os.environ.get("HOME") or Path.home())
+    copy = home / ".gemini/config/plugins/sassy-dog"
+    discovered = [home / ".agents/skills", home / ".gemini/config/skills"]
+    if copy.is_dir() and os.path.realpath(destination) in {os.path.realpath(d) for d in discovered}:
+        print(f"warning: {destination} is discovered by Antigravity, and a copied plugin exists at "
+              f"{copy}: every skill will appear twice. Remove the copy "
+              f"(see `agy plugin list`) and register this checkout in ~/.gemini/config/plugins.json instead "
+              f"(see README, Antigravity app and CLI).", file=sys.stderr)
+
+
+def unlink(catalog_root, destination, dry_run):
+    # Remove only symlinks that resolve into the catalog's skills/ directory. A real directory, a
+    # regular file and a symlink that points anywhere else are reported and left alone.
+    if not destination.is_dir():
+        print(f"nothing to unlink: {destination} does not exist")
+        return 0
+    root = os.path.realpath(catalog_root)
+    for entry in sorted(destination.iterdir()):
+        target = os.path.realpath(entry)
+        if entry.is_symlink() and os.path.commonpath([root, target]) == root and target != root:
+            if not dry_run:
+                entry.unlink()
+            print(f"{'would remove' if dry_run else 'removed'} {entry}")
+        else:
+            print(f"left {entry}")
     return 0
 
 
@@ -322,6 +354,9 @@ def main():
     link = subcommands.add_parser("link")
     link.add_argument("--destination", type=Path, default=Path.home() / ".agents/skills")
     link.add_argument("--dry-run", action="store_true")
+    remove = subcommands.add_parser("unlink")
+    remove.add_argument("--destination", type=Path, default=Path.home() / ".agents/skills")
+    remove.add_argument("--dry-run", action="store_true")
     check = subcommands.add_parser("verify")
     check.add_argument("--cwd", type=Path, default=Path.cwd())
     check.add_argument("--harness", choices=(*HARNESSES, "all"), default="codex")
@@ -335,7 +370,11 @@ def main():
         parser.error(f"no skills found in {source}")
     try:
         if args.command == "link":
-            return sync(catalog, args.destination.expanduser(), args.dry_run)
+            destination = args.destination.expanduser()
+            warn_duplicate_plugin(destination)
+            return sync(catalog, destination, args.dry_run)
+        if args.command == "unlink":
+            return unlink(source / "skills", args.destination.expanduser(), args.dry_run)
         if args.command == "export":
             return export_catalog(source, args.revision, args.destination.expanduser())
         cwd = args.cwd.resolve(strict=True)

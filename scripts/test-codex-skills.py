@@ -20,11 +20,13 @@ class CodexSkillsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
         self.destination = self.temp / "skills"
+        self.home = self.temp / "home"
+        self.home.mkdir()
 
     def run_tool(self, *args):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
-            env=dict(os.environ, PATH=str(self.temp)),
+            env=dict(os.environ, PATH=str(self.temp), HOME=str(self.home)),
             capture_output=True, text=True,
         )
 
@@ -59,6 +61,74 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertIn("conflict", result.stderr)
         self.assertEqual(list(self.destination.iterdir()), [conflict])
         self.assertEqual(conflict.readlink(), missing)
+
+    def unlink(self, *args):
+        return self.run_tool("unlink", "--destination", str(self.destination), *args)
+
+    def test_unlink_removes_only_catalog_symlinks(self):
+        self.assertEqual(self.link().returncode, 0)
+        source = SCRIPT.parents[1] / "skills"
+        catalog_count = len(list(self.destination.iterdir()))
+        real_dir = self.destination / "real-skill"
+        real_dir.mkdir()
+        regular = self.destination / "notes.txt"
+        regular.write_text("keep")
+        elsewhere = self.temp / "elsewhere"
+        elsewhere.mkdir()
+        foreign = self.destination / "foreign"
+        foreign.symlink_to(elsewhere, target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("removed "), catalog_count)
+        self.assertEqual(
+            {p.name for p in self.destination.iterdir()}, {"real-skill", "notes.txt", "foreign"})
+        self.assertTrue(real_dir.is_dir() and regular.read_text() == "keep")
+        self.assertEqual(foreign.readlink(), elsewhere)
+        self.assertEqual(result.stdout.count("left "), 3)
+        self.assertTrue(source.is_dir())
+
+    def test_unlink_dry_run_changes_nothing(self):
+        self.assertEqual(self.link().returncode, 0)
+        before = sorted(p.name for p in self.destination.iterdir())
+        result = self.unlink("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("would remove", result.stdout)
+        self.assertNotIn("removed ", result.stdout)
+        self.assertEqual(sorted(p.name for p in self.destination.iterdir()), before)
+
+    def test_unlink_missing_destination_is_a_no_op(self):
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing to unlink", result.stdout)
+        self.assertFalse(self.destination.exists())
+
+    def plugin_copy(self):
+        (self.home / ".gemini/config/plugins/sassy-dog").mkdir(parents=True)
+
+    def test_link_warns_for_both_agy_destinations_when_plugin_copy_exists(self):
+        self.plugin_copy()
+        for relative in (".agents/skills", ".gemini/config/skills"):
+            destination = self.home / relative
+            result = self.run_tool("link", "--destination", str(destination), "--dry-run")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("appear twice", result.stderr)
+            self.assertIn("plugins.json", result.stderr)
+
+    def test_link_default_destination_warns_and_still_links(self):
+        self.plugin_copy()
+        result = self.run_tool("link")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("appear twice", result.stderr)
+        self.assertTrue((self.home / ".agents/skills").is_dir())
+
+    def test_link_does_not_warn_without_plugin_copy_or_for_other_destinations(self):
+        result = self.run_tool("link", "--destination", str(self.home / ".agents/skills"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("appear twice", result.stderr)
+        self.plugin_copy()
+        result = self.link()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("appear twice", result.stderr)
 
     def test_verify_skips_without_codex(self):
         result = self.run_tool("verify")
