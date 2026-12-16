@@ -107,7 +107,7 @@ untracked and an ignore rule is never edited: both are reported.
 | `absent`, `needs-keys` | the file or some keys are missing | `apply` inserts only the missing keys |
 | `aligned` | all three keys already hold the values | nothing; a repeat is a no-op |
 | `conflict` | a key is present with another value (an explicit choice) | reported, nothing written, no partial insert |
-| `unsupported` | CRLF, flow style, duplicates, quoted values and the other shapes the script header lists | reported with the reason, never rewritten |
+| `unsupported` | any line the script cannot prove ends on its own line (block scalars, multi-line quoted or flow values, tags, anchors, quoted keys, tabs, odd whitespace, CRLF) and the structural shapes the script header lists: duplicates, flow `task:`, dotted keys | reported with the reason, never rewritten |
 | `layer-conflict`, `layer-unreadable` | `.omp/settings.json` or `.claude/settings.json` disagrees or does not parse | reported, nothing written |
 | `blocked` | target `committed`, but an untracked file is ignored by a rule (including this script's own `info/exclude` line from an earlier `local` run) | reported naming the rule, nothing written; `verify` fails too. Remove the rule or choose `local`; the script never edits a rule |
 

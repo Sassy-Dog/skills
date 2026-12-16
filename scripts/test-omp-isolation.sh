@@ -39,16 +39,16 @@
 # omp is never called with anything but `config get`, and no `config set` sentinel
 # exists, in every scenario above).
 #
-# WHAT IT MISSES, named so the header claims no more than the cases prove: a value under
-# `task:` that runs past its line in a form the line check does not name (it names block scalars
-# with a tag, anchor, `- ` or chomping prefix, unclosed single/double quotes and unbalanced flow
-# collections; an exotic multi-line plain scalar is allowed and only its last line is trusted),
-# a real omp
-# (precedence of a project file over a profile value was read in omp's source and never
-# run, docs/HARNESS-PORTABILITY.md #453), YAML the script's line scanner and a real
-# parser would read differently outside the refused shapes (the refusals are the
-# defence, listed in the script header), and a file edited concurrently between the
-# plan-id check and the write (the plan-id narrows the window, it is not a lock).
+# WHAT IT MISSES, named so the header claims no more than the cases prove: validity of the file
+# as YAML and agreement between a real parser and the script's single-line classifier outside
+# the refused shapes (the classifier is default-refuse, so the gap is a shape it ACCEPTS that a
+# parser reads across lines: the committed safe shapes, a nested plain list, `- name: x`
+# items, a value on its own line, `"a \" b"` and a multi-line plain scalar, are byte-compared
+# after apply, and a one-off differential run against a real YAML parser was done outside CI,
+# not committed); a real omp (precedence of a project file over a profile value was read in
+# omp's source and never run, docs/HARNESS-PORTABILITY.md #453); and a file edited
+# concurrently between the plan-id check and the write (the plan-id narrows the window, it
+# is not a lock).
 #
 # MUTATION PROOF. The suite runs once against the script and then against mutated COPIES
 # of it; each mutant must make the suite FAIL, or the check it breaks was vacuous:
@@ -56,13 +56,16 @@
 # layer no longer blocks, M4 a stale plan-id is accepted, M5 a second apply is not a
 # no-op (the aligned state is treated as needing keys), M6 the script runs `omp config
 # set`, M7 the exclude line is appended on every apply, M8 the effective read is
-# reported as runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a block
-# scalar is edited through, M11 a duplicate isolation is accepted, M12 a missing Python 3 is not
-# exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is written through a
-# symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is refused, M18 the open-value check is
-# dropped, M19 a tag or anchor prefix hides a block scalar, M20 an unclosed double quote is accepted,
-# M21 a `- ` prefix hides a block scalar. (A comment-only line cannot open a value under any
-# mutant of the skip, so no mutant is claimed for it; its safe-shape case guards the false refusal.)
+# reported as runtime-confirmed, M9 a local-then-committed switch passes as aligned, M10 a
+# refused line shape is edited through, M11 a duplicate isolation is accepted, M12 a missing
+# Python 3 is not exit 64, M13 and M14 a failed git probe is not exit 2, M15 info/exclude is
+# written through a symlink, M16 verify passes an unconfigured repo, M17 a zero-byte file is
+# refused, M18 the line default arm accepts, M19 the value default arm accepts, M20 an unclosed
+# quote is accepted, M21 `- ` items are refused, M22 text after a closed quote is accepted,
+# M23 text after a closed flow collection is accepted, M24 a `#` inside flow is ignored, M25 a
+# mid-token quote in flow is accepted, M26 a plain value holding `: ` is accepted, M27 the
+# whitespace check is dropped, M28 an indented root is accepted, M29 only lines under `task:`
+# are classified, M30 the '' escape is not honoured, M31 the backslash escape is not honoured.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -257,7 +260,7 @@ D
       novalue)     printf 'task:\n  isolation:\n    enabled:\n' ;;
       seq)         printf -- '- a\n- b\n' ;;
       docmark)     printf -- '---\nui: dark\n' ;;
-      mergekey)    printf 'base: &b\n  x: 1\n<<: *b\n' ;;
+      mergekey)    printf 'ui: dark\n<<: {x: 1}\n' ;;
       bom)         printf '\xef\xbb\xbfui: dark\n' ;;
       badutf8)     printf 'ui: \xff\xfe\n' ;;
       nested)      printf 'task:\n  isolation:\n    enabled:\n      deep: 1\n' ;;
@@ -266,8 +269,42 @@ D
       taskvalue)   printf 'task: null\n' ;;
       taskseq)     printf 'task:\n  - a\n' ;;
       isodotted)   printf 'task:\n  isolation.enabled: true\n' ;;
-      oddtop)      printf '"quoted key": 1\n' ;;
+      oddtop)      printf 'my key: 1\n' ;;
       dedent)      printf 'task:\n    isolation:\n        enabled: true\n  stray: 1\n' ;;
+      anchkey)     printf 'task:\n  other:\n    &k key: |\n      text\n      # lit\n' ;;
+      tagkey)      printf 'task:\n  other:\n    !!str key: |\n      text\n      # lit\n' ;;
+      colonkey)    printf 'task:\n  other:\n    a:b: |\n      text\n      # lit\n' ;;
+      dashkey)     printf 'task:\n  other:\n    -foo: |\n      text\n      # lit\n' ;;
+      qmarkkey)    printf 'task:\n  other:\n    ?foo: |\n      text\n      # lit\n' ;;
+      explicitkey) printf 'task:\n  other:\n    ? key\n    : |\n      text\n      # lit\n' ;;
+      barecomplex) printf 'task:\n  other:\n    ? |\n      text\n      # lit\n' ;;
+      pctkey)      printf 'task:\n  other:\n    %%k: |\n      text\n      # lit\n' ;;
+      dqkeyesc)    printf 'task:\n  other:\n    "a\\"b": |\n      text\n      # lit\n' ;;
+      sqkeydbl)    printf "task:\n  other:\n    'it''s': |\n      text\n      # lit\n" ;;
+      qkeyspace)   printf 'task:\n  other:\n    "k" : |\n      text\n      # lit\n' ;;
+      flowkey)     printf 'task:\n  other:\n    [a]: |\n      text\n      # lit\n' ;;
+      tabsep)      printf 'task:\n  other:\n    note:\t|\n      text\n      # lit\n' ;;
+      listanch)    printf 'task:\n  other:\n    - &a key: |\n        text\n        # lit\n' ;;
+      aliaskey)    printf 'task:\n  base: &a k\n  other:\n    *a : |\n      text\n      # lit\n' ;;
+      isonest)     printf 'task:\n  isolation:\n    enabled: true\n    extra:\n      &k key: |\n        text\n        # lit\n' ;;
+      anchkeydq)   printf 'task:\n  other:\n    &k key: "first\n      # second"\n' ;;
+      colonkeydq)  printf 'task:\n  other:\n    a:b: "first\n      # second"\n' ;;
+      tabsepdq)    printf 'task:\n  other:\n    note:\t"first\n      # second"\n' ;;
+      dqescopen)   printf 'task:\n  note: "a \\"\n    # b"\n' ;;
+      sqescopen)   printf "task:\n  note: 'it''s\n    # b'\n" ;;
+      ownblock)    printf 'task:\n  note:\n    |\n    text\n    # lit\n' ;;
+      flowhash)    printf 'task:\n  note: [a,# ]\n    b]\n' ;;
+      flowquote)   printf 'task:\n  note: [a",["]\n    # x"]]\n' ;;
+      plaincolon)  printf 'task:\n  other:\n    a: b: |\n      text\n' ;;
+      topdq)       printf 'note: "first\ntask:\n  other: 1\n# end"\n' ;;
+      otherdq)     printf 'other:\n  note: "first\ntask:\n  x: 1\n# end"\n' ;;
+      topblock)    printf 'note: |\n  text' ;;
+      nbsp)        printf 'task:\n  other:\n    \302\240#k: |\n      text\n      # lit\n' ;;
+      nel)         printf 'task:\n  other:\n    k: |\302\205      text\n      # lit\n' ;;
+      linesep)     printf 'task:\n  other:\n    k: x\342\200\250    # lit\n' ;;
+      tabcomment)  printf 'task:\n  note:\n    just text\n    \t# c\n' ;;
+      indentroot)  printf '  ui: dark\n  task:\n    other: 1\n' ;;
+      hiddeniso)   printf 'task:\n  other:\n    a:b: "x\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n  # y"\n' ;;
     esac >"$r/.omp/config.yml"
     before="$(cksum <"$r/.omp/config.yml")"
     run "$r" plan --repo "$r"
@@ -275,6 +312,8 @@ D
     run "$r" apply --repo "$r" --plan-id anything
     check "$case_name: apply refuses (exit 4)" test "$RC" = 4
     check "$case_name: file byte-identical" test "$(cksum <"$r/.omp/config.yml")" = "$before"
+    OMP_BIN="$SCRATCH/no-such-omp" run "$r" verify --repo "$r"
+    check "$case_name: verify does not pass, configured=false" test "$RC" = 1 -a "$(printf '%s' "$OUT" | j 'd["configured"]')" = False
   done <<'CASES'
 crlf
 tab
@@ -307,29 +346,80 @@ taskseq
 isodotted
 oddtop
 dedent
+anchkey
+tagkey
+colonkey
+dashkey
+qmarkkey
+explicitkey
+barecomplex
+pctkey
+dqkeyesc
+sqkeydbl
+qkeyspace
+flowkey
+tabsep
+listanch
+aliaskey
+isonest
+anchkeydq
+colonkeydq
+tabsepdq
+dqescopen
+sqescopen
+ownblock
+flowhash
+flowquote
+plaincolon
+topdq
+otherdq
+topblock
+nbsp
+nel
+linesep
+tabcomment
+indentroot
+hiddeniso
 CASES
 
   echo "--- shapes that look risky but are safe to edit"
+  ISO2=$'  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n'
   i=0
   while IFS= read -r case_name; do
     i=$((i + 1))
     r="$(new_repo "safe$i")"
     mkdir -p "$r/.omp"
+    tailc=""
     case "$case_name" in
       commentonly) printf 'task:\n  # note: |\n  other: 1\n' ;;
       closeddq)    printf 'task:\n  note: "a # b: |"\n' ;;
       closedsq)    printf "task:\n  note: 'it''s |'\n" ;;
+      dqesc)       printf 'task:\n  note: "a \\" b" # c\n' ;;
       flowclosed)  printf 'task:\n  tags: [a, "b]"]\n  m: {x: 1}\n' ;;
       plainmulti)  printf 'task:\n  note: first\n    second\n' ;;
+      plainlist)   printf 'task:\n  agents:\n    - explore\n    - "plan"\n    -\n      name: x/y:z\n' ;;
+      seqmap)      printf 'task:\n  agents:\n    - name: a\n      tags: [1, 2] # c\n' ;;
+      ownline)     printf 'task:\n  note:\n    just text # c\n' ;;
+      trailing)    printf 'task:\n  note: first\n    second\n'; tailc=$'  # tail\n\n' ;;
     esac >"$r/.omp/config.yml"
+    before="$(cat "$r/.omp/config.yml"; printf x)"; before="${before%x}"
+    printf '%s' "$tailc" >>"$r/.omp/config.yml"
     run "$r" plan --repo "$r"
     check "$case_name: still editable (needs-keys)" test "$(printf '%s' "$OUT" | j 'd["state"]')" = needs-keys
+    id="$(plan_id)"
+    run "$r" apply --repo "$r" --plan-id "$id"
+    check "$case_name: every original line intact, the keys after the last content line" test "$(cat "$r/.omp/config.yml"; printf x)" = "${before}${ISO2}${tailc}x"
   done <<'SAFE'
 commentonly
 closeddq
 closedsq
+dqesc
 flowclosed
 plainmulti
+plainlist
+seqmap
+ownline
+trailing
 SAFE
 
   r="$(new_repo symfile)"
@@ -582,12 +672,26 @@ mutant "M16 verify ignores configured" 'ok = configured and eff != "differs"' 'o
 mutant "M17 empty file refused" '    if text == "":
         lines = []' '    if text == "":
         raise Unsupported("empty")'
-mutant "M18 value check dropped" '        why = open_value(lines[k]) if content(lines[k]) else None' '        why = None'
-mutant "M19 tag/anchor prefix not stripped" '        m = PROP_RE.match(v)
-        if not m or m.end() == 0:' '        m = None
-        if not m or m.end() == 0:'
-mutant "M20 unclosed double quote accepted" '        return "a double-quoted value that does not close on its line"' '        return None'
-mutant "M21 list-item prefix not stripped" '    while t.startswith("- ") or t == "-":' '    while False:'
+mutant "M18 a line the classifier cannot name is accepted" '    if not plain_first(t):
+        return "a line that starts with' '    if False:
+        return "a line that starts with'
+mutant "M19 a value the classifier cannot name is accepted" '    if not plain_first(v):
+        return "a value that starts with' '    if False:
+        return "a value that starts with'
+mutant "M20 unclosed quote accepted" '            return "a quoted value that does not close on its line"' '            return None'
+mutant "M21 a list item is refused" '    while t == "-" or t.startswith("- "):' '    while False:'
+mutant "M22 text after a closed quoted scalar accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed quoted scalar' '        return None if True else "text after a closed quoted scalar'
+mutant "M23 text after a closed flow collection accepted" '        return None if tail_ok(v[j + 1:]) else "text after a closed flow collection"' '        return None if True else "text after a closed flow collection"'
+mutant "M24 a # inside a flow collection is ignored" '        elif ch == "#":
+            return -1' '        elif False:
+            return -1'
+mutant "M25 a quote that does not start a flow token is accepted" '            if before[-1:] not in ("[", "{", ",") and not (before[-1:] == ":" and s[i - 1] == " "):' '            if False:'
+mutant "M26 a plain value holding a mapping separator is accepted" '            return "a plain value that holds `: `"' '            return None'
+mutant "M27 the whitespace check is dropped" '    if odd:' '    if False:'
+mutant "M28 an indented root mapping is accepted" '        if indent_of(ln) > 0 and not tops:' '        if False:'
+mutant "M29 only lines under task are classified" '        why = line_shape(ln)' '        why = line_shape(ln) if tops and tops[-1][1] == "task" else None'
+mutant "M30 a single-quote escape is not honoured" '            if q == "'"'"'" and s[i + 1:i + 2] == "'"'"'":' '            if False:'
+mutant "M31 a double-quote escape is not honoured" '        if q == '"'"'"'"'"' and s[i] == "\\":' '        if False:'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"'
 
 mut_fail=$FAIL

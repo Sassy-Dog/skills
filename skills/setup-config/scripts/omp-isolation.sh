@@ -30,17 +30,28 @@
 # variable is a test seam: OMP_ISOLATION_OMP_BIN names the executable to read with
 # (default `omp`, looked up on PATH).
 #
-# THE FILE SHAPE IT WILL EDIT, and everything else it refuses rather than guesses
-# (state `unsupported`, nothing written): UTF-8, LF line endings, no tabs in indentation,
-# block-style mappings with space indentation, no top-level sequence, no document
-# markers, no `<<` merge key, no dotted `task.*` key, `task:` and `isolation:` as bare
-# block mappings (no flow `{}`, no value on the key line), no duplicate of `task`,
-# `isolation`, `enabled`, `apply` or `merge`, no value under `task:` that can run past its own line
-# (checked line by line, comment-only lines skipped, after any `- `, `!tag` or `&anchor`: a `|` or
-# `>` block scalar with any chomping or indent indicator, a quoted scalar that does not close on
-# its line, a `[`/`{` flow collection that does not balance on its line; a multi-line PLAIN scalar
-# is allowed, since its continuation lines are content lines and insertion falls after the last),
-# and the three values spelled `true` /
+# THE FILE SHAPE IT WILL EDIT, and everything else it refuses rather than guesses (state
+# `unsupported`, nothing written). The proof it relies on: EVERY content line of the WHOLE file
+# (not only `task:`) must be one of a short list of single-line shapes, and a line nobody named
+# is refused, never accepted by default. After any `- ` item markers a line is blank, a
+# comment, `key:` or `key: VALUE` with a PLAIN key (first `:` followed by a space or the line
+# end), or a VALUE alone (which is also what a continuation of a multi-line plain scalar looks
+# like). A PLAIN token does not start with one of `? : , [ ] { } # & * ! | > ' " % @` and a `-`
+# only when a non-blank follows; a plain value holding `: ` is refused. A QUOTED value
+# ("..." with backslash escapes, '...' with the '' escape) must close on its line, followed by
+# nothing or blanks and a comment. A FLOW value ([...] or {...}) must balance on its line, hold
+# no `#` outside quotes and no quote except at a token start (after `[`, `{`, `,` or `: `),
+# followed likewise by nothing or a comment. Hence refused ON PURPOSE, wherever they sit: any
+# block scalar (`|`, `>`), any multi-line quoted or flow value, any tag, anchor or alias, any
+# quoted or complex key, a tab anywhere, any whitespace character other than space and LF
+# (NBSP, NEL, U+2028 and the rest: a YAML parser reads some as content or as a line break
+# where this script reads blank), CR, NUL, a BOM, an indented first content line, a document
+# marker, a top-level sequence, a `<<` merge key, a dotted `task.*` key. What it does NOT prove:
+# that the file is valid YAML, or that a parser agrees with this line reading outside those
+# shapes (an exotic multi-line plain scalar passes line by line, and insertion lands after its
+# last line). The structural rules then apply: `task:` and `isolation:` as bare block
+# mappings (no flow `{}`, no value on the key line), no duplicate of `task`,
+# `isolation`, `enabled`, `apply` or `merge`, # and the three values spelled `true` /
 # `false` / `patch|branch` (a trailing ` # comment` is fine). Unrelated keys, comments
 # and blank lines are kept byte for byte; only missing keys are inserted. A key that is
 # present with a DIFFERENT value is a `conflict`: the explicit choice is the operator's,
@@ -73,71 +84,118 @@ import difflib
 DESIRED = (("enabled", "true"), ("apply", "false"), ("merge", "patch"))
 ALLOWED = {"enabled": ("true", "false"), "apply": ("true", "false"), "merge": ("patch", "branch")}
 REL = ".omp/config.yml"
-PROP_RE = re.compile(r"^(?:![^\s]*|[&][^\s]+)\s*")
-KEYVAL_RE = re.compile(r"^(?:[^\s\"'\[\]{}#|>&*!%@`,?-][^:]*?|\"[^\"]*\"|'[^']*'):(?:[ ]+(.*))?$")
+PLAIN_BAD_FIRST = "?:,[]{}#&*!|>'\"%@`"
 
 
-def open_value(line):
-    """Reason the value on this (non-comment) line may continue past it, else None. Only the
-    forms that make an inserted line land INSIDE a value are named: a block scalar (any tag,
-    anchor, chomping or list-item prefix), a quoted scalar that does not close on the line, and
-    a flow collection whose brackets do not balance on the line. A multi-line plain scalar is
-    not refused: its continuation lines are content lines, so insertion falls after the last."""
-    t = line.strip()
-    while t.startswith("- ") or t == "-":
-        t = t[1:].strip()
-    m = KEYVAL_RE.match(t)
-    v = (m.group(1) or "") if m else t
-    v = v.strip()
-    while True:
-        m = PROP_RE.match(v)
-        if not m or m.end() == 0:
-            break
-        v = v[m.end():]
-    if not v:
-        return None
-    c = v[0]
-    if c in "|>":
-        return "a block scalar"
-    if c == '"':
-        i = 1
-        while i < len(v):
-            if v[i] == "\\":
+def plain_first(s):
+    """True when s starts a plain scalar: not a YAML indicator, and a `-` only when a
+    non-blank follows it (`-1`, never the `- ` sequence marker)."""
+    if not s or s[0] in " \t" or s[0] in PLAIN_BAD_FIRST:
+        return False
+    return s[0] != "-" or (len(s) > 1 and s[1] not in " \t")
+
+
+def quote_end(s):
+    """Index of the quote closing the quoted scalar that opens at s[0], or -1."""
+    q, i = s[0], 1
+    while i < len(s):
+        if q == '"' and s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == q:
+            if q == "'" and s[i + 1:i + 2] == "'":
                 i += 2
                 continue
-            if v[i] == '"':
-                return None
-            i += 1
-        return "a double-quoted value that does not close on its line"
-    if c == "'":
-        i = 1
-        while i < len(v):
-            if v[i] == "'":
-                if v[i + 1:i + 2] == "'":
-                    i += 2
-                    continue
-                return None
-            i += 1
-        return "a single-quoted value that does not close on its line"
+            return i
+        i += 1
+    return -1
+
+
+def flow_end(s):
+    """Index of the bracket closing the flow collection that opens at s[0], or -1 when it
+    does not close on this line, holds a `#` outside quotes (a parser may read it as a comment
+    that hides the closer) or holds a quote that is not a token start."""
+    depth, i = 0, 0
+    while i < len(s):
+        ch = s[i]
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        elif ch in "\"'":
+            before = s[:i].rstrip(" ")
+            if before[-1:] not in ("[", "{", ",") and not (before[-1:] == ":" and s[i - 1] == " "):
+                return -1
+            j = quote_end(s[i:])
+            if j < 0:
+                return -1
+            i += j
+        elif ch == "#":
+            return -1
+        i += 1
+    return -1
+
+
+def tail_ok(rest):
+    """What may follow a closed value on its line: nothing, or blanks and then a comment."""
+    r = rest.lstrip(" ")
+    return r == "" or (r.startswith("#") and rest.startswith(" "))
+
+
+def value_shape(v):
+    """None when v provably ends on this line (empty, comment, plain, closed quoted scalar,
+    closed flow collection); otherwise the reason. Everything unnamed is refused."""
+    if v == "" or v.startswith("#"):
+        return None
+    c = v[0]
+    if c in "\"'":
+        j = quote_end(v)
+        if j < 0:
+            return "a quoted value that does not close on its line"
+        return None if tail_ok(v[j + 1:]) else "text after a closed quoted scalar (a quoted key, or trailing text)"
     if c in "[{":
-        depth, q, i = 0, "", 0
-        while i < len(v):
-            ch = v[i]
-            if q:
-                if ch == "\\" and q == '"':
-                    i += 1
-                elif ch == q:
-                    q = ""
-            elif ch in "\"'":
-                q = ch
-            elif ch in "[{":
-                depth += 1
-            elif ch in "]}":
-                depth -= 1
-            i += 1
-        if depth > 0 or q:
-            return "a flow collection that does not close on its line"
+        j = flow_end(v)
+        if j < 0:
+            return "a flow collection that this script cannot prove closes on its line"
+        return None if tail_ok(v[j + 1:]) else "text after a closed flow collection"
+    if not plain_first(v):
+        return "a value that starts with `%s`" % c
+    i = 1
+    while i < len(v):
+        if v[i] == "#" and v[i - 1] == " ":
+            return None
+        if v[i] == ":" and v[i + 1:i + 2] in ("", " "):
+            return "a plain value that holds `: `"
+        i += 1
     return None
+
+
+def line_shape(line):
+    """None when this content line is one of the single-line shapes the script can prove:
+    after any `- ` markers, `key:` / `key: VALUE` with a plain key, or a VALUE alone (which is
+    also what a continuation line of a multi-line plain scalar looks like). Otherwise the reason.
+    The default arm refuses: a shape nobody named is unsupported, never edited."""
+    t = line.strip(" ")
+    while t == "-" or t.startswith("- "):
+        t = t[1:].lstrip(" ")
+    if t == "" or t.startswith("#"):
+        return None
+    if t[0] in "\"'[{":
+        return value_shape(t)
+    if not plain_first(t):
+        return "a line that starts with `%s`" % t[0]
+    i = 1
+    while i < len(t):
+        if t[i] == "#" and t[i - 1] == " ":
+            return None
+        if t[i] == ":" and t[i + 1:i + 2] in ("", " "):
+            return value_shape(t[i + 1:].lstrip(" "))
+        i += 1
+    return None
+
+
 KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ ]+(.*))?$")
 
 
@@ -214,6 +272,10 @@ def analyze(text):
         raise Unsupported("the file has CR characters (CRLF line endings)")
     if "\x00" in text:
         raise Unsupported("the file contains a NUL byte")
+    odd = [ch for ch in text if ch.isspace() and ch not in " \n\r"]
+    if odd:
+        raise Unsupported("the file contains U+%04X, which a YAML parser reads as content or as a line "
+                          "break and this script would read as blank" % ord(odd[0]))
     final_nl = text.endswith("\n")
     lines = text.split("\n")
     if final_nl:
@@ -224,8 +286,12 @@ def analyze(text):
     for i, ln in enumerate(lines):
         if not content(ln):
             continue
-        if ln[: len(ln) - len(ln.lstrip(" \t"))].find("\t") >= 0:
-            raise Unsupported("line %d is indented with a tab" % (i + 1))
+        if indent_of(ln) > 0 and not tops:
+            raise Unsupported("line %d is indented before any top-level key" % (i + 1))
+        why = line_shape(ln)
+        if why:
+            raise Unsupported("line %d holds %s; this script edits only a file whose every line it "
+                              "can prove ends on that line" % (i + 1, why))
         if indent_of(ln) == 0:
             if ln.startswith("---") or ln.startswith("..."):
                 raise Unsupported("line %d is a YAML document marker" % (i + 1))
@@ -252,11 +318,6 @@ def analyze(text):
     if strip_comment(tval) != "":
         raise Unsupported("`task:` carries a value on its own line")
     tend = block_end(lines, ti, 0, len(lines))
-    for k in range(ti + 1, tend):
-        why = open_value(lines[k]) if content(lines[k]) else None
-        if why:
-            raise Unsupported("line %d under `task:` holds %s; keys inserted after it could land inside "
-                              "the value and change it" % (k + 1, why))
     tcont = [k for k in range(ti + 1, tend) if content(lines[k])]
     if not tcont:
         new = lines[: ti + 1] + ["  isolation:"] + ["    %s: %s" % kv for kv in DESIRED] + lines[ti + 1 :]
