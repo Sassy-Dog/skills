@@ -155,7 +155,7 @@ They must read `true`, `false` and `patch`. An unset `merge` reads `patch`. Anyt
 - `apply: false` keeps the worker's change out of the parent checkout. `apply: true` patches the parent, so a worker that already pushed leaves the same change twice.
 - `merge: patch` is pinned because `merge: branch` with `apply: false` leaves a local `omp/task/<Name>` ref in the parent that nothing removes, and the branch/`HEAD`/status comparison in step 4 does not see it.
 - `omp config get` reflects the profile, `PI_CONFIG_FILES`, and a project `.omp/config.yml`, `.omp/settings.json` or `.claude/settings.json`. It does **not** reflect a `--config` overlay, so settings supplied only that way never pass this step. A committed project `.omp/config.yml` is the route that needs no profile write.
-- Never run `omp config set`, and never change the operator's profile to make this step pass. Report what failed and what a consumer repo could commit instead.
+- Never run `omp config set`, and never change the operator's profile to make this step pass. Report what failed and what a consumer repo could commit instead: `setup-config` offers exactly that project file (`skills/setup-config/references/isolation-settings.md`), and this step still confirms it at run time.
 
 ## 2. Probe one worker (omp)
 

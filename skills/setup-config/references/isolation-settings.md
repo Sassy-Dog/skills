@@ -1,0 +1,116 @@
+# Project-local parallel isolation — the offer and the per-harness table
+
+Read this when `SKILL.md` reaches the isolation step (every mode that writes config, direct or
+under `setup-repo`). It is the **one home** for which harness has a project-local isolation setting,
+what the plan says for each, and how the omp file is written. The runtime contract (what
+`take-it` and `dispatch-ready` confirm before a parallel dispatch, and the serial fallback) stays in
+`skills/take-it/references/isolation-confirmation.md`; this doc never restates it and changes none of it.
+
+> **Path resolution.** `${CLAUDE_PLUGIN_ROOT}` is substituted into `SKILL.md` at load time only — **not** into this file (reference docs are read raw), and it is **not** an environment variable in the shell. Before running anything below, set `PLUGIN_ROOT` to the plugin root's absolute path: take the announced `Base directory for this skill` (Claude Code) or the `[Skill file: ...]` / `[Skill directory: ...]` line printed when this doc is read (omp) and cut it at `/skills/setup-config`. What comes before the cut is the plugin root. Do not search for it. Every command below quotes `"$PLUGIN_ROOT/..."`, so an unset value fails loudly with a 127 rather than resolving against `/`.
+
+## Why this is a setup choice and not a dispatch step
+
+On omp, isolation is a **setting that defaults to off**, so a configured repo can have free
+dispatch slots and still run one supervised worker per tick. Dispatch correctly refuses to enable
+anything itself. The missing step is a repository-level choice made once, at setup, with the
+trade-off visible. Setting it up **configures** the repo; only `take-it`'s and `dispatch-ready`'s own
+probe, checkout guard and after-batch check ever **confirm** isolation at run time. Never infer
+confirmation from the setting, and never infer isolation from free capacity.
+
+## The per-harness table
+
+Project-local means a file in the repo, committed or kept repo-local. A profile or home-directory
+setting is never written by this plugin: where it is the only route, the plan names it as an
+**operator step**. Evidence is this repo's own docs; nothing here is a harness key that those docs do
+not already cite.
+
+| Harness | Project-local isolation setting | Evidence | What the plan says |
+| --- | --- | --- | --- |
+| **Claude Code** | None needed. Isolation is the per-call `isolation: "worktree"` parameter on the `Agent` tool. | `isolation-confirmation.md` §0 ("that parameter is the confirmation") | `Claude Code: nothing to configure; isolation is requested per dispatch call.` |
+| **omp** | **Yes: `<repo>/.omp/config.yml`**, three keys under `task.isolation`. `omp config get` reflects it. | `isolation-confirmation.md` step 1; `docs/HARNESS-PORTABILITY.md`, "Isolation settings sources (#453)": the `omp config get` table and run P1 (a committed `.omp/config.yml` drove an untouched-parent run) | The offer below (the only harness with a write). |
+| **Codex** | None evidenced. Parallel isolation is unconfirmed, so dispatch is supervised serial. | `isolation-confirmation.md` §0 and "Fail closed" | `Codex: nothing configured; parallel isolation is unconfirmed, so dispatch stays serial.` |
+| **Antigravity CLI (`agy`)** | None. `Workspace: "share"` or `"branch"` is a per-call parameter; each dispatch is confirmed with one read-only probe. | `isolation-confirmation.md`, "Antigravity CLI (`agy`)" | `Antigravity CLI: nothing to configure; isolation is requested per call and probed at dispatch.` |
+| **Pi (`pi`)** | None. Pi has no subagent tool and no worktree isolation of its own, so dispatch is serial. | `isolation-confirmation.md` §0 and its Pi binding; `docs/HARNESS-PORTABILITY.md` | `Pi: nothing to configure; no isolation exists, dispatch stays serial.` |
+| **OpenClaw** | None evidenced. `sessions_spawn` can request `worktree: true` per call, but nothing here can confirm it without a model call, and no project-local layer for it is cited. | `isolation-confirmation.md` §0; `docs/HARNESS-PORTABILITY.md`, OpenClaw "Worker dispatch and isolation" | `OpenClaw: nothing configured; a per-call worktree request cannot be confirmed without a model call, so dispatch stays serial.` |
+| **Hermes Agent** | None evidenced project-local (no project config layer was examined). `delegation.worktree_isolation` lives in the operator's own `~/.hermes/config.yaml` (profile scope), is off by default and cannot be confirmed without a model call. A repo's own `.agents/skills` loading is a different thing and is no route. | `isolation-confirmation.md` §0 and its Hermes binding; `docs/HARNESS-PORTABILITY.md`, Hermes "Worker dispatch and isolation" and "Project-local discovery is not a route" | `Hermes Agent: nothing written. delegation.worktree_isolation is a profile-scope setting; enabling it is an operator step in your own Hermes config, and dispatch stays serial because it cannot be confirmed.` |
+
+A harness is a row to **render**, never a row to extend by guess: adding a project-local write for
+another harness needs the same kind of cited evidence omp has, in `docs/HARNESS-PORTABILITY.md`,
+first.
+
+## The offer (omp)
+
+Shown once in the plan, in every mode that writes config, whether `setup-config` runs directly or
+under `setup-repo`. A dispatch tick never reaches this step and never enables anything.
+
+1. **Decide the default.** Recommend **Yes** when `command -v omp` succeeds or the repo already has
+   a `.omp/` directory. Otherwise the default is **No** and the plan says omp was not found; the
+   user may still opt in (the file then helps whoever runs omp on this repo). Either way nothing
+   outside the repo is read for this, and nothing under a home directory is written, declined or not.
+2. **Plan, read-only.** Pass the tracking target (below):
+
+   ```bash
+   bash "$PLUGIN_ROOT/skills/setup-config/scripts/omp-isolation.sh" plan --repo "$PWD" --tracking local|committed
+   ```
+
+3. **Print the plan lines** (one block, never repeated per generator): the recommendation and its
+   default; the three keys; the **effect on other isolated tasks** (next section); the tracking
+   choice; the `diff` the script printed; the one line each for the other six harnesses from the
+   table; and, when omp is present, the effective values the plan read (`omp config get`, which
+   calls no model) beside what the file would set.
+4. **On approval** run `apply` with the previewed `plan_id`; on a decline run nothing. A declined
+   offer is not persisted, so a later refresh proposes it again; the way to record "no" durably is
+   an explicit `task.isolation.enabled: false` of the operator's own, which the script reports as
+   a `conflict` and never changes.
+5. **Verify and report** with `verify`: `configured` (the file carries the three keys),
+   `effective` (what `omp config get` reported: `matches`, `differs` or `unread`) and the fixed
+   word `runtime: unconfirmed`. A passing `verify` is configured, never runtime-confirmed.
+
+```bash
+bash "$PLUGIN_ROOT/skills/setup-config/scripts/omp-isolation.sh" apply  --repo "$PWD" --plan-id ID --tracking local|committed
+bash "$PLUGIN_ROOT/skills/setup-config/scripts/omp-isolation.sh" verify --repo "$PWD" --tracking local|committed
+```
+
+What is written, and nothing else (the script header owns the file rules):
+
+```yaml
+task:
+  isolation:
+    enabled: true
+    apply: false
+    merge: patch
+```
+
+### Effect on other isolated tasks (shown in the plan)
+
+`enabled` lets a task call request an isolated checkout. `apply: false` stops omp applying a worker's
+already-pushed patch to the coordinator checkout a second time, and the same setting governs **every**
+isolated task in this project: any other isolated task's edits are captured as a patch under omp's
+temporary directory and are not applied, so that work must be preserved or integrated on purpose.
+`merge: patch` avoids leaving local task branches. Measured behaviour is in `docs/HARNESS-PORTABILITY.md`,
+"Isolation checks (#426)" and "(#453)"; the plan quotes none of it.
+
+### Tracking
+
+The file is tracked by default (`committed`) so every clone of the repo carries the choice. In a public
+repo the user chooses `local` or `committed` once, for `settings.json` and hooks, under `SKILL.md`'s
+"Tracking choice in the plan"; reuse that target for this file rather than asking again. `local` adds one
+`/.omp/config.yml` line to the repo's own `info/exclude` (never a shared `.gitignore`, never a profile)
+and a checkout elsewhere then lacks the file. `omp config get` reflecting an **untracked** project
+file was not run (`#453` ran the committed form), so `verify` is what tells you. A tracked file is never
+untracked and an ignore rule is never edited: both are reported.
+
+### States the plan can report
+
+| `state` | Meaning | What happens |
+| --- | --- | --- |
+| `absent`, `needs-keys` | the file or some keys are missing | `apply` inserts only the missing keys |
+| `aligned` | all three keys already hold the values | nothing; a repeat is a no-op |
+| `conflict` | a key is present with another value (an explicit choice) | reported, nothing written, no partial insert |
+| `unsupported` | any line the script cannot prove ends on its own line (block scalars, quoted or flow values that do not close on their line, a tag, anchor, alias or quoted key at the start of a line, list item or value, tabs, odd whitespace, CRLF) and the structural shapes the script header lists: duplicates, flow `task:`, dotted keys | reported with the reason, never rewritten |
+| `layer-conflict`, `layer-unreadable` | `.omp/settings.json` or `.claude/settings.json` disagrees or does not parse | reported, nothing written |
+| `blocked` | target `committed`, but an untracked file is ignored by a rule (including this script's own `info/exclude` line from an earlier `local` run) | reported naming the rule, nothing written; `verify` fails too. Remove the rule or choose `local`; the script never edits a rule |
+
+Profile, `PI_CONFIG_FILES` and a `--config` overlay are outside the repo: they show up only in the
+effective reads, are never edited, and an effective value that differs after a write is reported, not
+fixed.

@@ -289,7 +289,7 @@ checks do not certify live dispatch, merge, or reviewer orchestration.
 | `sassy-dog` | `assess-it` | Multi-agent repository audit → deduped, PR-sized GitHub Issues under a tracking Epic |
 | `sassy-dog` | `recap` | Session wrap-up report — work completed, what surfaced, issues to file, immediate next steps |
 | `sassy-dog` | `setup-repo` | Orchestrator: owns the broad "set up this repo" intent — runs `setup-config` → `setup-hooks` → `setup-deps` strictly in sequence behind one combined plan gate, and reports what ran, what was skipped, and why |
-| `sassy-dog` | `setup-config` | Generator/refresher: writes and re-syncs a repo's `.claude/sassy-dog/*.md` workflow-skill config plus its `.claude/settings.json` plugin declaration |
+| `sassy-dog` | `setup-config` | Generator/refresher: writes and re-syncs a repo's `.claude/sassy-dog/*.md` workflow-skill config plus its `.claude/settings.json` plugin declaration and, on opt-in, the omp isolation keys in `.omp/config.yml` (plus one `.git/info/exclude` line under tracking `local`) |
 | `sassy-dog` | `setup-hooks` | Generator/refresher: renders a repo's Claude Code hooks (`.claude/hooks/sassydog-*.sh` + `.claude/settings.json` wiring, or `settings.local.json` in a public repo) — a stack-specific format-on-edit/lint dispatcher from detection, plus an always-on stray-artifact guard that keeps throwaway binaries out of the repo root; re-runnable as the stack evolves |
 | `sassy-dog` | `setup-deps` | Generator/refresher: renders a repo's `.github/dependabot.yml` (grouped, per detected ecosystem) plus its dependency automation workflows — auto-merge, `bun.lock` sync, pod lockfile sync, the monthly `deps-cadence` lockfile refresh, and (opt-in) a codegen workflow that regenerates committed generated code on the refresh PR — from stack detection; re-runnable as the stack evolves |
 | `sassy-dog` | `github-issues` | Issue/board reads, stale-issue detection, idempotent dedupe-then-file issue creation |
@@ -410,7 +410,8 @@ The dispatch family's parallel/review/merge flow is not certified on omp: it con
 Agent-tool fan-out (row 1), worktree isolation (row 3) and skill delegation (row 4).
 Parallel dispatch still requires `task.isolation.enabled: true`,
 `task.isolation.apply: false` and `task.isolation.merge: patch`, verified by settings reads,
-an isolated probe and an after-batch check. The plugin does not write operator profiles.
+an isolated probe and an after-batch check. The plugin does not write operator profiles; `setup-config` can offer the three settings in the repo's own `.omp/config.yml`, and it says for every other harness why nothing is configured
+([per-harness table](skills/setup-config/references/isolation-settings.md#the-per-harness-table)). A configured setting is not runtime-confirmed.
 
 **Disabled isolation no longer means a stalled Ready queue.** `dispatch-ready` can run one
 eligible independent issue synchronously per tick, including an eligible recovery before its

@@ -8,7 +8,7 @@ description: >
   the workflow config", "migrate this repo to config-based workflow skills", "move the workflow
   skills to config", "adopt the legacy hand-written workflow skills", or "declare the sassy-dog
   plugin in this repo's settings". Writes and re-syncs a repo's `.claude/sassy-dog/*.md` workflow
-  config plus its `.claude/settings.json` marketplace + plugin declaration, and migrates repos
+  config plus its `.claude/settings.json` marketplace + plugin declaration (and, on opt-in, the omp isolation keys in `.omp/config.yml`, plus one `.git/info/exclude` line under tracking `local`), and migrates repos
   still carrying older generated skills under `.claude/skills/`. Run from inside the target
   repository.
 ---
@@ -350,6 +350,20 @@ non-owned hook under `hooks/` is reported, not re-included.
 The user may decline and keep the files tracked; that is recorded in the report.
 Visibility is never written to config and never feeds `review_site:`.
 
+### Parallel isolation in the plan (every mode that writes config)
+
+**One more plan item, owned by `references/isolation-settings.md` and `scripts/omp-isolation.sh`:**
+offer the project-local omp parallel-isolation settings in `.omp/config.yml`, recommended **Yes** for
+an omp setup, with the trade-off for other isolated tasks, the tracking choice and the exact diff
+shown before anything is written. Read that reference when you reach this step: it holds the
+per-harness table (the one home for which harness has a project-local setting and what the plan says
+for each of the others), the offer, the report states and the tracking rules. Direct and umbrella
+(`setup-repo`) runs print the same single block. Never edit an operator's profile, never run
+`omp config set`, never enable anything from a dispatch tick, and never call a model: the script
+reads `omp config get` only. Declined, omp absent, a conflicting explicit value or a file the script
+cannot parse with certainty all write nothing. A configured setting is **not** runtime-confirmed:
+`take-it` and `dispatch-ready` keep their probe, checkout guard and serial fallback unchanged.
+
 ## Phase 7 — verify
 
 1. Every written `.claude/sassy-dog/*.md` parses: `---` on line 1, valid YAML frontmatter, `##`
@@ -392,7 +406,8 @@ Visibility is never written to config and never feeds `review_site:`.
    still exists.
 4. Remind: config is read at skill invocation, so it takes effect immediately — no session restart
    needed, unlike the old generated skills.
-5. Suggest a first run: `plate it`, then `send it` on a trivial branch.
+5. If the isolation offer was approved, run its `verify` (`references/isolation-settings.md`) and report `configured`, the effective reads and `runtime: unconfirmed` separately.
+6. Suggest a first run: `plate it`, then `send it` on a trivial branch.
 
 ## Guardrails
 
