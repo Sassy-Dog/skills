@@ -146,14 +146,16 @@ Register the local checkout in `~/.gemini/config/plugins.json` instead of instal
 {
   "entries": [
     {
-      "path": "<path to your checkout's parent>/skills",
-      "include_only": ["skills"]
+      "path": "<directory that contains your checkout>",
+      "include_only": ["<your checkout's directory name>"]
     }
   ]
 }
 ```
 
-Antigravity de-duplicates by resolved file path. `~/.agents/skills/<name>` (from `link` above) and
+Here `path` is the directory that *contains* the checkout, and `include_only` lists the checkout's
+own directory name (`skills` for a default `git clone` of this repository, which is a different
+thing from the repository's `skills/` folder). Antigravity de-duplicates by resolved file path. `~/.agents/skills/<name>` (from `link` above) and
 the registered checkout resolve to the same `skills/<name>/SKILL.md`, so each skill appears once.
 Plugin agents and `hooks.json` still load, and a `git pull` in the checkout updates every harness
 at once.

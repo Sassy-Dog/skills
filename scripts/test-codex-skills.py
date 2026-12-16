@@ -65,10 +65,84 @@ class CodexSkillsTest(unittest.TestCase):
     def unlink(self, *args):
         return self.run_tool("unlink", "--destination", str(self.destination), *args)
 
+    def catalog_state(self):
+        root = SCRIPT.parents[1] / "skills"
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+    def test_unlink_dangling_symlink_outside_catalog_is_left(self):
+        self.destination.mkdir()
+        dangling = self.destination / "gone"
+        dangling.symlink_to(self.temp / "missing")
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {dangling}", result.stdout)
+        self.assertNotIn("removed", result.stdout)
+        self.assertTrue(dangling.is_symlink())
+
+    def test_unlink_dangling_symlink_into_catalog_is_removed(self):
+        self.destination.mkdir()
+        renamed = self.destination / "old-name"
+        renamed.symlink_to(SCRIPT.parents[1] / "skills" / "renamed-away-skill")
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {renamed}", result.stdout)
+        self.assertFalse(renamed.is_symlink())
+
+    def test_unlink_relative_symlink_into_catalog_is_removed(self):
+        self.destination.mkdir()
+        skill = sorted((SCRIPT.parents[1] / "skills").glob("*/SKILL.md"))[0].parent
+        relative = self.destination / skill.name
+        relative.symlink_to(os.path.relpath(skill, self.destination.resolve()), target_is_directory=True)
+        self.assertFalse(os.path.isabs(os.readlink(relative)))
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {relative}", result.stdout)
+        self.assertFalse(relative.is_symlink())
+
+    def test_unlink_symlink_to_catalog_root_is_left(self):
+        self.destination.mkdir()
+        root_link = self.destination / "everything"
+        root_link.symlink_to(SCRIPT.parents[1] / "skills", target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {root_link}", result.stdout)
+        self.assertNotIn("removed", result.stdout)
+        self.assertTrue(root_link.is_symlink())
+
+    def test_unlink_destination_is_the_catalog_removes_nothing(self):
+        catalog = SCRIPT.parents[1] / "skills"
+        before = self.catalog_state()
+        result = self.run_tool("unlink", "--destination", str(catalog))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("removed", result.stdout)
+        self.assertEqual(result.stdout.count("left "), len(list(catalog.iterdir())))
+        self.assertEqual(self.catalog_state(), before)
+
+    def test_unlink_symlinked_destination_cleans_the_target_and_keeps_the_symlink(self):
+        real = self.temp / "real-skills"
+        self.assertEqual(self.run_tool("link", "--destination", str(real)).returncode, 0)
+        self.destination.symlink_to(real, target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {self.destination / 'recap'}", result.stdout)
+        self.assertEqual(list(real.iterdir()), [])
+        self.assertTrue(self.destination.is_symlink())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
+    def test_unlink_unwritable_destination_fails_with_exit_one(self):
+        self.assertEqual(self.link().returncode, 0)
+        before = sorted(p.name for p in self.destination.iterdir())
+        self.destination.chmod(0o555)
+        self.addCleanup(self.destination.chmod, 0o755)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL", result.stderr)
+        self.assertEqual(sorted(p.name for p in self.destination.iterdir()), before)
+
     def test_unlink_removes_only_catalog_symlinks(self):
         self.assertEqual(self.link().returncode, 0)
-        source = SCRIPT.parents[1] / "skills"
         catalog_count = len(list(self.destination.iterdir()))
+        before = self.catalog_state()
         real_dir = self.destination / "real-skill"
         real_dir.mkdir()
         regular = self.destination / "notes.txt"
@@ -85,7 +159,7 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertTrue(real_dir.is_dir() and regular.read_text() == "keep")
         self.assertEqual(foreign.readlink(), elsewhere)
         self.assertEqual(result.stdout.count("left "), 3)
-        self.assertTrue(source.is_dir())
+        self.assertEqual(self.catalog_state(), before)
 
     def test_unlink_dry_run_changes_nothing(self):
         self.assertEqual(self.link().returncode, 0)

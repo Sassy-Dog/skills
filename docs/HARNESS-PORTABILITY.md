@@ -1715,7 +1715,7 @@ Every result below is **observed** unless labelled **documented**.
 - **Symlinked agents are ignored (`observed`):** symlinking `agents/*.md` into `.agents/agents/`
   (or `~/.gemini/config/agents/`) produced zero custom subagents (`["self", "research",
   "image-generator"]`). Installing real files — via `.agents/plugins/sassy-dog/` or
-  `agy plugin install <path-or-url>` (or a `~/.gemini/config/plugins.json` entry) — loaded `pr-review-orchestrator` and the 9 `*-reviewer`
+  `agy plugin install <path-or-url>` — loaded `pr-review-orchestrator` and the 9 `*-reviewer`
   agents with their unchanged frontmatter, under their **bare** names (`pr-review-orchestrator`,
   `security-reviewer`, etc.), not `sassy-dog:<name>`.
 - **24 KB auto-load warning (`observed`):** `agy plugin validate` warns that 10 `SKILL.md` files
