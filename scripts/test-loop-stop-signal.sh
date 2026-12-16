@@ -23,11 +23,11 @@
 #      A stale marker (older than --max-age) is the ordinary "not a verdict on this drain" and
 #      exits 1. Outside a git checkout, or with no git on PATH, every subcommand exits 3 and never
 #      0: a condition that cannot run is an error, not "drained";
-#      EVERY exit-3 BRANCH of record, clear and the resolver is reached by case_exit3 and has a
-#      return-3-to-0 mutant: clear over a directory, record over a directory (which `mv -f` used to
+#      EVERY exit-3 BRANCH is reached by a case and has a return-3-to-0 mutant. case_exit3 holds: clear over a directory, record over a directory (which `mv -f` used to
 #      "succeed" at by moving the temp file INTO it), an unwritable git dir, a failing and a lying
-#      rename, an empty cksum key, an empty git-path, and an unreadable clock in record and check.
-#      No exit-3 branch is left untested;
+#      rename, an empty cksum key, an empty git-path, and an unreadable clock in record and check,
+#      and `command`'s unresolvable script directory; case_cannot_run holds not-a-checkout and no
+#      git, case_damaged every damaged and future-dated marker. No exit-3 branch is left untested;
 #   5. two checkouts, a subdirectory of one, and a linked worktree of one never share a marker, and
 #      a marker copied between checkouts is rejected;
 #   6. `check --pace S` sleeps only when it answers "continue", never before a terminal answer or
@@ -410,6 +410,11 @@ case_exit3() {
     run_shim "$sd" "$s" "$r" check
     expect_eq "$rc" 3 "check with an unreadable clock exits 3"
     expect_out "check clock" "cannot judge the stop signal"
+    # command cannot resolve its own directory (dirname names a path that does not exist).
+    sd=$(mk_shim dirname 'echo /no/such/dir/anywhere')
+    run_shim "$sd" "$s" "$r" command
+    expect_eq "$rc" 3 "command whose script directory cannot be resolved exits 3"
+    expect_out "unresolvable dir" "cannot resolve this script's own directory"
     # mv fails, and mv lies (exits 0 and moves nothing).
     sd=$(mk_shim mv "exit 1")
     run_shim "$sd" "$s" "$r" record COMPLETE
@@ -533,10 +538,11 @@ mutant "record over a directory is not refused" '/exists and is not a regular fi
 mutant "record write failure reports success" '/could not write the stop signal under the git dir/{n;s/return 3/return 0/;}' exit3
 mutant "record rename failure reports success" '/could not move the stop signal into place/{n;s/return 3/return 0/;}' exit3
 mutant "record is not read back" '/the stop signal is not in place after the write/{n;s/return 3/return 0/;}' exit3
+mutant "command with an unresolvable directory prints a path" '/cannot resolve this script/{n;s/return 3/return 0/;}' exit3
 mutant "empty cksum key is not an error" '/cannot key the stop signal/{n;s/return 1/return 0/;}' exit3
 mutant "empty git-path is not an error" '/git gave no git-path/{n;s/return 1/return 0/;}' exit3
 mutant "record with an unreadable clock reports success" '/cannot record the stop signal: the clock is unreadable/{n;s/return 3/return 0/;}' exit3
-mutant "check with an unreadable clock continues" '/cannot judge the stop signal/{n;s/return 3/return 0/;}' exit3
+mutant "check with an unreadable clock halts the loop as drained" '/cannot judge the stop signal/{n;s/return 3/return 0/;}' exit3
 
 # ---- prose pins: only that the pieces this script needs exist --------------------------------
 section "prose: the skill, the harness table and the README point at the script"
