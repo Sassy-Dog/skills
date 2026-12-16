@@ -23,7 +23,7 @@
 #      A stale marker (older than --max-age) is the ordinary "not a verdict on this drain" and
 #      exits 1. Outside a git checkout, or with no git on PATH, every subcommand exits 3 and never
 #      0: a condition that cannot run is an error, not "drained";
-#      EVERY exit-3 BRANCH is reached by a case and has a return-3-to-0 mutant. case_exit3 holds: clear over a directory, record over a directory (which `mv -f` used to
+#      EVERY exit-3 BRANCH is reached by a case and has a mutant that silences it. case_exit3 holds: clear over a directory, record over a directory (which `mv -f` used to
 #      "succeed" at by moving the temp file INTO it), an unwritable git dir, a failing and a lying
 #      rename, an empty cksum key, an empty git-path, and an unreadable clock in record and check,
 #      and `command`'s unresolvable script directory; case_cannot_run holds not-a-checkout and no
@@ -180,7 +180,7 @@ write_marker() {
 }
 
 case_damaged() {
-    local s="$1" r m top t i
+    local s="$1" r m top t i name l1 l2 l3 l4 l5 l6
     local H="dispatch-ready-loop-stop v1"
     r=$(mk_repo)
     top=$(cd "$r" && pwd -P)
@@ -320,13 +320,15 @@ case_per_checkout() {
 }
 
 case_pace() {
-    local s="$1" r t0 t1
+    local s="$1" r t0 t1 sd
     r=$(mk_repo)
-    t0=$(now)
-    run "$s" "$r" check --pace 1
-    t1=$(now)
+    # The wait is read from a stand-in `sleep` that logs its argument, never from the clock:
+    # `date +%s` on either side of a run that did NOT sleep still differs by 1 whenever a second
+    # boundary falls inside it, which let the "pace ignored" mutant survive and reddened the gate.
+    sd=$(mk_shim sleep 'echo "$1" >>"$0.calls"')
+    run_shim "$sd" "$s" "$r" check --pace 1
     expect_eq "$rc" 1 "check --pace 1 with nothing recorded still answers continue (1)"
-    if [ $((t1 - t0)) -ge 1 ]; then ok "and it waited at least a second before answering"; else bad "check --pace 1 did not wait"; fi
+    expect_eq "$(cat "$sd/sleep.calls" 2>/dev/null)" "1" "and it slept its one second, once, before answering"
     run "$s" "$r" record COMPLETE
     t0=$(now)
     run "$s" "$r" check --pace 25
@@ -538,7 +540,7 @@ mutant "record over a directory is not refused" '/exists and is not a regular fi
 mutant "record write failure reports success" '/could not write the stop signal under the git dir/{n;s/return 3/return 0/;}' exit3
 mutant "record rename failure reports success" '/could not move the stop signal into place/{n;s/return 3/return 0/;}' exit3
 mutant "record is not read back" '/the stop signal is not in place after the write/{n;s/return 3/return 0/;}' exit3
-mutant "command with an unresolvable directory prints a path" '/cannot resolve this script/{n;s/return 3/return 0/;}' exit3
+mutant "command with an unresolvable directory reports success" '/cannot resolve this script/{n;s/return 3/return 0/;}' exit3
 mutant "empty cksum key is not an error" '/cannot key the stop signal/{n;s/return 1/return 0/;}' exit3
 mutant "empty git-path is not an error" '/git gave no git-path/{n;s/return 1/return 0/;}' exit3
 mutant "record with an unreadable clock reports success" '/cannot record the stop signal: the clock is unreadable/{n;s/return 3/return 0/;}' exit3

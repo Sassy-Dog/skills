@@ -67,9 +67,9 @@
 #
 # Shipped script: it runs on macOS's bash 3.2 (no mapfile, no associative array, no empty array
 # under `set -u`), needs only git, cksum, cut, date, dirname, mv, rm, sed and sleep, and writes nothing but the marker.
-# `scripts/test-loop-stop-signal.sh` executes every exit-3 branch below and mutation-proves each:
-# the resolver's no-git, record/clear/clock/cksum/git-path/rename branches in case_exit3 (not-a-checkout
-# is case_cannot_run), the damaged and future-dated marker in case_damaged. Untested by name: none.
+# `scripts/test-loop-stop-signal.sh` executes every exit-3 branch below and mutation-proves each.
+# Which case holds which branch is listed in one place, that gate's header (item 4), not here.
+# Untested by name: none.
 set -u
 export LC_ALL=C
 
