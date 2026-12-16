@@ -28,8 +28,10 @@
 #       is reported `stale_record: true`, and the file always wins. Any value other than
 #       `declined` is `unrecognized` and counts as no record. A frontmatter with no closing
 #       `---`, no frontmatter, a BOM, an indented key and a home that is a symlink or not a
-#       regular file record nothing. A home that cannot be read or is not UTF-8 is
-#       `unreadable`: it fails CLOSED (recommend `no`), because a decline may be in it.
+#       regular file record nothing, and so does a `.claude/sassy-dog/` that cannot be
+#       traversed (the probes swallow that EACCES), which recommends `yes`. Only a home that
+#       exists as a regular file but whose `open()` or UTF-8 decode fails is `unreadable`: that
+#       alone fails CLOSED (recommend `no`), because a decline may be in it.
 #       `record_decline` says whether a No should be recorded: only when the recommendation
 #       was `yes`, so accepting a default No records no decline nobody made. It runs the same
 #       read-only probes `plan` does (`omp config get`, the other settings layers) and no

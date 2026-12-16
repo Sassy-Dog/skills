@@ -91,11 +91,11 @@
 # on its line is accepted, M34 a non-key child of `task:` is skipped, M35 content nested under
 # `enabled`/`apply`/`merge` is ignored, M36 a non-key child of `isolation:` is skipped, M37 a
 # quote straight after a colon inside flow starts a token, M38 a `#` with no blank before it
-# ends a key line, M39 a recorded decline is ignored, M40 the closing fence is not honoured, M41 a
+# ends a key line, M39 a recorded decline is ignored, M40 the closing fence is never found, so every file reads as unclosed (caught by the plain decline reads), M41 a
 # record the file contradicts is not reported stale, M42 a symlinked config file is read, M43 an
 # unclosed frontmatter is read, M44 an unreadable home records nothing, M45 the fallback file is read
-# beside take-it.md, M46 an unreadable home fails open, M47 every No is recorded, M48 a file with no
-# frontmatter fence is read.
+# beside take-it.md, M46 an unreadable home fails open, M47 every No is recorded, M48 a first line that
+# is not a fence is accepted (caught by the `nofront` and `bom` shapes).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -751,7 +751,7 @@ FG
     mkdir -p "$r/.claude/sassy-dog"
     case "$shape" in
       unclosed) printf -- '---\nmax_in_flight: 2\nparallel_isolation: declined\n' ;;
-      nofront)  printf 'parallel_isolation: declined\n' ;;
+      nofront)  printf 'max_in_flight: 2\nparallel_isolation: declined\n---\n' ;;
       bom)      printf '\357\273\277---\nparallel_isolation: declined\n---\n' ;;
       indent)   printf -- '---\nnested:\n  parallel_isolation: declined\n---\n' ;;
       body)     printf -- '---\nmax_in_flight: 2\n---\nparallel_isolation: declined\n' ;;
@@ -921,7 +921,7 @@ mutant "M36 a child of isolation that is not a plain key line is skipped" '     
 mutant "M37 a quote straight after a colon inside a flow collection starts a token" 'and not (before[-1:] == ":" and s[i - 1] == " "):' 'and not (before[-1:] == ":"):' 'flowcolonq'
 mutant "M38 a # with no blank before it ends a key line" '        if t[i] == "#" and t[i - 1] == " ":' '        if t[i] == "#":' 'hashkey'
 mutant "M39 a recorded decline is ignored" '            return ("declined" if val == "declined" else "unrecognized"), [rel]' '            return "none", []' 'offer'
-mutant "M40 the closing fence is not honoured" '        if ln.rstrip() == "---":
+mutant "M40 the closing fence is never found" '        if ln.rstrip() == "---":
             break
         body.append(ln)' '        if False:
             break
@@ -939,7 +939,7 @@ mutant "M44 an unreadable home records nothing" '        return "unreadable", [r
 mutant "M45 the fallback file is read beside take-it.md" 'rel = RECORD_HOME if os.path.lexists(os.path.join(repo, RECORD_HOME)) else RECORD_FALLBACK' 'rel = RECORD_FALLBACK if os.path.lexists(os.path.join(repo, RECORD_FALLBACK)) else RECORD_HOME' 'offer'
 mutant "M46 an unreadable home fails open" '    elif recorded == "unreadable":' '    elif False:' 'offer'
 mutant "M47 every No is recorded, even the default" '"record_decline": rec == "yes"' '"record_decline": True' 'offer'
-mutant "M48 a file with no frontmatter fence is read" '    if not lines or lines[0].rstrip() != "---":' '    if not lines:' 'offer'
+mutant "M48 a first line that is not a fence is accepted" '    if not lines or lines[0].rstrip() != "---":' '    if not lines:' 'offer'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"' 'fresh'
 
 mut_fail=$FAIL

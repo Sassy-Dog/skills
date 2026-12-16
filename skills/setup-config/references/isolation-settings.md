@@ -71,8 +71,8 @@ under `setup-repo`. A dispatch tick never reaches this step and never enables an
    choice; the `diff` the script printed; the one line each for the other six harnesses from the
    table; and, when omp is present, the effective values the plan read (`omp config get`, which
    calls no model) beside what the file would set.
-4. **On approval** run `apply` with the previewed `plan_id`; on a decline run nothing and record the
-   decline (next section). An explicit `task.isolation.enabled: false` of the operator's own is a
+4. **On approval** run `apply` with the previewed `plan_id`; on a decline run nothing, and record it
+   (next section) only when `offer` printed `record_decline: true`; a default No records nothing. An explicit `task.isolation.enabled: false` of the operator's own is a
    separate, older way to say no: the script reports it as a `conflict` and never changes it.
 5. **Verify and report** with `verify`: `configured` (the file carries the three keys),
    `effective` (what `omp config get` reported: `matches`, `differs` or `unread`) and the fixed

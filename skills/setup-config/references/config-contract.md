@@ -499,7 +499,7 @@ acceptance is visible in the harness's own file and a second copy could disagree
 - **Home.** Frontmatter of `take-it.md`, or `dispatch-ready.md` only when there is no `take-it.md`.
   `omp-isolation.sh offer` reads that one file and never the other, so a value in the other file
   (and in any other file) is carried verbatim and read by nobody. Both templates render the slot so
-  whichever file is the home can carry it; a refresh keeps it in the file that holds it. No workflow skill reads it:
+  whichever file is the home can carry it; a refresh carries it in that home file. No workflow skill reads it:
   `take-it` and `dispatch-ready` keep their runtime isolation probe unchanged, and the record is never
   evidence of isolation, configured or confirmed.
 - **Harness-neutral.** It names no harness. Today only omp has a project-local write; the other
