@@ -490,18 +490,22 @@ The preview is still rolling out per-repo, so enablement is exactly the kind of 
 parallel_isolation: declined
 ```
 
-The one recorded absence that is not a product fact: it records that the operator **declined the
-project-local parallel-isolation offer** (`references/isolation-settings.md`). `declined` is the
+A recorded decline of an offer, where `testflight: none` and its siblings record a confirmed absence
+of a product surface: it records that the operator **declined the
+project-local parallel-isolation offer** (and rejected a Yes recommendation, never merely accepted a default No) (`references/isolation-settings.md`). `declined` is the
 only value; anything else is unrecognized and records nothing, and there is no `true`, because
 acceptance is visible in the harness's own file and a second copy could disagree with it.
 
-- **Home.** Frontmatter of `take-it.md`, or `dispatch-ready.md` when there is no `take-it.md`. A
-  value in any other file is carried verbatim and read by nobody. No workflow skill reads it:
+- **Home.** Frontmatter of `take-it.md`, or `dispatch-ready.md` only when there is no `take-it.md`.
+  `omp-isolation.sh offer` reads that one file and never the other, so a value in the other file
+  (and in any other file) is carried verbatim and read by nobody. Both templates render the slot so
+  whichever file is the home can carry it; a refresh keeps it in the file that holds it. No workflow skill reads it:
   `take-it` and `dispatch-ready` keep their runtime isolation probe unchanged, and the record is never
   evidence of isolation, configured or confirmed.
 - **Harness-neutral.** It names no harness. Today only omp has a project-local write; the other
   harnesses' rows in the per-harness table render one plan line each and have nothing to decline.
-- **Presence is the record.** Absent means unasked or accepted, never declined. A refresh carries
+- **Presence is the record.** An absent key records no decline; it does not say whether the offer was
+  made or accepted. A refresh carries
   the line (`references/update-mode.md`) and drops it once the file carries the keys.
 
 ### `execution_site` — read by `dispatch-ready`, `take-it`, `groom-backlog` and `survey-work`

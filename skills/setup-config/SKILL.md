@@ -354,15 +354,16 @@ Visibility is never written to config and never feeds `review_site:`.
 
 **One more plan item, owned by `references/isolation-settings.md` and `scripts/omp-isolation.sh`:**
 offer the project-local omp parallel-isolation settings in `.omp/config.yml`, recommended **Yes** for
-an omp setup, with the trade-off for other isolated tasks, the tracking choice and the exact diff
+an omp setup unless `omp-isolation.sh offer` reports a recorded decline (then not recommended), with the trade-off for other isolated tasks, the tracking choice and the exact diff
 shown before anything is written. Read that reference when you reach this step: it holds the
 per-harness table (the one home for which harness has a project-local setting and what the plan says
 for each of the others), the offer, the report states and the tracking rules. Direct and umbrella
 (`setup-repo`) runs print the same single block. Never edit an operator's profile, never run
 `omp config set`, never enable anything from a dispatch tick, and never call a model: the script
 reads `omp config get` only. Declined, omp absent, a conflicting explicit value or a file the script
-cannot parse with certainty all write nothing to `.omp/config.yml`; a decline is recorded as
-`parallel_isolation: declined` in the config, carried by every refresh and never read as "configured". A configured setting is **not** runtime-confirmed:
+cannot parse with certainty all write nothing to `.omp/config.yml`; a No that rejects a
+Yes recommendation is recorded as `parallel_isolation: declined` in the config, carried by every
+refresh and never read as "configured". A configured setting is **not** runtime-confirmed:
 `take-it` and `dispatch-ready` keep their probe, checkout guard and serial fallback unchanged.
 
 ## Phase 7 — verify

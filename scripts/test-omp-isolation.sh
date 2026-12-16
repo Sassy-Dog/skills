@@ -19,8 +19,11 @@
 #
 # CASES (each its own labelled assertions): the recorded decline (`offer`: decline-then-refresh
 # reads the same answer twice and writes nothing, decline-then-opt-in applies despite the record and
-# then reports it stale, a body line, an odd value, a symlinked file, a conflict and the dispatch-ready
-# home); fresh opt-in (plan writes nothing; apply
+# then reports it stale; the one-home rule (take-it.md wins, a symlinked take-it.md still owns the
+# home, dispatch-ready.md only when take-it.md is absent); records nothing for an unclosed
+# frontmatter, no frontmatter, a BOM, an indented key, a body line, an odd value and a symlink;
+# CRLF still records; a non-UTF-8 or chmod 000 home is `unreadable` and fails closed; the default No
+# records no decline (`record_decline`); a conflict; exit 64 and exit 2); fresh opt-in (plan writes nothing; apply
 # creates exactly the three keys; a second plan is `aligned`; the file is
 # byte-identical after a repeated apply attempt, which exits 5); decline (a plan with no
 # apply leaves no `.omp`); refresh into an existing file (comments, blank lines,
@@ -56,6 +59,11 @@
 # omp's source and never run, docs/HARNESS-PORTABILITY.md #453); and a file edited
 # concurrently between the plan-id check and the write (the plan-id narrows the window, it
 # is not a lock).
+# For `offer`, also uncovered: the frontmatter reader is a line scan and not a YAML parser, so a
+# duplicated `parallel_isolation:` line (the first wins), a quoted or flow-style key, a `---` line
+# inside a block scalar (it closes the frontmatter early) and a home that is a directory have no
+# case; and the carry of the line across a refresh is an instruction the agent follows
+# (update-mode.md), which no executable case here can prove, so only the reader of it is gated.
 #
 # Mutants are one per refusal STATEMENT, not one per condition inside it: the leading-space
 # clause of the `#` test in the classifier's key-line scan and the `-` rule of `plain_first`
@@ -83,8 +91,11 @@
 # on its line is accepted, M34 a non-key child of `task:` is skipped, M35 content nested under
 # `enabled`/`apply`/`merge` is ignored, M36 a non-key child of `isolation:` is skipped, M37 a
 # quote straight after a colon inside flow starts a token, M38 a `#` with no blank before it
-# ends a key line, M39 a recorded decline is ignored, M40 a body line is read as the record, M41 a
-# record the file contradicts is not reported stale, M42 a symlinked config file is read.
+# ends a key line, M39 a recorded decline is ignored, M40 the closing fence is not honoured, M41 a
+# record the file contradicts is not reported stale, M42 a symlinked config file is read, M43 an
+# unclosed frontmatter is read, M44 an unreadable home records nothing, M45 the fallback file is read
+# beside take-it.md, M46 an unreadable home fails open, M47 every No is recorded, M48 a file with no
+# frontmatter fence is read.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -684,6 +695,7 @@ FG
   run "$r" offer --repo "$r"
   check "recorded decline is read from take-it.md" test "$(printf '%s' "$OUT" | j 'd["recorded"]+"|"+",".join(d["sources"])')" = "declined|.claude/sassy-dog/take-it.md"
   check "a recorded decline recommends no even with omp present" test "$(printf '%s' "$OUT" | j 'd["recommend"]')" = no
+  check "a recorded decline asks for no new record" test "$(printf '%s' "$OUT" | j 'str(d["record_decline"])')" = False
   check "a recorded decline is not configured: state stays absent, nothing written" test "$(printf '%s' "$OUT" | j 'd["state"]')" = absent -a ! -e "$r/.omp"
   check "offer never rewrites the config file" test "$(cksum <"$r/.claude/sassy-dog/take-it.md")" = "$before"
   run "$r" offer --repo "$r"
@@ -725,6 +737,54 @@ FG
   mkdir -p "$r/.claude/sassy-dog"; printf '%s' "$DEC" >"$SCRATCH/side/real-take-it.md"; ln -s "$SCRATCH/side/real-take-it.md" "$r/.claude/sassy-dog/take-it.md"
   run "$r" offer --repo "$r"
   check "a symlinked config file records nothing" test "$(printf '%s' "$OUT" | j 'd["recorded"]')" = none
+  r="$(new_repo offer7)"
+  mkdir -p "$r/.claude/sassy-dog"
+  printf -- '---\nparallel_isolation: maybe\n---\n' >"$r/.claude/sassy-dog/take-it.md"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/dispatch-ready.md"
+  run "$r" offer --repo "$r"
+  check "take-it.md is the one home: dispatch-ready.md is not read beside it (deleting the line re-offers)" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]+str(len(d["sources"]))')" = unrecognizedyes1
+  r="$(new_repo offer8)"
+  mkdir -p "$r/.claude/sassy-dog"; ln -s "$SCRATCH/side/real-take-it.md" "$r/.claude/sassy-dog/take-it.md"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/dispatch-ready.md"
+  run "$r" offer --repo "$r"
+  check "a symlinked take-it.md still owns the home: dispatch-ready.md is not a fallback for it" test "$(printf '%s' "$OUT" | j 'd["recorded"]')" = none
+  for shape in unclosed nofront bom indent body; do
+    r="$(new_repo "offer-$shape")"
+    mkdir -p "$r/.claude/sassy-dog"
+    case "$shape" in
+      unclosed) printf -- '---\nmax_in_flight: 2\nparallel_isolation: declined\n' ;;
+      nofront)  printf 'parallel_isolation: declined\n' ;;
+      bom)      printf '\357\273\277---\nparallel_isolation: declined\n---\n' ;;
+      indent)   printf -- '---\nnested:\n  parallel_isolation: declined\n---\n' ;;
+      body)     printf -- '---\nmax_in_flight: 2\n---\nparallel_isolation: declined\n' ;;
+    esac >"$r/.claude/sassy-dog/take-it.md"
+    run "$r" offer --repo "$r"
+    check "$shape: records nothing, no phantom decline" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = noneyes
+  done
+  r="$(new_repo offer-crlf)"
+  mkdir -p "$r/.claude/sassy-dog"; printf -- '---\r\nmax_in_flight: 2\r\nparallel_isolation: declined\r\n---\r\n' >"$r/.claude/sassy-dog/take-it.md"
+  run "$r" offer --repo "$r"
+  check "CRLF line endings still record the decline" test "$(printf '%s' "$OUT" | j 'd["recorded"]')" = declined
+  r="$(new_repo offer-badutf8)"
+  mkdir -p "$r/.claude/sassy-dog"; printf -- '---\nparallel_isolation: declined\n---\n\377\376\n' >"$r/.claude/sassy-dog/take-it.md"
+  run "$r" offer --repo "$r"
+  check "a non-UTF-8 home is unreadable and fails closed (recommend no)" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]+str(d["record_decline"])')" = unreadablenoFalse
+  if [ "$(id -u)" != 0 ]; then
+    r="$(new_repo offer-chmod)"
+    mkdir -p "$r/.claude/sassy-dog"; printf '%s' "$DEC" >"$r/.claude/sassy-dog/take-it.md"; chmod 000 "$r/.claude/sassy-dog/take-it.md"
+    run "$r" offer --repo "$r"
+    chmod 644 "$r/.claude/sassy-dog/take-it.md"
+    check "an unreadable home fails closed: unreadable, recommend no" test "$(printf '%s' "$OUT" | j 'd["recorded"]+d["recommend"]')" = unreadableno
+  else
+    ok "unreadable-home case skipped as root"
+  fi
+  r="$(new_repo offer-rd)"
+  run "$r" offer --repo "$r"
+  check "a Yes recommendation says a No is to be recorded" test "$(printf '%s' "$OUT" | j 'str(d["record_decline"])')" = True
+  OMP_BIN="$SCRATCH/no-such-omp" run "$r" offer --repo "$r"
+  check "the default No (omp absent) records no decline" test "$(printf '%s' "$OUT" | j 'd["recommend"]+str(d["record_decline"])')" = noFalse
+  run "$r" offer --repo "$r" --tracking sideways
+  check "offer with a bad tracking target exits 64" test "$RC" = 64
+  run "$SCRATCH" offer --repo "$SCRATCH/home"
+  check "offer outside a git repo exits 2" test "$RC" = 2
 
   fi
   if want profile; then
@@ -860,24 +920,26 @@ mutant "M36 a child of isolation that is not a plain key line is skipped" '     
             continue' 'isooddkey'
 mutant "M37 a quote straight after a colon inside a flow collection starts a token" 'and not (before[-1:] == ":" and s[i - 1] == " "):' 'and not (before[-1:] == ":"):' 'flowcolonq'
 mutant "M38 a # with no blank before it ends a key line" '        if t[i] == "#" and t[i - 1] == " ":' '        if t[i] == "#":' 'hashkey'
-mutant "M39 a recorded decline is ignored" '    if found:
-        return "declined", found' '    if False:
-        return "declined", found' 'offer'
-mutant "M40 a body line is read as the record" '        for ln in lines[1:]:
-            if ln.rstrip() == "---":
-                break' '        for ln in lines[1:]:
-            if False:
-                break' 'offer'
+mutant "M39 a recorded decline is ignored" '            return ("declined" if val == "declined" else "unrecognized"), [rel]' '            return "none", []' 'offer'
+mutant "M40 the closing fence is not honoured" '        if ln.rstrip() == "---":
+            break
+        body.append(ln)' '        if False:
+            break
+        body.append(ln)' 'offer'
 mutant "M41 a record the file contradicts is not reported stale" '"stale_record": recorded == "declined" and state == "aligned"' '"stale_record": False' 'offer'
-mutant "M42 a symlinked config file is read" '        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        try:
-            with open(path, encoding="utf-8") as fh:
-                lines' '        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, encoding="utf-8") as fh:
-                lines' 'offer'
+mutant "M42 a symlinked config file is read" '    if os.path.islink(path) or not os.path.isfile(path):
+        return "none", []' '    if not os.path.isfile(path):
+        return "none", []' 'offer'
+mutant "M43 an unclosed frontmatter is read" '    else:
+        return "none", []
+    for ln in body:' '    else:
+        pass
+    for ln in body:' 'offer'
+mutant "M44 an unreadable home records nothing" '        return "unreadable", [rel]' '        return "none", []' 'offer'
+mutant "M45 the fallback file is read beside take-it.md" 'rel = RECORD_HOME if os.path.lexists(os.path.join(repo, RECORD_HOME)) else RECORD_FALLBACK' 'rel = RECORD_FALLBACK if os.path.lexists(os.path.join(repo, RECORD_FALLBACK)) else RECORD_HOME' 'offer'
+mutant "M46 an unreadable home fails open" '    elif recorded == "unreadable":' '    elif False:' 'offer'
+mutant "M47 every No is recorded, even the default" '"record_decline": rec == "yes"' '"record_decline": True' 'offer'
+mutant "M48 a file with no frontmatter fence is read" '    if not lines or lines[0].rstrip() != "---":' '    if not lines:' 'offer'
 mutant "M8 runtime reported confirmed" '"runtime": "unconfirmed"' '"runtime": "confirmed"' 'fresh'
 
 mut_fail=$FAIL

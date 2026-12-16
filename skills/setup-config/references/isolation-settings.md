@@ -53,8 +53,11 @@ under `setup-repo`. A dispatch tick never reaches this step and never enables an
    It recommends **Yes** when omp is on `PATH` or the repo already has a `.omp/` directory, and **No**
    otherwise (the plan says omp was not found; the user may still opt in, and the file then helps
    whoever runs omp on this repo). **A recorded decline recommends No whatever else is present.**
-   Either way nothing outside the repo is read for this, and nothing under a home directory is
-   written, declined or not.
+   `offer` runs the same read-only probes `plan` does (`omp config get`, which calls no model, and
+   the repo's other settings layers); it writes nothing, and nothing under a home directory is
+   written, declined or not. It also prints `record_decline`: **record a decline only when the
+   operator rejects a Yes recommendation** (`record_decline: true`). Accepting the default No
+   (omp not found) records nothing, so no standing decline is created that nobody made.
 2. **Plan, read-only.** Pass the tracking target (below):
 
    ```bash
@@ -93,21 +96,24 @@ task:
 ### The recorded decline
 
 A decline writes nothing to `.omp/config.yml`, so it is recorded in the repo's own workflow config,
-the same way the other recorded absences are (`config-contract.md`, `parallel_isolation`):
+as a frontmatter scalar in the config contract's style (`config-contract.md`, `parallel_isolation`,
+which says how it differs from the `none` forms):
 
 ```yaml
 parallel_isolation: declined
 ```
 
-- **Where.** One top-level frontmatter line in `.claude/sassy-dog/take-it.md`, or in
-  `dispatch-ready.md` when the repo has no `take-it.md`. The name is harness-neutral on purpose: it
+- **Where.** One top-level frontmatter line in the one home file: `.claude/sassy-dog/take-it.md`, or
+  `dispatch-ready.md` only when the repo has no `take-it.md`. `offer` reads that one file and never
+  the other, so deleting the line from the home re-offers. The name is harness-neutral on purpose: it
   records that the operator said no to the project-local isolation offer, not which harness the
   offer was made for, so a harness that later gains a project-local write (the table's own rule)
   starts from the same record. Today only omp has a write, and the other six rows need no record
   because they offer nothing to decline.
 - **Recording is part of the plan.** It is one more line in the previewed config diff, written on
   approval like every other key. A direct or `setup-repo` run that writes no config file reports
-  that the decline could not be recorded and will be asked again; it creates no file for it.
+  that the decline could not be recorded and will be asked again; it creates no file for it. A
+  home that cannot be read (`recorded: unreadable`) recommends No and is reported, never guessed at.
 - **A refresh carries it.** Frontmatter is regenerated on a refresh, so the line is on the carry
   list in `update-mode.md` beside the `none` values; a refresh shows it and does not recommend Yes.
 - **Opting in.** When the operator asks, run the normal `plan` and `apply`: the record never blocks
