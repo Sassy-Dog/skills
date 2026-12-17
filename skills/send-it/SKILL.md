@@ -206,8 +206,8 @@ that are not this skill, and a check written in two places drifts into a check i
 | none (`review_agent: skip`, or a dispatch failure) | nothing is dispatched, so nothing is forwarded |
 
 On harnesses that expose plugin agents under bare names (`omp`, `agy`), resolve
-`sassy-dog:pr-review-orchestrator` as `pr-review-orchestrator` (and on `agy`, install this repo as
-a plugin via `agy plugin install` so `agents/*.md` load as real files).
+`sassy-dog:pr-review-orchestrator` as `pr-review-orchestrator` (and on `agy`, load this repo as
+a plugin (`plugins.json` registration or `agy plugin install`) so `agents/*.md` load as real files).
 
 **Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/send-it`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
 

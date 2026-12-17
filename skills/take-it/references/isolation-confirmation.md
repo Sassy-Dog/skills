@@ -585,7 +585,7 @@ return, and `release` steps from "Synchronous serial execution" above.
 
 ### Plugin agents and review (`agy`)
 
-Install this repository as an Antigravity plugin (`agy plugin install <path-or-url>`, backed by
+Load this repository as an Antigravity plugin (a `~/.gemini/config/plugins.json` entry for a checkout, or `agy plugin install <path-or-url>` for a standalone machine; see the README; backed by
 `.antigravity-plugin/plugin.json`) so all 10 agents (`pr-review-orchestrator` and the 9
 `*-reviewer` agents) load as real files. Symlinking `agents/*.md` into `~/.gemini/config/agents/`
 is silently ignored by `agy` 1.5.28.

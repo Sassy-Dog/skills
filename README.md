@@ -130,9 +130,39 @@ selected file paths when skills share a name.
 
 ### Antigravity app and CLI
 
-For **full support** — all 23 skills, all 10 PR-review agents (`pr-review-orchestrator` and the 9
-`*-reviewer` agents), and the `PreToolUse` secret guard (`hooks.json`) — install this repository as
-an Antigravity plugin (backed by `.antigravity-plugin/plugin.json`):
+For **full support** (all 23 skills, all 10 PR-review agents (`pr-review-orchestrator` and the 9
+`*-reviewer` agents), and the `PreToolUse` secret guard (`hooks.json`)), load this repository as an
+Antigravity plugin (backed by `.antigravity-plugin/plugin.json`). Antigravity discovers plugin
+agents as real files under their **bare** names (`pr-review-orchestrator`, `security-reviewer`,
+etc.) and ignores symlinked `.md` files under `agents/`. There are two ways to load it, and which
+one is right depends on whether the machine also uses the shared catalog above.
+
+The observations below were made by the maintainer with `agy` 1.5.32 ([#770](https://github.com/Sassy-Dog/skills/issues/770)).
+
+**Machine that also runs Codex, OMP, Copilot CLI, OpenCode or another harness (preferred).**
+Register the local checkout in `~/.gemini/config/plugins.json` instead of installing a copy:
+
+```json
+{
+  "entries": [
+    {
+      "path": "<directory that contains your checkout>",
+      "include_only": ["<your checkout's directory name>"]
+    }
+  ]
+}
+```
+
+Here `path` is the directory that *contains* the checkout, and `include_only` lists the checkout's
+own directory name (`skills` for a default `git clone` of this repository, which is a different
+thing from the repository's `skills/` folder). Antigravity de-duplicates by resolved file path. `~/.agents/skills/<name>` (from `link` above) and
+the registered checkout resolve to the same `skills/<name>/SKILL.md`, so each skill appears once.
+Plugin agents and `hooks.json` still load, and a `git pull` in the checkout updates every harness
+at once.
+
+**Standalone `agy` machine with no `~/.agents/skills/` catalog.** `agy plugin install` copies a
+snapshot of the checkout into `~/.gemini/config/plugins/sassy-dog/`, which you refresh by
+installing again:
 
 ```bash
 agy plugin validate /path/to/skills
@@ -140,14 +170,28 @@ agy plugin install /path/to/skills
 agy plugin list
 ```
 
-Antigravity discovers plugin agents as real files under their **bare** names
-(`pr-review-orchestrator`, `security-reviewer`, etc.) and ignores symlinked `.md` files under
-`agents/`. For skills-only discovery (read-only / single-agent skills without bundled agents or
-hooks), you can still link `skills/` into the shared personal directory and verify ACP command
-discovery:
+**Do not combine `agy plugin install` with a linked catalog.** `agy` discovers
+`~/.agents/skills/` globally and `~/.gemini/config/skills/` as well, so a copied plugin plus either
+catalog exposes every skill twice: bare as `/<name>` and namespaced as `/sassy-dog:<name>`. The
+copy resolves to different files than the links, so nothing de-duplicates them. `link` prints a
+warning when it writes to either directory and the copy exists.
+
+**Migrating from the earlier `link --destination ~/.gemini/config/skills` setup.** Remove its
+symlinks, then use the `plugins.json` entry above (or `agy plugin install` on a standalone
+machine). `unlink` removes only symlinks that resolve into this checkout's `skills/` directory and
+leaves real directories, regular files and any other symlink; try `--dry-run` first:
 
 ```bash
-python3 scripts/codex-skills.py link --destination ~/.gemini/config/skills
+python3 scripts/codex-skills.py unlink --destination ~/.gemini/config/skills --dry-run
+python3 scripts/codex-skills.py unlink --destination ~/.gemini/config/skills
+# if you also installed the copy, remove ~/.gemini/config/plugins/sassy-dog (see `agy plugin list`)
+```
+
+For skills-only discovery without bundled agents or hooks, you can still link `skills/` into the
+shared personal directory and verify ACP command discovery:
+
+```bash
+python3 scripts/codex-skills.py link
 python3 scripts/codex-skills.py verify --harness agy --cwd /path/to/consuming-repo
 ```
 
@@ -470,7 +514,7 @@ and Hermes Agent refuse unattended drains before claiming. The per-harness rows 
 
 Notes on reading it:
 
-- The plugin-wide `hooks/` guard (the [Bash guard hook](#bash-guard-hook)) is not a skill and has no row here: Layer 1 (`PreToolUse`) enforces on **Claude Code** (`hooks/hooks.json`, needing `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and **Antigravity (`agy`)** (root `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, installed via `agy plugin install`), while Layer 2 (`SessionStart` `CLAUDE_ENV_FILE` PATH shim) enforces on Claude Code unless another harness puts `hooks/shim` first on its shell `PATH`. On `omp` or any harness that loads neither hook file it silently does nothing; there is no equivalent to rely on.
+- The plugin-wide `hooks/` guard (the [Bash guard hook](#bash-guard-hook)) is not a skill and has no row here: Layer 1 (`PreToolUse`) enforces on **Claude Code** (`hooks/hooks.json`, needing `${CLAUDE_PLUGIN_ROOT}` expansion and `python3`) and **Antigravity (`agy`)** (root `hooks.json` -> `hooks/agy-secret-guard.{sh,py}`, loaded as an Antigravity plugin, by `plugins.json` registration or `agy plugin install`), while Layer 2 (`SessionStart` `CLAUDE_ENV_FILE` PATH shim) enforces on Claude Code unless another harness puts `hooks/shim` first on its shell `PATH`. On `omp` or any harness that loads neither hook file it silently does nothing; there is no equivalent to rely on.
 - `none` means no inventory mechanism matched under that skill's directory (row 14 excluded: not a dependency per the inventory), which is not evidence
   it runs on omp. The skill may still use a Claude Code tool that no row covers.
 - `whats-on-fire` hits row 1 only through its cloud-routine fallback, and `pr-shepherd` and

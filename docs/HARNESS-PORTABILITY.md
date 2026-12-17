@@ -1798,13 +1798,16 @@ rules re-prompt on every env-prefixed script call. Observed on `headroom` (2026-
 `BASH_ENV` / `DYLD_INSERT_LIBRARIES` / `$(...)` cannot match, the skill directory is a single
 `[a-z0-9-]+` segment with no `..` traversal, and the trailing args forbid shell chaining
 metacharacters — adjust the variable allowlist per repo if another script needs an additional
-env var):
+env var). The `~/.gemini/config/plugins/sassy-dog` branch covers a copied `agy plugin install`;
+a checkout registered through `~/.gemini/config/plugins.json` (the preferred dual-harness setup,
+see the README) already matches the `Repos/sassy-dog/skills` branch, because it runs from the
+checkout itself (observed on `agy` 1.5.32, #770):
 
 ```json
 {
   "permissions": {
     "allow": [
-      "unsandboxed(regex:^((REPO|PROJECT_NUMBER|OWNER|SCAN_PATHS|SASSY_DOG_CHECKOUT_TOKEN)=[A-Za-z0-9._/:,-]+ )*(bash )?/Users/<user>/(\\.gemini/config|Repos/sassy-dog/skills)/(skills/[a-z0-9-]+/scripts|scripts)/[a-z0-9._-]+\\.sh( [A-Za-z0-9._/:=@+-]+)*$)",
+      "unsandboxed(regex:^((REPO|PROJECT_NUMBER|OWNER|SCAN_PATHS|SASSY_DOG_CHECKOUT_TOKEN)=[A-Za-z0-9._/:,-]+ )*(bash )?/Users/<user>/(\\.gemini/config(/plugins/sassy-dog)?|Repos/sassy-dog/skills)/(skills/[a-z0-9-]+/scripts|scripts)/[a-z0-9._-]+\\.sh( [A-Za-z0-9._/:=@+-]+)*$)",
       "unsandboxed(git)",
       "unsandboxed(gh)"
     ],

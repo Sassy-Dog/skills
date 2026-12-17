@@ -20,11 +20,13 @@ class CodexSkillsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
         self.destination = self.temp / "skills"
+        self.home = self.temp / "home"
+        self.home.mkdir()
 
     def run_tool(self, *args):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
-            env=dict(os.environ, PATH=str(self.temp)),
+            env=dict(os.environ, PATH=str(self.temp), HOME=str(self.home)),
             capture_output=True, text=True,
         )
 
@@ -59,6 +61,184 @@ class CodexSkillsTest(unittest.TestCase):
         self.assertIn("conflict", result.stderr)
         self.assertEqual(list(self.destination.iterdir()), [conflict])
         self.assertEqual(conflict.readlink(), missing)
+
+    def unlink(self, *args):
+        return self.run_tool("unlink", "--destination", str(self.destination), *args)
+
+    def catalog_state(self):
+        root = SCRIPT.parents[1] / "skills"
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+    def test_unlink_dangling_symlink_outside_catalog_is_left(self):
+        self.destination.mkdir()
+        dangling = self.destination / "gone"
+        dangling.symlink_to(self.temp / "missing")
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {dangling}", result.stdout)
+        self.assertNotIn("removed", result.stdout)
+        self.assertTrue(dangling.is_symlink())
+
+    def test_unlink_dangling_symlink_into_catalog_is_removed(self):
+        self.destination.mkdir()
+        renamed = self.destination / "old-name"
+        renamed.symlink_to(SCRIPT.parents[1] / "skills" / "renamed-away-skill")
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {renamed}", result.stdout)
+        self.assertFalse(renamed.is_symlink())
+
+    def test_unlink_relative_symlink_into_catalog_is_removed(self):
+        # The catalog is a sibling of the destination, so the target is "../repo/skills/alpha"
+        # and only means something against the link's own directory.
+        repo = self.scratch_repo()
+        self.destination.mkdir()
+        relative = self.destination / "alpha"
+        relative.symlink_to("../repo/skills/alpha", target_is_directory=True)
+        result = self.run_scratch(repo, "unlink", "--destination", str(self.destination))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {relative}", result.stdout)
+        self.assertFalse(relative.is_symlink())
+
+    def test_unlink_symlink_to_catalog_root_is_left(self):
+        self.destination.mkdir()
+        root_link = self.destination / "everything"
+        root_link.symlink_to(SCRIPT.parents[1] / "skills", target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {root_link}", result.stdout)
+        self.assertNotIn("removed", result.stdout)
+        self.assertTrue(root_link.is_symlink())
+
+    def scratch_repo(self):
+        # The tool finds its catalog from its own location, so a copy of it inside the scratch
+        # directory has a private skills/ that a test may write beside and run against.
+        repo = self.temp / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPT, repo / "scripts" / "codex-skills.py")
+        for name in ("alpha", "beta"):
+            (repo / "skills" / name).mkdir(parents=True)
+            (repo / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+        return repo
+
+    def run_scratch(self, repo, *args):
+        return subprocess.run(
+            [sys.executable, "-I", str(repo / "scripts" / "codex-skills.py"), *args],
+            env=dict(os.environ, PATH=str(self.temp), HOME=str(self.home)),
+            capture_output=True, text=True,
+        )
+
+    def test_unlink_same_prefix_sibling_of_the_catalog_is_left(self):
+        repo = self.scratch_repo()
+        sibling = repo / "skills-old" / "gamma"
+        sibling.mkdir(parents=True)
+        self.destination.mkdir()
+        foreign = self.destination / "gamma"
+        foreign.symlink_to(sibling, target_is_directory=True)
+        ours = self.destination / "alpha"
+        ours.symlink_to(repo / "skills" / "alpha", target_is_directory=True)
+        result = self.run_scratch(repo, "unlink", "--destination", str(self.destination))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"left {foreign}", result.stdout)
+        self.assertIn(f"removed {ours}", result.stdout)
+        self.assertTrue(foreign.is_symlink())
+        self.assertFalse(ours.is_symlink())
+
+    def test_unlink_destination_is_the_catalog_removes_nothing(self):
+        repo = self.scratch_repo()
+        catalog = repo / "skills"
+        before = sorted(str(p.relative_to(repo)) for p in repo.rglob("*"))
+        result = self.run_scratch(repo, "unlink", "--destination", str(catalog))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("removed", result.stdout)
+        self.assertEqual(result.stdout.count("left "), 2)
+        self.assertEqual(sorted(str(p.relative_to(repo)) for p in repo.rglob("*")), before)
+
+    def test_unlink_symlinked_destination_cleans_the_target_and_keeps_the_symlink(self):
+        real = self.temp / "real-skills"
+        self.assertEqual(self.run_tool("link", "--destination", str(real)).returncode, 0)
+        self.destination.symlink_to(real, target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"removed {self.destination / 'recap'}", result.stdout)
+        self.assertEqual(list(real.iterdir()), [])
+        self.assertTrue(self.destination.is_symlink())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
+    def test_unlink_unwritable_destination_fails_with_exit_one(self):
+        self.assertEqual(self.link().returncode, 0)
+        before = sorted(p.name for p in self.destination.iterdir())
+        self.destination.chmod(0o555)
+        self.addCleanup(self.destination.chmod, 0o755)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL", result.stderr)
+        self.assertEqual(sorted(p.name for p in self.destination.iterdir()), before)
+
+    def test_unlink_removes_only_catalog_symlinks(self):
+        self.assertEqual(self.link().returncode, 0)
+        catalog_count = len(list(self.destination.iterdir()))
+        before = self.catalog_state()
+        real_dir = self.destination / "real-skill"
+        real_dir.mkdir()
+        regular = self.destination / "notes.txt"
+        regular.write_text("keep")
+        elsewhere = self.temp / "elsewhere"
+        elsewhere.mkdir()
+        foreign = self.destination / "foreign"
+        foreign.symlink_to(elsewhere, target_is_directory=True)
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("removed "), catalog_count)
+        self.assertEqual(
+            {p.name for p in self.destination.iterdir()}, {"real-skill", "notes.txt", "foreign"})
+        self.assertTrue(real_dir.is_dir() and regular.read_text() == "keep")
+        self.assertEqual(foreign.readlink(), elsewhere)
+        self.assertEqual(result.stdout.count("left "), 3)
+        self.assertEqual(self.catalog_state(), before)
+
+    def test_unlink_dry_run_changes_nothing(self):
+        self.assertEqual(self.link().returncode, 0)
+        before = sorted(p.name for p in self.destination.iterdir())
+        result = self.unlink("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("would remove", result.stdout)
+        self.assertNotIn("removed ", result.stdout)
+        self.assertEqual(sorted(p.name for p in self.destination.iterdir()), before)
+
+    def test_unlink_missing_destination_is_a_no_op(self):
+        result = self.unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing to unlink", result.stdout)
+        self.assertFalse(self.destination.exists())
+
+    def plugin_copy(self):
+        (self.home / ".gemini/config/plugins/sassy-dog").mkdir(parents=True)
+
+    def test_link_warns_for_both_agy_destinations_when_plugin_copy_exists(self):
+        self.plugin_copy()
+        for relative in (".agents/skills", ".gemini/config/skills"):
+            destination = self.home / relative
+            result = self.run_tool("link", "--destination", str(destination), "--dry-run")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("appear twice", result.stderr)
+            self.assertIn("plugins.json", result.stderr)
+
+    def test_link_default_destination_warns_and_still_links(self):
+        self.plugin_copy()
+        result = self.run_tool("link")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("appear twice", result.stderr)
+        self.assertTrue((self.home / ".agents/skills").is_dir())
+
+    def test_link_does_not_warn_without_plugin_copy_or_for_other_destinations(self):
+        result = self.run_tool("link", "--destination", str(self.home / ".agents/skills"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("appear twice", result.stderr)
+        self.plugin_copy()
+        result = self.link()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("appear twice", result.stderr)
 
     def test_verify_skips_without_codex(self):
         result = self.run_tool("verify")
