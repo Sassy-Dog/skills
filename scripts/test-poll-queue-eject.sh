@@ -463,6 +463,8 @@ ms_expect() { # <label> <condition rc: 0 holds>
 ms_rc() { # <label> <expected exit status of the last ms_run>
     [ "$MS_RC" = "$2" ] || MS_FAILED="$MS_FAILED|$1 (exit $MS_RC)"
 }
+MS_FAIL_FAST=0
+ms_ff() { [ "${MS_FAIL_FAST:-0}" = 1 ] && [ -n "$MS_FAILED" ]; }
 ms_suite() {
     local sc="$1" r
     MS_FAILED=""
@@ -470,50 +472,62 @@ ms_suite() {
     ms_run "$sc" "$H1"
     ms_rc "no flag: queue enqueues (exit 10)" 10
     ms_expect "no flag: no expectedHeadOid and no head read" "$(! grep -qE 'expectedHeadOid|headRefOid' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     ms_run "$sc" "$H1" --direct
     ms_rc "no flag: direct merges (exit 0)" 0
     ms_expect "no flag: direct merge carries no --match-head-commit" "$(! grep -q -- '--match-head-commit' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # match: queue
     ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "match: queue enqueues (exit 10)" 10
     ms_expect "match: a successful bound enqueue prints no BOUND ENQUEUE FAILED" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
     ms_expect "match: the mutation input carries expectedHeadOid" "$(grep -q 'expectedHeadOid:\$eho' "$MS_CALLS"; echo $?)"
     ms_expect "match: the mutation is given the reviewed id" "$(grep -q "eho=$H1" "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     ms_run "$sc" "$H64" --expected-head "$H64"
     ms_rc "match: a 64-hex id is accepted" 10
+    ms_ff && return 0
     # match: direct
     ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "match: direct merges (exit 0)" 0
     ms_expect "match: direct merge carries --match-head-commit" \
         "$(grep -qE "pr merge 585 .*--squash --delete-branch --match-head-commit $H1" "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # mismatch: queue and direct — exit 25, nothing written
     ms_run "$sc" "$H2" --expected-head "$H1"
     ms_rc "mismatch queue: exit 25" 25
     ms_expect "mismatch queue: no enqueue or merge call" "$(! ms_wrote; echo $?)"
     ms_expect "mismatch queue: says the head moved" "$(grep -q 'HEAD MOVED' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     ms_run "$sc" "$H2" --direct --expected-head "$H1"
     ms_rc "mismatch direct: exit 25" 25
     ms_expect "mismatch direct: no enqueue or merge call" "$(! ms_wrote; echo $?)"
+    ms_ff && return 0
     # an unreadable head is a wait, never a merge
     MS_HEAD_RC=1 ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "unreadable head: exit 11" 11
     ms_expect "unreadable head: no enqueue or merge call" "$(! ms_wrote; echo $?)"
+    ms_ff && return 0
     # no flag, the --auto fallback: unbound, exactly as before
     MS_ENQUEUE_RC=1 ms_run "$sc" "$H1"
     ms_rc "no flag: fallback enqueues (exit 10)" 10
     ms_expect "no flag: the unbound fallback prints no BOUND ENQUEUE FAILED" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     MS_ENQUEUE_RC=1 MS_MERGE_RC=1 ms_run "$sc" "$H1"
     ms_rc "no flag: mutation and fallback both fail: exit 11" 11
     ms_expect "no flag: a failing unbound enqueue prints no BOUND ENQUEUE FAILED (the fallback owns it)" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
     ms_expect "no flag: fallback is a bare gh pr merge --auto" \
         "$(grep -qE 'pr merge 585 .*--auto( |$)' "$MS_CALLS" && ! grep -q -- '--match-head-commit' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # a failing merge call is not confirmed (also keeps MS_MERGE_RC honest)
     MS_MERGE_RC=1 ms_run "$sc" "$H1" --direct
     ms_rc "no flag: a failed direct merge is not confirmed (exit 11)" 11
+    ms_ff && return 0
     # a refused BOUND write: a moved head is 25 and the fallback is not tried
     MS_ENQUEUE_RC=1 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound enqueue refused, head moved: exit 25" 25
     ms_expect "bound enqueue refused, head moved: the --auto fallback is not tried" "$(! grep -q 'pr merge' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # #587: no armed state outlives a bound run. --match-head-commit is checked only when
     # auto-merge is ARMED, so a bound run never arms the --auto fallback: the mutation failing
     # (or the node id unresolved) is exit 11, with no `pr merge` call at all.
@@ -528,11 +542,13 @@ ms_suite() {
         "$(grep -q 're-run, and if the next pass prints this again a human enqueues or merges it)$' <<<"$MS_OUT"; echo $?)"
     ms_expect "bound enqueue refused: the line never says every appearance needs a human (#592)" \
         "$(! grep -q 'a human must enqueue or merge it' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     # #592: a gh-retry that ran out of attempts on transient errors is not a refusal
     MS_ENQUEUE_RC=1 MS_ENQUEUE_ERR="502 Bad Gateway" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound enqueue, retries exhausted: exit 11" 11
     ms_expect "bound enqueue, retries exhausted: the cause says retries ran out (gh-retry 124), not refused" \
         "$(grep -q '^BOUND ENQUEUE FAILED — .*retries ran out on transient errors (gh-retry 124); the head is unchanged' <<<"$MS_OUT" && ! grep -q '^BOUND ENQUEUE FAILED — .*refused (gh exit' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     # #592: the refusal text is one line of at most 200 characters, token-shaped strings masked
     long="$(printf 'x%.0s' $(seq 1 300))"
     MS_ENQUEUE_RC=4 MS_ENQUEUE_ERR="$(printf 'ghp_SECRET123 %s\nsecond line' "$long")" ms_run "$sc" "$H1" --expected-head "$H1"
@@ -540,17 +556,21 @@ ms_suite() {
     ms_expect "bound enqueue refused: the stderr text is cut to at most 200 characters" \
         "$(grep -qE '^BOUND ENQUEUE FAILED.*x{150}' <<<"$MS_OUT" && ! grep -qE '^BOUND ENQUEUE FAILED.*x{201}' <<<"$MS_OUT"; echo $?)"
     ms_expect "bound enqueue refused: a token-shaped string is masked" "$(! grep -q 'SECRET123' <<<"$(bline)"; echo $?)"
+    ms_ff && return 0
     MS_ENQUEUE_RC=4 MS_ENQUEUE_ERR="$(printf 'first line\nsecond line')" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_expect "bound enqueue refused: only the first stderr line reaches the cause" \
         "$(grep -q 'refused (gh exit 4): first line; the head' <<<"$MS_OUT" && ! grep -q 'second line' <<<"$(bline)"; echo $?)"
+    ms_ff && return 0
     # #592: the Bearer/token mask and the control-byte strip each have their own case
     MS_ENQUEUE_RC=4 MS_ENQUEUE_ERR="Authorization: Bearer abc123BEARER rejected" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_expect "bound enqueue refused: a Bearer credential is masked in the cause" \
         "$(grep -q 'refused (gh exit 4): Authorization: Bearer \*\*\*' <<<"$(bline)" && ! grep -q 'abc123BEARER' <<<"$(bline)"; echo $?)"
+    ms_ff && return 0
     MS_ENQUEUE_RC=4 MS_ENQUEUE_ERR="bad${ESC}[31mred" ms_run "$sc" "$H1" --expected-head "$H1"
     bl="$(bline)"
     ms_expect "bound enqueue refused: control bytes are stripped from the cause" \
         "$(case "$bl" in *"$ESC"*) echo 1 ;; *"refused (gh exit 4): bad[31mred"*) echo 0 ;; *) echo 1 ;; esac)"
+    ms_ff && return 0
     # #592: a transient error before the refusal: gh-retry's own log line is not the cause, but still reaches stderr
     rm -f "$MS_CALLS.enqfirst"
     MS_ENQUEUE_RC=4 MS_ENQUEUE_ERR="Pull request is not mergeable" MS_ENQUEUE_ERR_FIRST="502 Bad Gateway" ms_run "$sc" "$H1" --expected-head "$H1"
@@ -559,20 +579,24 @@ ms_suite() {
     ms_expect "bound enqueue refused after a transient error: gh-retry's log still reaches stderr" \
         "$(grep -q '^\[gh-retry\] attempt 1/5' <<<"$MS_OUT"; echo $?)"
     rm -f "$MS_CALLS.enqfirst"
+    ms_ff && return 0
     # #594: gh's real shape is a JSON body on stdout (no trailing newline) then `gh: <msg>`; the cause carries the message
     MS_ENQUEUE_RC=1 MS_ENQUEUE_JSON='{"data":{"enqueuePullRequest":null},"errors":[{"type":"NOT_FOUND","message":"scaffold"}]}' MS_ENQUEUE_ERR="Pull request is not queueable" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_expect "bound enqueue refused with a JSON body: the cause carries gh's message, not the JSON body (#594)" \
         "$(grep -q 'refused (gh exit 1): Pull request is not queueable; the head' <<<"$(bline)" && ! grep -q '{"data"' <<<"$(bline)"; echo $?)"
+    ms_ff && return 0
     # #592: a mutation that SUCCEEDED but whose queue entry lags prints no BOUND ENQUEUE FAILED
     MS_LAG=1 ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound enqueue succeeded, confirm lags: exit 11" 11
     ms_expect "bound enqueue succeeded, confirm lags: prints no BOUND ENQUEUE FAILED" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
     ms_expect "bound enqueue succeeded, confirm lags: says enqueue not confirmed — re-run" "$(grep -q 'enqueue not confirmed — re-run' <<<"$MS_OUT"; echo $?)"
     ms_expect "bound enqueue refused, head unchanged: no auto-merge armed (no pr merge call)" "$(! grep -q 'pr merge' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     MS_NOID=1 ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound, node id unresolved: exit 11" 11
     ms_expect "bound, node id unresolved: stdout names BOUND ENQUEUE FAILED and the cause" \
         "$(grep -q '^BOUND ENQUEUE FAILED — the PR node id did not resolve' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     # a refused enqueue whose head re-read ALSO fails must not claim "unchanged" (#590 review)
     MS_ENQUEUE_RC=1 MS_HEAD_FAIL_AT=2 ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound enqueue refused, head re-read fails: exit 11" 11
@@ -581,41 +605,53 @@ ms_suite() {
     ms_expect "bound enqueue refused, head re-read fails: never claims the head is unchanged" \
         "$(! grep -q 'head is unchanged' <<<"$MS_OUT"; echo $?)"
     ms_expect "bound, node id unresolved: no auto-merge armed (no pr merge call)" "$(! grep -q 'pr merge' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # node id unresolved AND the head moves after the gate's read: no bound write was attempted, so this pass
     # does not re-read the head and answers 11; the NEXT pass's head gate (the PR now reports H2) answers 25.
     MS_NOID=1 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --expected-head "$H1"
     ms_rc "bound, node id unresolved, head moved after the gate: exit 11 (no write was attempted)" 11
     ms_expect "bound, node id unresolved, head moved: no auto-merge armed" "$(! grep -q 'pr merge' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     MS_NOID=1 ms_run "$sc" "$H2" --expected-head "$H1"
     ms_rc "bound, node id unresolved, next pass sees the moved head: exit 25" 25
     ms_expect "bound, next pass: nothing written" "$(! ms_wrote; echo $?)"
+    ms_ff && return 0
     MS_NOID=1 ms_run "$sc" "$H1"
     ms_rc "no flag, node id unresolved: the --auto fallback still enqueues (exit 10)" 10
+    ms_ff && return 0
     MS_MERGE_RC=1 MS_MOVE_AT=3 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "bound direct merge refused, head moved: exit 25" 25
+    ms_ff && return 0
     MS_MERGE_RC=1 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "bound direct merge refused, head unchanged: exit 11 as before" 11
+    ms_ff && return 0
     # the bound --direct staleness update
     # #590: the REST update is asynchronous (202), so 25 only once the head has actually moved.
     MS_BEHIND=3 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "stale + bound: update succeeds and the head moved, exit 25 (re-review the update; not 11, a re-run would only reach 25)" 25
     ms_expect "stale + bound: the 25 names the new head" "$(grep -q "to $H2" <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     MS_BEHIND=3 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "stale + bound: update accepted but the head never moves within the bound, exit 11" 11
     ms_expect "stale + bound: never moved: says update requested, head not yet moved" \
         "$(grep -q 'update requested, head not yet moved — re-run' <<<"$MS_OUT"; echo $?)"
     ms_expect "stale + bound: never moved: no merge call" "$(! grep -qE '^pr merge' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # the wait env is validated before any PUT: a poll below 1 with a wait above 0 would spin
     MS_UPDATE_WAIT=5 MS_UPDATE_POLL=0 MS_BEHIND=3 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "update wait above 0 with poll 0: refused, exit 1" 1
     ms_expect "update wait above 0 with poll 0: refused before ANY gh call (so before the PUT)" "$(! ms_any_call; echo $?)"
+    ms_ff && return 0
     MS_UPDATE_WAIT=0 MS_UPDATE_POLL=0 MS_BEHIND=3 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "update wait 0 with poll 0 is allowed" 25
+    ms_ff && return 0
     MS_UPDATE_WAIT=x MS_UPDATE_POLL=1 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "a non-numeric update wait: refused, exit 1" 1
+    ms_ff && return 0
     # "08" is invalid octal to bash arithmetic: it must read as 8
     MS_UPDATE_WAIT=08 MS_UPDATE_POLL=01 MS_BEHIND=3 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "update wait 08 and poll 01 are read as decimal (accepted, head moved: exit 25)" 25
+    ms_ff && return 0
     # under --watch the wait is clamped to the watch budget. The case compares the bound the script PRINTS
     # against the watch budget (5) while the configured wait is 30. The stub moves the head on the first
     # poll, so neither the real run nor a mutant waits; the printed bound is floored at 0 by the script.
@@ -626,35 +662,45 @@ ms_suite() {
     ms_expect "watch: the update wait is clamped to the watch budget (printed bound is between 0 and 5)" \
         "$(if [ -n "$wbound" ] && [ "$wbound" -ge 0 ] && [ "$wbound" -le 5 ]; then echo 0; else echo 1; fi)"
     ms_expect "watch: a clamped wait whose head moves still exits 25" "$(if [ "$MS_RC" = 25 ]; then echo 0; else echo 1; fi)"
-    MS_UPDATE_WAIT=2 MS_UPDATE_POLL=1 MS_BEHIND=3 ms_run "$sc" "$H1" --direct --expected-head "$H1" --watch 1 --poll 0
-    ms_expect "watch: an unmoved head under the clamp still exits through the bounded watch (11)" \
-        "$([ "$MS_RC" = 11 ] && grep -q 'bounded-exit' <<<"$MS_OUT"; echo $?)"
-    MS_UPDATE_WAIT=2 MS_UPDATE_POLL=1 MS_BEHIND=3 MS_MOVE_AT=4 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
-    ms_rc "stale + bound: the head moves on a later read within the bound: exit 25" 25
+    ms_ff && return 0
     MS_BEHIND=3 MS_MOVE_AT=2 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_expect "stale + bound: says the head moved by design" "$(grep -q 'moved by design' <<<"$MS_OUT"; echo $?)"
     ms_expect "stale + bound: REST update carries expected_head_sha" "$(grep -q "update-branch -f expected_head_sha=$H1" "$MS_CALLS"; echo $?)"
     ms_expect "stale + bound: no unbound gh pr update-branch and no merge" "$(! grep -qE '^pr (update-branch|merge)' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     MS_BEHIND=3 MS_UPDATE_RC=1 MS_MOVE_AT=3 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "stale + bound: update refused, head moved: exit 25" 25
+    ms_ff && return 0
     MS_BEHIND=3 MS_UPDATE_RC=1 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     ms_rc "stale + bound: update refused, head unchanged: exit 11" 11
     ms_expect "stale + bound: update refused, head unchanged: update it by hand" "$(grep -q 'update it by hand' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     MS_BEHIND=3 ms_run "$sc" "$H1" --direct
     ms_rc "stale + no flag: unchanged, exit 11" 11
     ms_expect "stale + no flag: uses gh pr update-branch, not the REST form" \
         "$(grep -q '^pr update-branch' "$MS_CALLS" && ! grep -q 'expected_head_sha' "$MS_CALLS"; echo $?)"
+    ms_ff && return 0
     # 25 is terminal under --watch (not re-polled)
     ms_run "$sc" "$H2" --expected-head "$H1" --watch 1 --poll 0
     ms_expect "watch: exit 25 ends the loop" "$([ "$MS_RC" = 25 ] && ! grep -q 'bounded-exit' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
     # malformed ids: exit 1 before ANY gh call
     for r in "" HEAD main abc123 "${H1}0" "${H1:0:39}" "$(printf 'A%.0s' $(seq 1 40))" "-x" "${H1:0:39}g"; do
         ms_run "$sc" "$H1" --expected-head "$r"
         ms_rc "malformed '$r': exit 1" 1
         ms_expect "malformed '$r': refused before any gh call" "$(! ms_any_call; echo $?)"
+        ms_ff && return 0
     done
     ms_run "$sc" "$H1" --expected-head
     ms_expect "missing value: exit 1 before any gh call" "$([ "$MS_RC" = 1 ] && ! ms_any_call; echo $?)"
+    ms_ff && return 0
+    # Timed wait cases run last so fast-failing mutants do not sit through real sleeps.
+    MS_UPDATE_WAIT=2 MS_UPDATE_POLL=1 MS_BEHIND=3 ms_run "$sc" "$H1" --direct --expected-head "$H1" --watch 1 --poll 0
+    ms_expect "watch: an unmoved head under the clamp still exits through the bounded watch (11)" \
+        "$([ "$MS_RC" = 11 ] && grep -q 'bounded-exit' <<<"$MS_OUT"; echo $?)"
+    ms_ff && return 0
+    MS_UPDATE_WAIT=2 MS_UPDATE_POLL=1 MS_BEHIND=3 MS_MOVE_AT=4 MS_HEAD_LATER="$H2" ms_run "$sc" "$H1" --direct --expected-head "$H1"
+    ms_rc "stale + bound: the head moves on a later read within the bound: exit 25" 25
 }
 
 ms_suite "$MS_SRC/merge-shepherd.sh"
@@ -724,7 +770,7 @@ open(p, "w").write(s.replace(old, new))
     if ! mutant_parses "$d/merge-shepherd.sh"; then
         bad "merge-shepherd mutant '$label' did not apply (the mutated copy does not parse)"; return
     fi
-    ms_suite "$d/merge-shepherd.sh"
+    MS_FAIL_FAST=1 ms_suite "$d/merge-shepherd.sh"
     if [ -n "$MS_FAILED" ]; then ok "merge-shepherd mutant '$label' fails the suite"
     else bad "merge-shepherd mutant '$label' passes the suite — its case is vacuous"; fi
 }
@@ -881,16 +927,25 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 t8_git() { git -c user.name=t -c user.email=t@example.invalid "$@"; }
 t8_mk() { # <name> -> repo with origin/main one commit ahead of the local main
     local d="$T8/$T8_N-$1" o="$T8/$T8_N-$1-origin.git"
-    git init -q --bare -b main "$o"
-    git init -q -b main "$d"
-    t8_git -C "$d" commit -q --allow-empty -m base
-    git -C "$d" remote add origin "$o"; git -C "$d" push -q -u origin main
-    git -C "$d" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-    t8_git -C "$d" switch -q -c feat/pr
-    t8_git -C "$d" switch -q -c feat/other main
-    git clone -q "$o" "$T8/$T8_N-$1-up"
-    t8_git -C "$T8/$T8_N-$1-up" commit -q --allow-empty -m squash-merge
-    git -C "$T8/$T8_N-$1-up" push -q origin main
+    if [ ! -d "$T8/tmpl-origin.git" ]; then
+        git init -q --bare -b main "$T8/tmpl-origin.git"
+        git init -q -b main "$T8/tmpl-repo"
+        t8_git -C "$T8/tmpl-repo" commit -q --allow-empty -m base
+        git -C "$T8/tmpl-repo" remote add origin "$T8/tmpl-origin.git"; git -C "$T8/tmpl-repo" push -q -u origin main
+        git -C "$T8/tmpl-repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+        t8_git -C "$T8/tmpl-repo" switch -q -c feat/pr
+        t8_git -C "$T8/tmpl-repo" switch -q -c feat/other main
+        git clone -q "$T8/tmpl-origin.git" "$T8/tmpl-up"
+        t8_git -C "$T8/tmpl-up" commit -q --allow-empty -m squash-merge
+        git -C "$T8/tmpl-up" push -q origin main
+    fi
+    cp -R "$T8/tmpl-origin.git" "$o"
+    cp -R "$T8/tmpl-repo" "$d"
+    git -C "$d" remote set-url origin "$o"
+    if [ "$1" = rc ]; then
+        cp -R "$T8/tmpl-up" "$T8/$T8_N-$1-up"
+        git -C "$T8/$T8_N-$1-up" remote set-url origin "$o"
+    fi
     echo "$d"
 }
 T8_OUT=""; T8_N=0; T8_CALLS="$T8/calls"
@@ -930,37 +985,54 @@ t8_refuse_switch_fixture() {
     echo dirty >>"$1/f.txt"
     if git -C "$1" switch -q main 2>/dev/null; then return 1; fi
 }
-t8_suite() { # <script path>   (sets T8_FAILED)
+T8_FAIL_FAST=0
+t8_suite() { # <script path> [required failure substring]   (sets T8_FAILED)
     MS_SRC_SAVE="$MS_SRC"; MS_SRC="$(dirname "$1")"; T8_FAILED=""; T8_N=$((T8_N+1))
-    local d wt
+    local d wt want="${2:-}"
     f() { T8_FAILED="$T8_FAILED|$1"; }
+    t8_ff() {
+        [ "${T8_FAIL_FAST:-0}" = 1 ] || return 1
+        if [ -n "$want" ]; then [[ "$T8_FAILED|" == *"|$want|"* ]]; else [ -n "$T8_FAILED" ]; fi
+    }
+    l_td="$(t8_list_sh "$MS_SRC/teardown.sh")"
+    [ -n "$l_td" ] && [ "$(t8_list_sh "$MS_SRC/merge-shepherd.sh")" = "$l_td" ] \
+        || f "op marker list differs from teardown.sh's"
+    [ -n "$l_td" ] && [ "$(t8_list_guard "$MS_SRC/checkout-guard.sh")" = "$l_td" ] \
+        || f "op marker list differs from checkout-guard.sh's no_git_operation()"
+    t8_guard_has_lock "$MS_SRC/checkout-guard.sh" || f "checkout-guard.sh's no_git_operation() lost index.lock"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk a)"; git -C "$d" switch -q feat/other
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(t8_cur "$d")" = feat/other ] || f "unrelated: branch moved"
     grep -q '^  KEEP primary checkout on feat/other' <<<"$T8_OUT" || f "unrelated: no KEEP line"
     grep -q ' @ ' <<<"$T8_OUT" && f "unrelated: printed the default-branch HEAD line"
     t8_mains "$d" && f "unrelated: main was fast-forwarded"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk b)"; git -C "$d" switch -q feat/pr
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(t8_cur "$d")" = main ] || f "own head: not switched to main"
     t8_mains "$d" || f "own head: main not fast-forwarded"
     grep -q 'KEEP primary' <<<"$T8_OUT" && f "own head: printed KEEP"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk c)"; git -C "$d" switch -q main
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(t8_cur "$d")" = main ] || f "default: left main"
     t8_mains "$d" || f "default: not fast-forwarded"
     t8_viewed && f "default: made a gh pr view call"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # a tag named like the branch: `symbolic-ref --short` would print heads/main and miss
     d="$(t8_mk t)"; git -C "$d" switch -q main; git -C "$d" tag main
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(t8_cur "$d")" = main ] || f "default with same-named tag: left main"
     t8_mains "$d" || f "default with same-named tag: not fast-forwarded"
     grep -q 'KEEP primary' <<<"$T8_OUT" && f "default with same-named tag: printed KEEP"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk d)"; git -C "$d" switch -q --detach feat/other
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(t8_cur "$d")" = main ] || f "detached: not switched to main"
     t8_mains "$d" || f "detached: not fast-forwarded"
     t8_viewed && f "detached: made a gh pr view call"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # #618: detached mid-bisect and mid-rebase are KEPT
     d="$(t8_mk i)"; git -C "$d" switch -q feat/other
     t8_git -C "$d" commit -q --allow-empty -m c1; t8_git -C "$d" commit -q --allow-empty -m c2; t8_git -C "$d" commit -q --allow-empty -m c3
@@ -974,6 +1046,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(git -C "$d" rev-parse HEAD)" = "$h0" ] || f "detached mid-bisect: HEAD moved"
     t8_mains "$d" && f "detached mid-bisect: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on (detached) (a git operation' <<<"$T8_OUT" || f "detached mid-bisect: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk j)"; git -C "$d" switch -q feat/other
     echo one >"$d/f.txt"; git -C "$d" add f.txt; t8_git -C "$d" commit -q -m one
     git -C "$d" switch -q --detach feat/other
@@ -986,10 +1059,12 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(git -C "$d" rev-parse HEAD)" = "$h0" ] || f "detached mid-rebase: HEAD moved"
     t8_mains "$d" && f "detached mid-rebase: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on (detached) (a git operation' <<<"$T8_OUT" || f "detached mid-rebase: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk k)"; git -C "$d" switch -q --detach feat/other
     touch "$(git -C "$d" rev-parse --absolute-git-dir)/sequencer"
     T8_HEAD=feat/pr t8_run "$d"
     t8_mains "$d" && f "detached with only a sequencer marker: main was fast-forwarded"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # #621: an attached primary with an operation under way is KEPT too
     d="$(t8_mk p)"; git -C "$d" switch -q main
     git -C "$d" bisect start >/dev/null || f "default mid-bisect: bisect start failed"
@@ -1000,6 +1075,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(t8_cur "$d")" = main ] || f "default mid-bisect: left main"
     t8_mains "$d" && f "default mid-bisect: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on main (a git operation' <<<"$T8_OUT" || f "default mid-bisect: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk q)"; git -C "$d" switch -q feat/pr
     git -C "$d" bisect start >/dev/null || f "PR head mid-bisect: bisect start failed"
     [ -e "$(git -C "$d" rev-parse --absolute-git-dir)/BISECT_LOG" ] || f "PR head mid-bisect: fixture has no BISECT_LOG"
@@ -1007,11 +1083,13 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(t8_cur "$d")" = feat/pr ] || f "PR head mid-bisect: HEAD moved"
     t8_mains "$d" && f "PR head mid-bisect: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on feat/pr (a git operation' <<<"$T8_OUT" || f "PR head mid-bisect: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk s)"; git -C "$d" switch -q main
     touch "$(git -C "$d" rev-parse --absolute-git-dir)/sequencer"
     T8_HEAD=feat/pr t8_run "$d"
     t8_mains "$d" && f "default with only a sequencer marker: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on main (a git operation' <<<"$T8_OUT" || f "default with only a sequencer marker: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # #621: a refused switch skips the ff and the closing line
     d="$(t8_mk ra)"; t8_refuse_switch_fixture "$d" || f "refused switch, PR head: fixture switch was not refused"
     h0="$(git -C "$d" rev-parse HEAD)"
@@ -1021,6 +1099,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     grep -q '^  main @' <<<"$T8_OUT" && f "refused switch, PR head: printed the closing line"
     grep -q 'ff reconcile skipped' <<<"$T8_OUT" || f "refused switch, PR head: no ff reconcile skipped line"
     t8_mains "$d" && f "refused switch, PR head: main was fast-forwarded"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk rb)"; t8_refuse_switch_fixture "$d" || f "refused switch, detached: fixture switch was not refused"
     h0="$(git -C "$d" rev-parse HEAD)"; git -C "$d" switch -q --detach feat/pr 2>/dev/null || f "refused switch, detached: could not detach"
     T8_HEAD=feat/pr t8_run "$d"
@@ -1028,6 +1107,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(t8_cur "$d")" = DETACHED ] || f "refused switch, detached: no longer detached"
     grep -q '^  main @' <<<"$T8_OUT" && f "refused switch, detached: printed the closing line"
     grep -q 'ff reconcile skipped' <<<"$T8_OUT" || f "refused switch, detached: no ff reconcile skipped line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk rc)"; t8_refuse_switch_fixture "$d" || f "refused switch, ancestor: fixture switch was not refused"
     git -C "$d" push -q origin feat/pr
     git -C "$T8/$T8_N-rc-up" fetch -q origin
@@ -1037,40 +1117,41 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     T8_HEAD=feat/pr t8_run "$d"
     [ "$(git -C "$d" rev-parse refs/heads/feat/pr)" = "$h0" ] || f "refused switch, PR head an ancestor of origin/main: the PR branch moved"
     grep -q '^  main @' <<<"$T8_OUT" && f "refused switch, PR head an ancestor of origin/main: printed the closing line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk rd)"; git -C "$d" switch -q main; rm -f "$T8/shim3.n"
     T8_HEAD=feat/pr PATH="$T8/gitshim3:$PATH" t8_run "$d"
     t8_mains "$d" && f "HEAD unreadable after the switch: main was fast-forwarded"
     grep -q '^  main @' <<<"$T8_OUT" && f "HEAD unreadable after the switch: printed the closing line"
     grep -q 'ff reconcile skipped' <<<"$T8_OUT" || f "HEAD unreadable after the switch: no ff reconcile skipped line"
-    l_td="$(t8_list_sh "$MS_SRC/teardown.sh")"
-    [ -n "$l_td" ] && [ "$(t8_list_sh "$MS_SRC/merge-shepherd.sh")" = "$l_td" ] \
-        || f "op marker list differs from teardown.sh's"
-    [ -n "$l_td" ] && [ "$(t8_list_guard "$MS_SRC/checkout-guard.sh")" = "$l_td" ] \
-        || f "op marker list differs from checkout-guard.sh's no_git_operation()"
-    t8_guard_has_lock "$MS_SRC/checkout-guard.sh" || f "checkout-guard.sh's no_git_operation() lost index.lock"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk e)"; git -C "$d" switch -q feat/other
     T8_HEAD_RC=1 t8_run "$d"
     [ "$(t8_cur "$d")" = feat/other ] || f "head read fails: branch moved"
     grep -q '^  KEEP primary checkout on feat/other' <<<"$T8_OUT" || f "head read fails: no KEEP line"
     grep -q 'KEEP primary.*PR head branch unreadable' <<<"$T8_OUT" || f "head read fails: KEEP does not say the head ref was unreadable"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk f)"; git -C "$d" switch -q feat/other
     T8_HEAD="" t8_run "$d"
     [ "$(t8_cur "$d")" = feat/other ] || f "head empty: branch moved"
     grep -q '^  KEEP primary checkout on feat/other' <<<"$T8_OUT" || f "head empty: no KEEP line"
     grep -q 'KEEP primary.*PR head branch unreadable' <<<"$T8_OUT" || f "head empty: KEEP does not say the head ref was unreadable"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # gh-retry returns gh's combined stdout+stderr: a noisy read is not a branch name
     d="$(t8_mk n)"; git -C "$d" switch -q feat/pr
     T8_HEAD=feat/pr T8_NOISE=1 t8_run "$d"
     [ "$(t8_cur "$d")" = feat/pr ] || f "noisy head read: branch moved"
     grep -q 'KEEP primary.*PR head branch unreadable' <<<"$T8_OUT" || f "noisy head read: KEEP does not say the head ref was unreadable"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk g)"; git -C "$d" switch -q main
     T8_HEAD_RC=1 t8_run "$d"
     if [ "$(t8_cur "$d")" = main ] && t8_mains "$d"; then :; else f "head read fails on default: not reconciled"; fi
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # unreadable HEAD: a git shim makes `symbolic-ref -q HEAD` fail with 128 (not 1 = detached)
     d="$(t8_mk h)"; git -C "$d" switch -q feat/other
     T8_HEAD=feat/pr PATH="$T8/gitshim:$PATH" t8_run "$d"
     [ "$(t8_cur "$d")" = feat/other ] || f "unreadable HEAD: branch moved"
     grep -q '^  KEEP primary checkout on (unknown)' <<<"$T8_OUT" || f "unreadable HEAD: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # #618 fail-closed: a detached primary whose git dir cannot be read (rev-parse --absolute-git-dir fails) is KEPT
     d="$(t8_mk m)"; git -C "$d" switch -q --detach feat/other
     h0="$(git -C "$d" rev-parse HEAD)"
@@ -1078,6 +1159,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(git -C "$d" rev-parse HEAD)" = "$h0" ] || f "detached, git dir unreadable: HEAD moved"
     t8_mains "$d" && f "detached, git dir unreadable: main was fast-forwarded"
     grep -q '^  KEEP primary checkout on (detached) (a git operation' <<<"$T8_OUT" || f "detached, git dir unreadable: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # #615's own scenario end to end: a linked worktree on an isolation branch, primary on an unrelated branch
     d="$(t8_mk w)"; git -C "$d" switch -q feat/other
     wt="$d-wts/agent-wt1"; mkdir -p "$d-wts"
@@ -1087,6 +1169,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt1 && f "linked worktree, unrelated primary: isolation branch not deleted"
     [ "$(t8_cur "$d")" = feat/other ] || f "linked worktree, unrelated primary: primary moved"
     grep -q '^  KEEP primary checkout on feat/other' <<<"$T8_OUT" || f "linked worktree, unrelated primary: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     d="$(t8_mk x)"; git -C "$d" switch -q feat/other
     wt="$d-wts/agent-wt2"; mkdir -p "$d-wts"
     git -C "$d" worktree add -q -b worktree-agent-wt2 "$wt" main
@@ -1095,6 +1178,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt2 || f "linked worktree, head read fails: isolation branch deleted without the head ref"
     [ "$(t8_cur "$d")" = feat/other ] || f "linked worktree, head read fails: primary moved"
     grep -q '^  KEEP primary checkout on feat/other' <<<"$T8_OUT" || f "linked worktree, head read fails: no KEEP line"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # run FROM INSIDE the worktree it removes: the cwd vanishes mid-run, and a good head ref
     # must still read as good (primary on the PR's head is switched + ff'd, isolation branch deleted)
     d="$(t8_mk y)"; git -C "$d" switch -q feat/pr
@@ -1106,6 +1190,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ "$(t8_cur "$d")" = main ] || f "run from inside the removed worktree: primary on the PR head not switched to main"
     t8_mains "$d" || f "run from inside the removed worktree: main not fast-forwarded"
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt3 && f "run from inside the removed worktree: isolation branch not deleted"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # --worktree is the CALLER's path. From linked worktree wt4, "nested/agent-wt5" names
     # nothing, so nothing is removed, although the primary teardown moves to does have a live
     # worktree at that path: resolved there, `worktree remove --force` deleted it and its
@@ -1120,6 +1205,7 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ -e "$d/nested/agent-wt5/uncommitted" ] || f "relative --worktree naming nothing from the caller's cwd: resolved against the primary, another worktree deleted"
     grep -q 'worktree removed' <<<"$T8_OUT" && f "relative --worktree naming nothing from the caller's cwd: claimed a removal"
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt5 || f "relative --worktree naming nothing from the caller's cwd: live worktree's isolation branch deleted"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # the relative form is honoured when it does name something from the caller's cwd: a
     # sibling worktree the primary has nothing at, reached through a leading ..
     d="$(t8_mk u)"; git -C "$d" switch -q feat/other
@@ -1130,12 +1216,14 @@ t8_suite() { # <script path>   (sets T8_FAILED)
     [ ! -e "$d-wts/agent-wt7" ] || f "relative --worktree from the caller's cwd: worktree not removed"
     [ -e "$wt" ] || f "relative --worktree from the caller's cwd: removed the caller's own worktree"
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt7 && f "relative --worktree from the caller's cwd: isolation branch not deleted"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # an idempotent re-run after the directory has gone: the path still names the isolation branch
     d="$(t8_mk r)"; git -C "$d" switch -q feat/other
     git -C "$d" worktree add -q -b worktree-agent-wt8 "$d/nested/agent-wt8" main
     git -C "$d" worktree remove --force "$d/nested/agent-wt8"
     T8_HEAD=feat/pr t8_run "$d" --worktree nested/agent-wt8
     git -C "$d" show-ref --verify --quiet refs/heads/worktree-agent-wt8 && f "relative --worktree already gone: isolation branch not deleted"
+    t8_ff && { MS_SRC="$MS_SRC_SAVE"; return 0; }
     # `--worktree .` from inside it, checked out on the PR head: only the real directory name,
     # never ".", can name the isolation branch
     d="$(t8_mk v)"; git -C "$d" switch -q feat/other
@@ -1166,7 +1254,7 @@ open(p, "w").write(s.replace(old, new))
     if ! mutant_parses "$d/${T8_MUT_FILE:-merge-shepherd.sh}"; then
         bad "teardown mutant '$1' did not apply (the mutated copy does not parse)"; return
     fi
-    t8_suite "$d/merge-shepherd.sh"
+    T8_FAIL_FAST=1 t8_suite "$d/merge-shepherd.sh" "${4:-}"
     if [ -z "$T8_FAILED" ]; then bad "teardown mutant '$1' passes the suite — its case is vacuous"
     elif [ -n "${4:-}" ] && [[ "$T8_FAILED|" != *"|$4|"* ]]; then bad "teardown mutant '$1' fails the suite, but not at: $4"
     else ok "teardown mutant '$1' fails the suite"; fi
@@ -1274,52 +1362,65 @@ mm_merged_with() { # <method>: exactly one merge call, by that method, deleting 
     [ "$(grep -c 'pr merge' "$MS_CALLS")" = 1 ] && grep -qE -- "pr merge 585 .*--$1 --delete-branch" "$MS_CALLS"
 }
 mm_no_merge() { ! grep -q 'pr merge' "$MS_CALLS"; }
+MM_FAIL_FAST=0
+mm_ff() { [ "${MM_FAIL_FAST:-0}" = 1 ] && [ -n "$MM_FAILED" ]; }
 mm_suite() {
     local sc="$1" i m
     MM_FAILED=""
     MS_METHODS="true true true" ms_run "$sc" "$H1" --direct
     mm_rc "all allowed: merges" 0
     mm_expect "all allowed: squash is preferred" "$(mm_merged_with squash; echo $?)"
+    mm_ff && return 0
     MS_METHODS="true false false" ms_run "$sc" "$H1" --direct
     mm_expect "squash only: squash" "$(mm_merged_with squash; echo $?)"
+    mm_ff && return 0
     MS_METHODS="false true true" ms_run "$sc" "$H1" --direct
     mm_rc "squash disabled: merges" 0
     mm_expect "squash disabled: a merge commit is preferred over rebase, and no --squash" \
         "$(mm_merged_with merge && ! grep -q -- '--squash' "$MS_CALLS"; echo $?)"
+    mm_ff && return 0
     MS_METHODS="false false true" ms_run "$sc" "$H1" --direct
     mm_rc "rebase only: merges" 0
     mm_expect "rebase only: rebase" "$(mm_merged_with rebase; echo $?)"
+    mm_ff && return 0
     MS_METHODS="false true false" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     mm_rc "bound, merge only: merges" 0
     mm_expect "bound, merge only: the derived method carries --match-head-commit" \
         "$(grep -qE -- "pr merge 585 .*--merge --delete-branch --match-head-commit $H1" "$MS_CALLS"; echo $?)"
+    mm_ff && return 0
     MS_METHODS="false false false" ms_run "$sc" "$H1" --direct
     mm_rc "none allowed: exit 1" 1
     mm_expect "none allowed: no merge call" "$(mm_no_merge; echo $?)"
     mm_expect "none allowed: says NO MERGE METHOD" "$(grep -q 'NO MERGE METHOD' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_METHODS_RC=1 ms_run "$sc" "$H1" --direct
     mm_rc "probe fails: exit 11" 11
     mm_expect "probe fails: no merge call" "$(mm_no_merge; echo $?)"
+    mm_ff && return 0
     i=0
     for m in "" "null null null" "true true" "true true true true" "$(printf 'true true true\nnotice')"; do
         i=$((i + 1))
         MS_METHODS_RAW="$m" ms_run "$sc" "$H1" --direct
         mm_rc "malformed answer $i: exit 11" 11
         mm_expect "malformed answer $i: no merge call" "$(mm_no_merge; echo $?)"
+        mm_ff && return 0
     done
     MS_MERGE_RC=1 MS_MERGE_ERR="Merge commits are not allowed on this repository" ms_run "$sc" "$H1" --direct
     mm_rc "unbound refusal: exit 11" 11
     mm_expect "unbound refusal: stdout names DIRECT MERGE FAILED and gh's refusal text" \
         "$(grep -q '^DIRECT MERGE FAILED — refused (gh exit 1): Merge commits are not allowed on this repository' <<<"$MS_OUT"; echo $?)"
     mm_expect "unbound refusal: no BOUND ENQUEUE FAILED" "$(! grep -q 'BOUND ENQUEUE FAILED' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_MERGE_RC=1 MS_MERGE_ERR="Pull request is not mergeable: linear history required" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     mm_rc "bound refusal, head unchanged: exit 11" 11
     mm_expect "bound refusal: stdout names DIRECT MERGE FAILED and gh's refusal text" \
         "$(grep -q '^DIRECT MERGE FAILED — refused (gh exit 1): Pull request is not mergeable: linear history required' <<<"$MS_OUT"; echo $?)"
     mm_expect "bound refusal, head unchanged: not HEAD MOVED" "$(! grep -q 'HEAD MOVED' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_MERGE_RC=1 MS_MERGE_TOOK_ANYWAY=1 MS_MERGE_ERR="failed to delete local branch" ms_run "$sc" "$H1" --direct
     mm_rc "merge call failed but the PR reads MERGED: exit 0" 0
     mm_expect "merge call failed but the PR reads MERGED: prints no DIRECT MERGE FAILED" "$(! grep -q 'DIRECT MERGE FAILED' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     rm -f "$MS_CALLS.mergefirst"
     MS_SPLIT=1 MS_MERGE_ERR_FIRST="502 Bad Gateway" ms_run "$sc" "$H1" --direct
     mm_rc "unbound merge recovered after a retry: exit 0" 0
@@ -1327,6 +1428,7 @@ mm_suite() {
         "$(grep -q '^\[gh-retry\] gh stderr: 502 Bad Gateway' <<<"$MS_ERR"; echo $?)"
     mm_expect "unbound merge recovered after a retry: the retry line is not on stdout" \
         "$(! grep -q 'gh-retry' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     rm -f "$MS_CALLS.mergefirst"
     MS_SPLIT=1 MS_MERGE_ERR_FIRST="502 Bad Gateway" ms_run "$sc" "$H1" --direct --expected-head "$H1"
     mm_rc "bound merge recovered after a retry: exit 0" 0
@@ -1334,13 +1436,16 @@ mm_suite() {
         "$(grep -q '^\[gh-retry\] gh stderr: 502 Bad Gateway' <<<"$MS_ERR"; echo $?)"
     mm_expect "bound merge recovered after a retry: the retry line is not on stdout" \
         "$(! grep -q 'gh-retry' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_MERGE_LAG=1 ms_run "$sc" "$H1" --direct
     mm_rc "unbound merge succeeded, not yet MERGED: exit 11" 11
     mm_expect "unbound merge succeeded, not yet MERGED: prints no DIRECT MERGE FAILED" "$(! grep -q 'DIRECT MERGE FAILED' <<<"$MS_OUT"; echo $?)"
     mm_expect "unbound merge succeeded, not yet MERGED: ordinary waiting line" "$(grep -q 'merge not confirmed — re-run' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_MERGE_LAG=1 ms_run "$sc" "$H1" --direct --expected-head "$H1"
     mm_rc "bound merge succeeded, not yet MERGED: exit 11" 11
     mm_expect "bound merge succeeded, not yet MERGED: prints no DIRECT MERGE FAILED" "$(! grep -q 'DIRECT MERGE FAILED' <<<"$MS_OUT"; echo $?)"
+    mm_ff && return 0
     MS_METHODS="false true false" ms_run "$sc" "$H1"
     mm_rc "queue mode: enqueues" 10
     mm_expect "queue mode: the merge method is never read" "$(! grep -q '^repo view' "$MS_CALLS"; echo $?)"
@@ -1368,7 +1473,7 @@ open(p, "w").write(s.replace(old, new))
     if ! bash -n "$d/merge-shepherd.sh" 2>/dev/null; then
         bad "merge-method mutant '$label' did not apply (the mutated copy does not parse)"; return
     fi
-    mm_suite "$d/merge-shepherd.sh"
+    MM_FAIL_FAST=1 mm_suite "$d/merge-shepherd.sh"
     if [ -n "$MM_FAILED" ]; then ok "merge-method mutant '$label' fails the suite"
     else bad "merge-method mutant '$label' passes the suite — its case is vacuous"; fi
 }

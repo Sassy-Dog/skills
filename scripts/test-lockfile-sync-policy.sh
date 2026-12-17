@@ -737,41 +737,59 @@ check_validator() {
         echo "validator: could not extract the 'Validate and apply the lockfile patch' run: body — the executed check would cover nothing"
         return 1
     fi
-    key="$(printf '%s' "$raw" | cksum | cut -d' ' -f1)"
+    key="$(printf '%s' "$raw" | cksum | awk '{print $1 "-" $2}')"
     cache="$WORK/vcache.$key"
     if [ -f "$cache.rc" ]; then cat "$cache"; return "$(cat "$cache.rc")"; fi
-    {
-        for P in root web uni; do
-            body="$VX/body-$P.sh"
-            if [ "$P" = root ]; then
-                sed 's#{{PKG_DIR}}/##g' <<<"$raw" > "$body"
-            else
-                sed "s#{{PKG_DIR}}#$(vx_dir "$P")#g" <<<"$raw" > "$body"
+    local vx_out="" vx_hit=0
+    vx_one() {
+        local o
+        if ! o="$(vx_expect "$@")"; then
+            rc=1
+            vx_out="$vx_out$o"$'\n'
+            if [ -n "${MUT_WANT:-}" ] && grep -qF -- "$MUT_WANT" <<<"$o"; then
+                vx_hit=1
+                return 2
             fi
-            if grep -qF '{{' "$body"; then echo "validator [$P]: an unsubstituted {{…}} placeholder survives in the run: body"; rc=1; fi
-            vx_expect "$body" "$P" "clean content change"  clean     "$VX/base-text" ""         ok   ""                                                      || rc=1
-            vx_expect "$body" "$P" "binary hunk"           binary    "$VX/base-text" ""         rej  "is a binary change"                                    || rc=1
-            vx_expect "$body" "$P" "rename"                rename    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || rc=1
-            vx_expect "$body" "$P" "mode change"           mode      "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || rc=1
-            vx_expect "$body" "$P" "create"                create    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || rc=1
-            vx_expect "$body" "$P" "delete"                delete    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || rc=1
-            vx_expect "$body" "$P" "two files"             two       "$VX/base-text" ""         rej  "it touches more than one file"                         || rc=1
-            vx_expect "$body" "$P" "wrong path"            wrongpath "$VX/base-text" ""         rej  "@O is not @A"                                          || rc=1
-            vx_expect "$body" "$P" "symlink"               symlink   "$VX/base-sym"  ""         rej  "is not a tracked regular file"                         || rc=1
-            vx_expect "$body" "$P" "no-op patch"           nochange  "$VX/base-text" ""         rej  "it changes nothing"                                    || rc=1
-            vx_expect "$body" "$P" "tab-named lockfile"    tabname   "$VX/base-text" ""         rej  "a patched path is empty or holds a tab or newline"     || rc=1
-            vx_expect "$body" "$P" "garbage patch"         garbage   "$VX/base-text" ""         rej  "git cannot parse it"                                   || rc=1
-            vx_expect "$body" "$P" "empty patch"           empty     "$VX/base-text" ""         rej  "the artifact holds no patch"                           || rc=1
-            vx_expect "$body" "$P" "missing patch"         missing   "$VX/base-text" ""         rej  "the artifact holds no patch"                           || rc=1
-            vx_expect "$body" "$P" "pre-staged extra file" clean     "$VX/base-text" staged     rej  "something other than @A is staged"                     || rc=1
-            vx_expect "$body" "$P" "stray untracked file"  clean     "$VX/base-text" untracked  rej  "the tree holds changes outside the index"               || rc=1
-            vx_expect "$body" "$P" "git status failure"    clean     "$VX/base-text" statusfail fail "simulated status failure"                              || rc=1
-            vx_expect "$body" "$P" "summary parse failure" clean     "$VX/base-text" summaryfail rej "git cannot parse it"                                    || rc=1
-            vx_expect "$body" "$P" "numstat parse failure" clean     "$VX/base-text" numstatfail rej "git cannot parse it"                                    || rc=1
-        done
-    } > "$cache"
-    printf '%s\n' "$rc" > "$cache.rc"
-    cat "$cache"
+        fi
+        return 0
+    }
+    for P in root web uni; do
+        body="$VX/body-$P.sh"
+        if [ "$P" = root ]; then
+            sed 's#{{PKG_DIR}}/##g' <<<"$raw" > "$body"
+        else
+            sed "s#{{PKG_DIR}}#$(vx_dir "$P")#g" <<<"$raw" > "$body"
+        fi
+        if grep -qF '{{' "$body"; then
+            line="validator [$P]: an unsubstituted {{…}} placeholder survives in the run: body"
+            vx_out="$vx_out$line"$'\n'; rc=1
+            if [ -n "${MUT_WANT:-}" ] && grep -qF -- "$MUT_WANT" <<<"$line"; then vx_hit=1; break; fi
+        fi
+        vx_one "$body" "$P" "clean content change"  clean     "$VX/base-text" ""         ok   ""                                                      || break
+        vx_one "$body" "$P" "binary hunk"           binary    "$VX/base-text" ""         rej  "is a binary change"                                    || break
+        vx_one "$body" "$P" "rename"                rename    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || break
+        vx_one "$body" "$P" "mode change"           mode      "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || break
+        vx_one "$body" "$P" "create"                create    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || break
+        vx_one "$body" "$P" "delete"                delete    "$VX/base-text" ""         rej  "creates, deletes, renames, copies or re-modes"         || break
+        vx_one "$body" "$P" "two files"             two       "$VX/base-text" ""         rej  "it touches more than one file"                         || break
+        vx_one "$body" "$P" "wrong path"            wrongpath "$VX/base-text" ""         rej  "@O is not @A"                                          || break
+        vx_one "$body" "$P" "symlink"               symlink   "$VX/base-sym"  ""         rej  "is not a tracked regular file"                         || break
+        vx_one "$body" "$P" "no-op patch"           nochange  "$VX/base-text" ""         rej  "it changes nothing"                                    || break
+        vx_one "$body" "$P" "tab-named lockfile"    tabname   "$VX/base-text" ""         rej  "a patched path is empty or holds a tab or newline"     || break
+        vx_one "$body" "$P" "garbage patch"         garbage   "$VX/base-text" ""         rej  "git cannot parse it"                                   || break
+        vx_one "$body" "$P" "empty patch"           empty     "$VX/base-text" ""         rej  "the artifact holds no patch"                           || break
+        vx_one "$body" "$P" "missing patch"         missing   "$VX/base-text" ""         rej  "the artifact holds no patch"                           || break
+        vx_one "$body" "$P" "pre-staged extra file" clean     "$VX/base-text" staged     rej  "something other than @A is staged"                     || break
+        vx_one "$body" "$P" "stray untracked file"  clean     "$VX/base-text" untracked  rej  "the tree holds changes outside the index"               || break
+        vx_one "$body" "$P" "git status failure"    clean     "$VX/base-text" statusfail fail "simulated status failure"                              || break
+        vx_one "$body" "$P" "summary parse failure" clean     "$VX/base-text" summaryfail rej "git cannot parse it"                                    || break
+        vx_one "$body" "$P" "numstat parse failure" clean     "$VX/base-text" numstatfail rej "git cannot parse it"                                    || break
+    done
+    if [ "$vx_hit" -eq 0 ]; then
+        printf '%s' "$vx_out" > "$cache"
+        printf '%s\n' "$rc" > "$cache.rc"
+    fi
+    printf '%s' "$vx_out"
     return "$rc"
 }
 
@@ -898,51 +916,69 @@ px_expect() {
 # check_validator_pod <file> — extracts, substitutes and runs the pod validator
 # over every case for both app locations. Memoised on the extracted body.
 check_validator_pod() {
-    local f="$1" raw key cache P body rc=0
+    local f="$1" raw key cache P body rc=0 line
     VX_IN=pod-lock-in; VX_PF=pod-lock.patch; VX_PD=ppatch-
     raw="$(step_run "$f" 'Validate and apply the lockfile patch')"
     if [ -z "$raw" ]; then
         echo "validator: could not extract the 'Validate and apply the lockfile patch' run: body — the executed check would cover nothing"
         return 1
     fi
-    key="$(printf '%s' "$raw" | cksum | cut -d' ' -f1)"
+    key="$(printf '%s' "$raw" | cksum | awk '{print $1 "-" $2}')"
     cache="$WORK/pvcache.$key"
     if [ -f "$cache.rc" ]; then cat "$cache"; return "$(cat "$cache.rc")"; fi
-    {
-        for P in root app uni; do
-            body="$VX/pbody-$P.sh"
-            if [ "$P" = root ]; then
-                sed 's#{{APP_DIR}}/##g' <<<"$raw" > "$body"
-            else
-                sed "s#{{APP_DIR}}#$(px_dir "$P" | sed 's#/$##')#g" <<<"$raw" > "$body"
+    local px_out="" px_hit=0
+    px_one() {
+        local o
+        if ! o="$(px_expect "$@")"; then
+            rc=1
+            px_out="$px_out$o"$'\n'
+            if [ -n "${MUT_WANT:-}" ] && grep -qF -- "$MUT_WANT" <<<"$o"; then
+                px_hit=1
+                return 2
             fi
-            if grep -qF '{{' "$body"; then echo "validator [$P]: an unsubstituted {{…}} placeholder survives in the run: body"; rc=1; fi
-            px_expect "$body" "$P" "pubspec.lock only"      clean1    "$VX/pbase-text" ""         ok   ""                                                  A1    || rc=1
-            px_expect "$body" "$P" "Podfile.lock only"      clean2    "$VX/pbase-text" ""         ok   ""                                                  A2    || rc=1
-            px_expect "$body" "$P" "both lockfiles"         clean     "$VX/pbase-text" ""         ok   ""                                                  A1+A2 || rc=1
-            px_expect "$body" "$P" "binary hunk"            binary    "$VX/pbase-text" ""         rej  "@A2 is a binary change"                                  || rc=1
-            px_expect "$body" "$P" "rename"                 rename    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || rc=1
-            px_expect "$body" "$P" "mode change"            mode      "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || rc=1
-            px_expect "$body" "$P" "create"                 create    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || rc=1
-            px_expect "$body" "$P" "delete"                 delete    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || rc=1
-            px_expect "$body" "$P" "a third file"           third     "$VX/pbase-text" ""         rej  "@T is not an allowed lockfile path"                      || rc=1
-            px_expect "$body" "$P" "wrong directory"        wrongpath "$VX/pbase-text" ""         rej  "@O is not an allowed lockfile path"                      || rc=1
-            px_expect "$body" "$P" "symlink"                symlink   "$VX/pbase-sym"  ""         rej  "@A2 is not a tracked regular file"                       || rc=1
-            px_expect "$body" "$P" "duplicate path"         dup       "$VX/pbase-text" ""         rej  "@A1 appears more than once in the patch"                 || rc=1
-            px_expect "$body" "$P" "no-op patch"            nochange  "$VX/pbase-text" ""         rej  "it changes nothing"                                      || rc=1
-            px_expect "$body" "$P" "tab-named lockfile"     tabname   "$VX/pbase-text" ""         rej  "a patched path is empty or holds a tab or newline"      || rc=1
-            px_expect "$body" "$P" "garbage patch"          garbage   "$VX/pbase-text" ""         rej  "git cannot parse it"                                     || rc=1
-            px_expect "$body" "$P" "empty patch"            empty     "$VX/pbase-text" ""         rej  "the artifact holds no patch"                             || rc=1
-            px_expect "$body" "$P" "missing patch"          missing   "$VX/pbase-text" ""         rej  "the artifact holds no patch"                             || rc=1
-            px_expect "$body" "$P" "pre-staged extra file"  clean     "$VX/pbase-text" staged     rej  "something other than the patched lockfiles is staged"   || rc=1
-            px_expect "$body" "$P" "stray untracked file"   clean     "$VX/pbase-text" untracked  rej  "the tree holds changes outside the index"                || rc=1
-            px_expect "$body" "$P" "git status failure"     clean     "$VX/pbase-text" statusfail fail "simulated status failure"                                || rc=1
-            px_expect "$body" "$P" "summary parse failure"  clean     "$VX/pbase-text" summaryfail rej "git cannot parse it"                                     || rc=1
-            px_expect "$body" "$P" "numstat parse failure"  clean     "$VX/pbase-text" numstatfail rej "git cannot parse it"                                     || rc=1
-        done
-    } > "$cache"
-    printf '%s\n' "$rc" > "$cache.rc"
-    cat "$cache"
+        fi
+        return 0
+    }
+    for P in root app uni; do
+        body="$VX/pbody-$P.sh"
+        if [ "$P" = root ]; then
+            sed 's#{{APP_DIR}}/##g' <<<"$raw" > "$body"
+        else
+            sed "s#{{APP_DIR}}#$(px_dir "$P" | sed 's#/$##')#g" <<<"$raw" > "$body"
+        fi
+        if grep -qF '{{' "$body"; then
+            line="validator [$P]: an unsubstituted {{…}} placeholder survives in the run: body"
+            px_out="$px_out$line"$'\n'; rc=1
+            if [ -n "${MUT_WANT:-}" ] && grep -qF -- "$MUT_WANT" <<<"$line"; then px_hit=1; break; fi
+        fi
+        px_one "$body" "$P" "pubspec.lock only"      clean1    "$VX/pbase-text" ""         ok   ""                                                  A1    || break
+        px_one "$body" "$P" "Podfile.lock only"      clean2    "$VX/pbase-text" ""         ok   ""                                                  A2    || break
+        px_one "$body" "$P" "both lockfiles"         clean     "$VX/pbase-text" ""         ok   ""                                                  A1+A2 || break
+        px_one "$body" "$P" "binary hunk"            binary    "$VX/pbase-text" ""         rej  "@A2 is a binary change"                                  || break
+        px_one "$body" "$P" "rename"                 rename    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || break
+        px_one "$body" "$P" "mode change"            mode      "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || break
+        px_one "$body" "$P" "create"                 create    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || break
+        px_one "$body" "$P" "delete"                 delete    "$VX/pbase-text" ""         rej  "creates, deletes, renames, copies or re-modes"           || break
+        px_one "$body" "$P" "a third file"           third     "$VX/pbase-text" ""         rej  "@T is not an allowed lockfile path"                      || break
+        px_one "$body" "$P" "wrong directory"        wrongpath "$VX/pbase-text" ""         rej  "@O is not an allowed lockfile path"                      || break
+        px_one "$body" "$P" "symlink"                symlink   "$VX/pbase-sym"  ""         rej  "@A2 is not a tracked regular file"                       || break
+        px_one "$body" "$P" "duplicate path"         dup       "$VX/pbase-text" ""         rej  "@A1 appears more than once in the patch"                 || break
+        px_one "$body" "$P" "no-op patch"            nochange  "$VX/pbase-text" ""         rej  "it changes nothing"                                      || break
+        px_one "$body" "$P" "tab-named lockfile"     tabname   "$VX/pbase-text" ""         rej  "a patched path is empty or holds a tab or newline"      || break
+        px_one "$body" "$P" "garbage patch"          garbage   "$VX/pbase-text" ""         rej  "git cannot parse it"                                     || break
+        px_one "$body" "$P" "empty patch"            empty     "$VX/pbase-text" ""         rej  "the artifact holds no patch"                             || break
+        px_one "$body" "$P" "missing patch"          missing   "$VX/pbase-text" ""         rej  "the artifact holds no patch"                             || break
+        px_one "$body" "$P" "pre-staged extra file"  clean     "$VX/pbase-text" staged     rej  "something other than the patched lockfiles is staged"   || break
+        px_one "$body" "$P" "stray untracked file"   clean     "$VX/pbase-text" untracked  rej  "the tree holds changes outside the index"                || break
+        px_one "$body" "$P" "git status failure"     clean     "$VX/pbase-text" statusfail fail "simulated status failure"                                || break
+        px_one "$body" "$P" "summary parse failure"  clean     "$VX/pbase-text" summaryfail rej "git cannot parse it"                                     || break
+        px_one "$body" "$P" "numstat parse failure"  clean     "$VX/pbase-text" numstatfail rej "git cannot parse it"                                     || break
+    done
+    if [ "$px_hit" -eq 0 ]; then
+        printf '%s' "$px_out" > "$cache"
+        printf '%s\n' "$rc" > "$cache.rc"
+    fi
+    printf '%s' "$px_out"
     return "$rc"
 }
 
@@ -1047,7 +1083,7 @@ verdict() {
         bad "mutation ($1) produced an empty mutant, so it proves nothing"
     elif cmp -s "$3" "$MUT_TPL"; then
         bad "mutation ($1) changed nothing, so it proves nothing (template reworded?)"
-    elif out="$("$MUT_CHECK" "$3")"; then
+    elif out="$(MUT_WANT="$2" "$MUT_CHECK" "$3")"; then
         bad "mutation ($1) PASSED the check — the gate cannot catch it"
     elif ! grep -qF -- "$2" <<<"$out"; then
         bad "mutation ($1) failed, but not for the expected reason ($2): $(head -1 <<<"$out")"

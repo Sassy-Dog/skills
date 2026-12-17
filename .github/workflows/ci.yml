@@ -17,58 +17,52 @@ concurrency:
 permissions:
   contents: read
 
+# Pinned linter versions live once at workflow level so both `lint` and `test`
+# install the exact same shellcheck binary and `scripts/check-linter-versions.sh`
+# reads each `<NAME>_VERSION:` line from a single authoritative site (#710).
+#
+# Shellcheck is installed rather than inherited from the image ON PURPOSE: the
+# gate is `shellcheck -S warning`, whose findings are version-dependent, so a
+# job that inherits whatever the runner image happens to ship can go red on an
+# image bump nobody made. Pinning here makes CI reproducible.
+#
+# The download is sha256-verified before it is unpacked. shellcheck publishes
+# no checksums file; v0.12.0's release asset carries a Releases API digest
+# verified against a local download (#182):
+#   gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[].digest'
+# Pin the version and the checksum TOGETHER, never one without the other.
+#
+# v0.12.0, not v0.10.0: 0.12 reports SC2209 (a bare command name assigned as a
+# string), which 0.10 does not. actionlint stays at 1.7.7: the SC2153 it
+# reports on an env-set variable (#708) comes from actionlint's version, not
+# shellcheck's, and 1.7.7 with 0.12.0 reports both.
+#
+# actionlint's sha256 is the VENDOR's: the linux_amd64 line from
+# actionlint_<ver>_checksums.txt on the same release tag, independently
+# confirmed by downloading the tarball and hashing it (#182).
+env:
+  SHELLCHECK_VERSION: v0.12.0
+  SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+  ACTIONLINT_VERSION: 1.7.7
+  ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+
 jobs:
-  ci:
-    # GitHub-hosted, deliberately. This repo is public, `pull_request` fires for
-    # fork PRs, and this job has no actor guard — on a self-hosted runner that
-    # means anyone on the internet can execute code on Sassy Dog infrastructure,
-    # with runner persistence exposing whatever privileged jobs left behind.
-    # An ephemeral hosted runner removes the class outright. Do not move this
-    # back to `[self-hosted, …]` while the repo is public and this trigger is
-    # unguarded.
+  # All jobs run on GitHub-hosted `ubuntu-latest`, deliberately. This repo is
+  # public, `pull_request` fires for fork PRs, and this workflow has no actor
+  # guard — on a self-hosted runner that means anyone on the internet can
+  # execute code on Sassy Dog infrastructure, with runner persistence exposing
+  # whatever privileged jobs left behind. Ephemeral hosted runners are also
+  # free and unlimited on a public repo, so fanning out across 5 parallel VMs
+  # (lint + 4 test shards) gives 20 vCPUs at zero cost and zero blast radius.
+  # Do not move any job back to `[self-hosted, …]` while the repo is public and
+  # this trigger is unguarded.
+  lint:
     runs-on: ubuntu-latest
-    # A hung gate must fail the run, not hold a merge-queue slot for the 6 h
-    # platform default. The run takes about 5 minutes; 30 is generous.
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Installed rather than inherited from the image ON PURPOSE: the gate is
-      # shellcheck -S warning, whose findings are version-dependent, so a job
-      # that inherits whatever the runner image happens to ship can go red on an
-      # image bump nobody made. Pinning here makes CI reproducible.
-      #
-      # It does NOT make CI and local agree: scripts/preflight.sh carries no
-      # shellcheck pin and lints with whatever is on the contributor's PATH, so
-      # a local pass on a different version is not proof of a green build.
-      # What preflight does about it (#710): scripts/check-linter-versions.sh
-      # reads SHELLCHECK_VERSION below (and ACTIONLINT_VERSION further down) and
-      # prints one WARN line when the local version differs. It is a warning,
-      # never a failure, and CI's own run prints none. Keep each pin on its own
-      # `<NAME>_VERSION: <value>` line in this file, or that read reports that it
-      # cannot find the pin.
-      #
-      # The download is sha256-verified before it is unpacked. shellcheck
-      # publishes no checksums file. Up to v0.10.0 its release assets carried no
-      # digest in the Releases API either, so that pin was computed locally from
-      # the downloaded tarball (#182). The v0.12.0 asset does carry one, and the
-      # value below is that digest, which a local download matched:
-      #   gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[].digest'
-      # A digest is what GitHub computed at upload, which attests the artifact has
-      # not changed since; it is still not a vendor attestation of the build.
-      # Pin the version and the checksum TOGETHER, never one without the other.
-      #
-      # v0.12.0, not v0.10.0: 0.12 reports SC2209 (a bare command name assigned as
-      # a string), which 0.10 does not, and a consumer repo that lints its rendered
-      # setup-deps workflows with 0.12 went red on the gate's `result=timeout`
-      # while this CI stayed green. Lint the templates with the newest shellcheck a
-      # consumer runs. actionlint stays at 1.7.7 below: the SC2153 it reports on an
-      # env-set variable (#708) comes from actionlint's version, not shellcheck's,
-      # and 1.7.7 with 0.12.0 reports both.
       - name: Install shellcheck (pinned + sha256-verified)
-        env:
-          SHELLCHECK_VERSION: v0.12.0
-          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/shellcheck.tar.xz \
@@ -79,34 +73,16 @@ jobs:
           mv "shellcheck-${SHELLCHECK_VERSION}/shellcheck" "$HOME/.local/bin/shellcheck"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # All gates live in scripts/preflight.sh (single source of truth for the
-      # guard regexes — run the same script locally before a PR). It skips
-      # actionlint under CI=true; the pinned-binary step below owns that gate
-      # here. The scripts/test-*.sh gates run in parallel inside it,
-      # PREFLIGHT_JOBS slots at a time (default: the runner's CPU count, 4 on
-      # ubuntu-latest; the longest gate shards itself on top of that, so the
-      # process count can exceed it), which is why this stays ONE step of ONE
-      # job (#567).
-      - name: Preflight gates (shellcheck, frontmatter, guards, manifests, markdownlint)
+      - name: Preflight lint gates (shellcheck, frontmatter, guards, manifests, markdownlint)
+        env:
+          PREFLIGHT_SHARD: lint
         run: bash scripts/preflight.sh
 
-      # Native binary rather than the dockerized action. Docker with working
-      # bind-mounts IS available on hosted runners, so the original reason for
-      # this (the self-hosted fleet's rootless daemon could not mount the
-      # workspace) no longer applies — but the pinned binary is still the better
-      # choice: no image pull, and the version stays visible next to the pin it
-      # has to agree with. Same rationale as the shellcheck step above.
-      #
-      # sha256-verified before unpacking, and the value is the VENDOR's: the
-      # linux_amd64 line from actionlint_<ver>_checksums.txt on the same release
-      # tag, independently confirmed by downloading the tarball and hashing it.
-      # That is stronger provenance than the shellcheck pin above, which has no
-      # vendor value to check against. When bumping, take the new version and
-      # its checksum from that same file together (#182).
+      # Native binary rather than the dockerized action: no image pull, and the
+      # version stays visible next to the pin it has to agree with.
+      # MUST run AFTER `Install shellcheck` on this same job so actionlint's
+      # embedded-shellcheck pass inherits the pinned shellcheck on $GITHUB_PATH.
       - name: Install actionlint (pinned + sha256-verified)
-        env:
-          ACTIONLINT_VERSION: 1.7.7
-          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/actionlint.tar.gz \
@@ -121,16 +97,55 @@ jobs:
         run: actionlint -color
 
       # Bare actionlint above lints the real `.github/workflows/*`, including
-      # the release-lag reminder. The three workflow TEMPLATES setup-deps renders
-      # into every consumer repo were otherwise linted by nothing, while being
-      # the highest-consequence YAML in the tree (issue #245). They cannot be
-      # linted in place: their render-time placeholders parse as errors that
-      # are not defects, so this gate renders each template in every documented
-      # shape and lints the renders.
-      #
-      # A separate step rather than part of preflight because $GITHUB_PATH
-      # reaches only LATER steps: preflight runs before the install above and
-      # cannot see actionlint at all. The script skips a missing actionlint
-      # locally but FAILS on one under CI=true, so this step cannot no-op.
+      # the release-lag reminder. The setup-deps workflow TEMPLATES are rendered
+      # in every documented shape and linted here (issue #245), inheriting both
+      # pinned shellcheck and pinned actionlint on $GITHUB_PATH.
       - name: actionlint (setup-deps workflow templates)
         run: bash scripts/test-template-actionlint.sh
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install shellcheck (pinned + sha256-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  /tmp/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/shellcheck.tar.xz
+          mkdir -p "$HOME/.local/bin"
+          mv "shellcheck-${SHELLCHECK_VERSION}/shellcheck" "$HOME/.local/bin/shellcheck"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Preflight test gates (shard ${{ matrix.shard }}/4)
+        env:
+          PREFLIGHT_SHARD: ${{ matrix.shard }}/4
+        run: bash scripts/preflight.sh
+
+  # Stable required-check aggregator: branch protection requires the single
+  # status context `ci` regardless of how many test shards run underneath.
+  ci:
+    needs: [lint, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check upstream jobs
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          echo "lint: ${LINT_RESULT}"
+          echo "test: ${TEST_RESULT}"
+          if [ "${LINT_RESULT}" != "success" ] || [ "${TEST_RESULT}" != "success" ]; then
+            echo "::error::CI failed (lint=${LINT_RESULT}, test=${TEST_RESULT})"
+            exit 1
+          fi
