@@ -679,6 +679,80 @@ gate_exec_check() {
     # the cases stop at the first group that failed; the baseline and the null
     # mutant never set it and run every case.
     gate_ff() { [ "$rc" -ne 0 ] && [ -n "${GATE_FAIL_FAST:-}" ]; }
+    # Timed cases live in helpers so a hinted mutant can probe its own case
+    # first (under GATE_FAIL_FAST) instead of sleeping through unrelated timeouts;
+    # if the hint passes, run_all still runs every case.
+    case_g2() {
+        d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 GATE_TIMEOUT_SECS=2 || rc=1
+    }
+    case_i() {
+        # I. the checks cannot be read at all: timeout, never green.
+        d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
+        g_body "unreadable checks" "$d" 'could not be read' "gh pr merge --auto --match-head-commit <head sha> 7" || rc=1
+        # N5 (#720): no command with an empty SHA is rendered when no head was ever read.
+        ! grep -qE -- '--match-head-commit  ' "$d/tmp/all-checks-gate.md" || { echo "unreadable checks: the comment renders an arm command with an empty SHA"; rc=1; }
+    }
+    case_i2() {
+        # I2. the head read fails the way the real gh does: the error JSON on STDOUT,
+        # exit 1. The deadline falls on such a poll: the head is empty, so the marker
+        # is `sha=` with nothing after it, the comment says "the PR head" and arms
+        # with the `<head sha>` placeholder, the sha output is empty, and no part of
+        # the error body reaches the comment or the output (#730).
+        d="$(scen i2)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+        g_case "a head read that prints an error body" "$d" timeout "" FAKE_FAIL_POLLS=99 FAKE_FAIL_JSON=1 GATE_TIMEOUT_SECS=2 || rc=1
+        [ "$(head -n1 "$d/tmp/all-checks-gate.md")" = '<!-- all-checks-gate sha= -->' ] || { echo "a head read that prints an error body: the marker is not exactly '<!-- all-checks-gate sha= -->': $(head -n1 "$d/tmp/all-checks-gate.md")"; rc=1; }
+        g_body "a head read that prints an error body" "$d" 'on the PR head' 'gh pr merge --auto --match-head-commit <head sha> 7' || rc=1
+        [ -z "$(sed -n 's/^sha=//p' "$d/out")" ] || { echo "a head read that prints an error body: the sha output is not empty: $(sed -n 's/^sha=//p' "$d/out")"; rc=1; }
+        ! grep -qE 'Not Found|documentation_url|message|\{' "$d/tmp/all-checks-gate.md" "$d/out" || { echo "a head read that prints an error body: the error text reached the comment or the output"; rc=1; }
+    }
+    case_n() {
+        # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline,
+        # not before it (2 whole clock seconds, counted the way the gate does), with the comment naming the check.
+        d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        local t0=$SECONDS
+        g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
+        [ $((SECONDS - t0)) -ge 2 ] || { echo "a red head that stays put: back after $((SECONDS - t0)) clock second(s), before its 2s deadline: it gave up instead of waiting for the head to move"; rc=1; }
+        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
+    }
+    case_o() {
+        # O. a red head with every check completed and no repair coming: red
+        # after the red grace (1s here), long before the 10s deadline (#696 d1).
+        d="$(scen o)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+        g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=10 || rc=1
+        span_lt "a red head with every check completed" "$d" 6 "red waited for the deadline instead of the red grace" || rc=1
+        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head with every check completed: reported red on the first poll, with no grace"; rc=1; }
+    }
+    case_q() {
+        # Q. a failed check beside one still running: a sibling repair workflow
+        # may yet push, so even a zero grace does not end the wait (d1).
+        d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
+        local t0=$SECONDS
+        g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=3 || rc=1
+        [ $((SECONDS - t0)) -ge 3 ] || { echo "a red head with a check still running: back after $((SECONDS - t0)) clock second(s), before its 3s deadline: it gave up while a check was still running"; rc=1; }
+    }
+    case_p() {
+        # P. the head moves AFTER the settle time has already passed since gate
+        # start, onto a head with no checks yet: green only after the NEW head's
+        # own settle time (4s from first seeing it), never on zero checks at once
+        # (#696 d2). The fake gh serves head A for polls 1-9 (about 4.5s, past the
+        # 4s settle) and head B from poll 10. Green must come at least 4 whole clock
+        # seconds after the second in which poll 10 was served: that stamp is taken
+        # before the gate's seen_at read and the closing reading after its settle test,
+        # so a correct gate cannot fall short. The settle-from-gate-start mutant is
+        # green two polls after B appears, in about 0.5s alone.
+        d="$(scen p)"; : > "$d/runs.tsv"
+        local i w; for i in 1 2 3 4 5 6 7 8 9; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
+        printf 'bbb2222\n' > "$d/head"
+        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=4 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=30 || rc=1
+        if w="$(secs_since_poll "$d" 10)"; then
+            [ "$w" -ge 4 ] || { echo "a repaired head with no checks yet: green $w clock second(s) after the new head was first served, before its own 4s settle time"; rc=1; }
+        else echo "a repaired head with no checks yet: the gate finished before the new head was ever served"; rc=1; fi
+    }
+    if [ -n "${GATE_FAIL_FAST:-}" ] && [ -n "${GATE_HINT:-}" ]; then
+        "case_$GATE_HINT"
+        gate_ff && return "$rc"
+    fi
     run_all() {
         # A. green: success, skipped and neutral runs and a success status.
         d="$(scen a)"
@@ -722,34 +796,13 @@ gate_exec_check() {
         printf 'a\tcompleted\tsuccess\nb\tcompleted\tsuccess\n' > "$d/runs.tsv"; cp "$d/runs.tsv" "$d/runs.2.tsv"
         g_case "a late-registering check" "$d" green 3 || rc=1
         gate_ff && return 0
-        # G. no checks at all: green after the settle time (vacuous), but not
-        # before it (the checks may simply not have registered yet).
+        # G1. no checks at all: green after the settle time (vacuous).
         d="$(scen g1)"; g_case "no checks after the settle time" "$d" green 2 || rc=1
-        d="$(scen g2)"; g_case "no checks before the settle time" "$d" timeout "" GATE_SETTLE_SECS=9999 GATE_TIMEOUT_SECS=2 || rc=1
         gate_ff && return 0
         # H. pending at the timeout: not green, named in the comment.
         d="$(scen h)"; printf 'lint\tcompleted\tsuccess\nslow-e2e\tqueued\t\n' > "$d/runs.tsv"
         g_case "pending at the timeout" "$d" timeout "" GATE_TIMEOUT_SECS=0 || rc=1
         g_body "pending at the timeout" "$d" 'slow-e2e' 'not all finished' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
-        gate_ff && return 0
-        # I. the checks cannot be read at all: timeout, never green.
-        d="$(scen i)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
-        g_case "unreadable checks" "$d" timeout "" FAKE_FAIL_POLLS=99 GATE_TIMEOUT_SECS=2 || rc=1
-        g_body "unreadable checks" "$d" 'could not be read' "gh pr merge --auto --match-head-commit <head sha> 7" || rc=1
-        # N5 (#720): no command with an empty SHA is rendered when no head was ever read.
-        ! grep -qE -- '--match-head-commit  ' "$d/tmp/all-checks-gate.md" || { echo "unreadable checks: the comment renders an arm command with an empty SHA"; rc=1; }
-        gate_ff && return 0
-        # I2. the head read fails the way the real gh does: the error JSON on STDOUT,
-        # exit 1. The deadline falls on such a poll: the head is empty, so the marker
-        # is `sha=` with nothing after it, the comment says "the PR head" and arms
-        # with the `<head sha>` placeholder, the sha output is empty, and no part of
-        # the error body reaches the comment or the output (#730).
-        d="$(scen i2)"; printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
-        g_case "a head read that prints an error body" "$d" timeout "" FAKE_FAIL_POLLS=99 FAKE_FAIL_JSON=1 GATE_TIMEOUT_SECS=2 || rc=1
-        [ "$(head -n1 "$d/tmp/all-checks-gate.md")" = '<!-- all-checks-gate sha= -->' ] || { echo "a head read that prints an error body: the marker is not exactly '<!-- all-checks-gate sha= -->': $(head -n1 "$d/tmp/all-checks-gate.md")"; rc=1; }
-        g_body "a head read that prints an error body" "$d" 'on the PR head' 'gh pr merge --auto --match-head-commit <head sha> 7' || rc=1
-        [ -z "$(sed -n 's/^sha=//p' "$d/out")" ] || { echo "a head read that prints an error body: the sha output is not empty: $(sed -n 's/^sha=//p' "$d/out")"; rc=1; }
-        ! grep -qE 'Not Found|documentation_url|message|\{' "$d/tmp/all-checks-gate.md" "$d/out" || { echo "a head read that prints an error body: the error text reached the comment or the output"; rc=1; }
         gate_ff && return 0
         # J. one failed read, then recovery: the failed poll does not count
         # toward the two identical polls (fail, ok, ok).
@@ -777,44 +830,14 @@ gate_exec_check() {
         g_case "a red head repaired by a push" "$d" green 3 || rc=1
         [ "$(sed -n 's/^sha=//p' "$d/out")" = bbb2222 ] || { echo "a red head repaired by a push: the sha output is not the repaired head"; rc=1; }
         gate_ff && return 0
-        # N. a red head that never moves (default 300s red grace, longer than the 2s deadline): red at the deadline,
-        # not before it (2 whole clock seconds, counted the way the gate does), with the comment naming the check.
-        d="$(scen n)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
-        local t0=$SECONDS
-        g_case "a red head that stays put" "$d" red "" GATE_TIMEOUT_SECS=2 || rc=1
-        [ $((SECONDS - t0)) -ge 2 ] || { echo "a red head that stays put: back after $((SECONDS - t0)) clock second(s), before its 2s deadline: it gave up instead of waiting for the head to move"; rc=1; }
-        g_body "a red head that stays put" "$d" 'e2e' '(failure)' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
-        gate_ff && return 0
-        # O. a red head with every check completed and no repair coming: red
-        # after the red grace (1s here), long before the 10s deadline (#696 d1).
-        d="$(scen o)"; printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
-        g_case "a red head with every check completed" "$d" red "" GATE_RED_GRACE_SECS=1 GATE_TIMEOUT_SECS=10 || rc=1
-        span_lt "a red head with every check completed" "$d" 6 "red waited for the deadline instead of the red grace" || rc=1
-        [ "$(cat "$d/polls" 2>/dev/null || echo 0)" -ge 2 ] || { echo "a red head with every check completed: reported red on the first poll, with no grace"; rc=1; }
-        gate_ff && return 0
-        # Q. a failed check beside one still running: a sibling repair workflow
-        # may yet push, so even a zero grace does not end the wait (d1).
-        d="$(scen q)"; printf 'e2e\tcompleted\tfailure\nsync\tin_progress\t\n' > "$d/runs.tsv"
-        t0=$SECONDS
-        g_case "a red head with a check still running" "$d" red "" GATE_RED_GRACE_SECS=0 GATE_TIMEOUT_SECS=3 || rc=1
-        [ $((SECONDS - t0)) -ge 3 ] || { echo "a red head with a check still running: back after $((SECONDS - t0)) clock second(s), before its 3s deadline: it gave up while a check was still running"; rc=1; }
-        gate_ff && return 0
-        # P. the head moves AFTER the settle time has already passed since gate
-        # start, onto a head with no checks yet: green only after the NEW head's
-        # own settle time (4s from first seeing it), never on zero checks at once
-        # (#696 d2). The fake gh serves head A for polls 1-9 (about 4.5s, past the
-        # 4s settle) and head B from poll 10. Green must come at least 4 whole clock
-        # seconds after the second in which poll 10 was served: that stamp is taken
-        # before the gate's seen_at read and the closing reading after its settle test,
-        # so a correct gate cannot fall short. The settle-from-gate-start mutant is
-        # green two polls after B appears, in about 0.5s alone.
-        d="$(scen p)"; : > "$d/runs.tsv"
-        local i w; for i in 1 2 3 4 5 6 7 8 9; do printf 'aaa1111\n' > "$d/head.$i"; printf 'lint\tin_progress\t\n' > "$d/runs.$i.tsv"; done
-        printf 'bbb2222\n' > "$d/head"
-        g_case "a repaired head with no checks yet" "$d" green "" GATE_SETTLE_SECS=4 GATE_INTERVAL_SECS=0.5 GATE_TIMEOUT_SECS=30 || rc=1
-        if w="$(secs_since_poll "$d" 10)"; then
-            [ "$w" -ge 4 ] || { echo "a repaired head with no checks yet: green $w clock second(s) after the new head was first served, before its own 4s settle time"; rc=1; }
-        else echo "a repaired head with no checks yet: the gate finished before the new head was ever served"; rc=1; fi
+        # Timed cases run after all 0-second cases so non-timing mutants never wait on real sleeps.
+        case_g2; gate_ff && return 0
+        case_i; gate_ff && return 0
+        case_i2; gate_ff && return 0
+        case_n; gate_ff && return 0
+        case_o; gate_ff && return 0
+        case_q; gate_ff && return 0
+        case_p
     }
     run_all
     return "$rc"
@@ -1357,7 +1380,7 @@ gmutate() {
         bad "mutation ($which: $name) changed nothing, so it proves nothing (template reworded?)"; return
     fi
     baseline_ok "$which" "$5" || return 0
-    GATE_FAIL_FAST=1 run_check "$5" "$m" "$which"
+    GATE_FAIL_FAST=1 GATE_HINT="${6:-}" run_check "$5" "$m" "$which"
     rc=$?
     if [ "$rc" -eq 0 ]; then bad "mutation ($which: $name) PASSED the check — the gate cannot catch it"
     else ok "mutation ($which: $name) fails the check"; fi
@@ -1370,15 +1393,15 @@ for w in dep cad; do
     gmutate "a pending status fails" $w 'else if ($2 == "pending") v = "pending"' 'else if ($2 == "pending") v = "fail"' gate_exec_check
     gmutate "an unfinished run passes" $w 'if ($2 != "completed") v = "pending"' 'if ($2 != "completed") v = "pass"' gate_exec_check
     gmutate "no two-identical-polls rule" $w '[ "$sig" = "$prev" ]' 'true' gate_exec_check
-    gmutate "no settle time" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' 'true' gate_exec_check
-    gmutate "settle measured from gate start" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' '[ "$SECONDS" -ge "$settle" ]' gate_exec_check
-    gmutate "no red grace" $w '[ $((SECONDS - red_since)) -ge "$red_grace" ]' 'false' gate_exec_check
-    gmutate "red grace ignores a running check" $w $'if [ -n "$pending" ]; then\n                  red_since=""' $'if false; then\n                  red_since=""' gate_exec_check
+    gmutate "no settle time" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' 'true' gate_exec_check g2
+    gmutate "settle measured from gate start" $w '[ $((SECONDS - seen_at)) -ge "$settle" ]' '[ "$SECONDS" -ge "$settle" ]' gate_exec_check p
+    gmutate "no red grace" $w '[ $((SECONDS - red_since)) -ge "$red_grace" ]' 'false' gate_exec_check o
+    gmutate "red grace ignores a running check" $w $'if [ -n "$pending" ]; then\n                  red_since=""' $'if false; then\n                  red_since=""' gate_exec_check q
     gmutate "a timeout reads as green" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result=green' gate_exec_check
     gmutate "a deadline with failures reads as timeout" $w 'if [ -n "$fails" ]; then result=red; else result="timeout"; fi' 'result="timeout"' gate_exec_check
-    gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check
-    gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || true' gate_exec_check
-    gmutate "a failed head read leaves gh's error body in head_sha" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || return 1' gate_exec_check
+    gmutate "red ends the wait at once" $w $'prev=""\n                if [ -n "$pending" ]; then' $'result=red; break\n                if [ -n "$pending" ]; then' gate_exec_check n
+    gmutate "an unreadable head tolerated" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || true' gate_exec_check i
+    gmutate "a failed head read leaves gh's error body in head_sha" $w '--jq .head.sha)" || { head_sha=""; return 1; }' '--jq .head.sha)" || return 1' gate_exec_check i2
     gmutate "own check not ignored" $w $' && !($1 in skip) {\n                  v = "fail"\n                  if ($2 != "completed")' $' {\n                  v = "fail"\n                  if ($2 != "completed")' gate_exec_check
     gsha='${head_sha:-<head sha>}'; [ "$w" = dep ] && gsha='${arm_sha}'
     gmutate "no arm line in the comment" $w '\`gh pr merge --auto --match-head-commit '"$gsha"' ${PR_NUMBER}\`' 'it' gate_exec_check

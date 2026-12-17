@@ -1906,19 +1906,45 @@ scripts/test-versioning.sh :: runs no shipped script (reads prose, tracked text 
 scripts/test-visibility-preconditions.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 B32EXEMPT
 )
+# Optional sharding for CI fan-out (PREFLIGHT_SHARD):
+#   ""     default: full local run (every lint gate + every test gate + bash 3.2 pass).
+#   lint   only the non-test-*.sh lint/guard gates (1-5, 16-18); skips pg_start and b32_shim.
+#   K/N    only shard K of N (1 <= K <= N) of the size-sorted test-*.sh list,
+#          assigned in serpentine (snake) round-robin so the heaviest suites
+#          spread across distinct VMs. Local runs never set it.
+# Unset immediately after reading so child test suites (notably
+# test-preflight-wiring.sh, which runs nested preflight.sh) never inherit it.
+preflight_shard="${PREFLIGHT_SHARD:-}"
+unset PREFLIGHT_SHARD
+
+finish_preflight() {
+    if [ "$fail" -eq 0 ]; then
+        echo "preflight: all gates green" >&2
+        exit 0
+    else
+        echo "preflight: FAILURES above" >&2
+        echo "preflight: failed gates:" >&2
+        printf '%s' "$failed_gates" | sed 's/^/  - /' >&2
+        exit 1
+    fi
+}
+
 # shellcheck source=scripts/lib-bash32.sh
 . "$ROOT/scripts/lib-bash32.sh"
 B32_STATE=none   # none: no bash older than 4 here | run | error: one exists, the shim could not be made
 B32_BASH=""
-if B32_BASH=$(b32_find); then
-    if B32_SHIM=$(mktemp -d 2>/dev/null) && [ -d "$B32_SHIM" ] && b32_shim "$B32_SHIM" "$B32_BASH"; then
-        B32_STATE=run
-        PG_SHIM="$B32_SHIM"
+if [ "$preflight_shard" != "lint" ]; then
+    if B32_BASH=$(b32_find); then
+        if B32_SHIM=$(mktemp -d 2>/dev/null) && [ -d "$B32_SHIM" ] && b32_shim "$B32_SHIM" "$B32_BASH"; then
+            B32_STATE=run
+            # shellcheck disable=SC2034  # read by scripts/lib-parallel-gates.sh
+            PG_SHIM="$B32_SHIM"
+        else
+            B32_STATE=error
+        fi
     else
-        B32_STATE=error
+        B32_BASH=""
     fi
-else
-    B32_BASH=""
 fi
 
 # Launch order is size-descending: file size tracks run time well enough (the
@@ -1926,15 +1952,73 @@ fi
 # second copy of the gate list. Under CI=true gate 26 is not run here (ci.yml
 # runs it as its own step), so it is not launched either. The `32:` entries (the 3.2
 # pass) join the same list, sized by the gate they re-run.
-PG_LIST=$( { git ls-files 'scripts/test-*.sh'
-             if [ "$B32_STATE" = run ]; then printf '%s\n' "$BASH32_SET" | sed 's/^/32:/'; fi
-           } | while IFS= read -r f; do
-    p="${f#32:}"
-    [ "${CI:-}" = "true" ] && [ "$p" = "scripts/test-template-actionlint.sh" ] && continue
-    printf '%s %s\n' "$(wc -c <"$p" | tr -d ' ')" "$f"
-done | sort -rn | cut -d' ' -f2)
-# shellcheck disable=SC2086  # newline-separated tracked paths; test-preflight-wiring.sh fails one containing whitespace
-pg_start "$PREFLIGHT_JOBS" $PG_LIST
+if [ "$preflight_shard" != "lint" ]; then
+    PG_LIST=$( { git ls-files 'scripts/test-*.sh'
+                 if [ "$B32_STATE" = run ]; then printf '%s\n' "$BASH32_SET" | sed 's/^/32:/'; fi
+               } | while IFS= read -r f; do
+        p="${f#32:}"
+        [ "${CI:-}" = "true" ] && [ "$p" = "scripts/test-template-actionlint.sh" ] && continue
+        printf '%s %s\n' "$(wc -c <"$p" | tr -d ' ')" "$f"
+    done | sort -rn | cut -d' ' -f2)
+fi
+
+case "$preflight_shard" in
+    "")
+        # shellcheck disable=SC2086  # newline-separated tracked paths; test-preflight-wiring.sh fails one containing whitespace
+        pg_start "$PREFLIGHT_JOBS" $PG_LIST
+        ;;
+    lint)
+        # Lint-only job: serial guards/linters only; test shards run on sibling VMs.
+        ;;
+    */*)
+        shard_k="${preflight_shard%/*}"
+        shard_n="${preflight_shard#*/}"
+        case "$shard_k:$shard_n" in
+            :*|*:|*[^0-9:]*)
+                echo "preflight: invalid PREFLIGHT_SHARD '$preflight_shard' (expected 'lint' or 'K/N')" >&2
+                exit 64
+                ;;
+        esac
+        if [ "$shard_n" -lt 1 ] || [ "$shard_k" -lt 1 ] || [ "$shard_k" -gt "$shard_n" ]; then
+            echo "preflight: PREFLIGHT_SHARD '$preflight_shard' out of range (need 1 <= K <= N)" >&2
+            exit 64
+        fi
+        SHARD_LIST=$(printf '%s\n' "$PG_LIST" | awk -v k="$shard_k" -v n="$shard_n" '
+            NF {
+                row = int(idx / n)
+                col = idx % n
+                owner = (row % 2 == 0) ? (col + 1) : (n - col)
+                if (owner == k) print $0
+                idx++
+            }
+        ')
+        if [ -z "$SHARD_LIST" ]; then
+            echo "preflight: shard $preflight_shard matched 0 test gates (vacuous)" >&2
+            exit 1
+        fi
+        # shellcheck disable=SC2086  # newline-separated tracked paths; test-preflight-wiring.sh fails one containing whitespace
+        pg_start "$PREFLIGHT_JOBS" $SHARD_LIST
+        shard_count=0
+        for g in $SHARD_LIST; do
+            shard_count=$((shard_count + 1))
+            case "$g" in
+                32:*) shard_label="bash 3.2 pass: ${g#32:}" ;;
+                *) shard_label="$g" ;;
+            esac
+            if pg_gate "$g"; then
+                pass "$shard_label"
+            else
+                failed "$shard_label"
+            fi
+        done
+        echo "preflight: shard $preflight_shard ran $shard_count test gate(s)" >&2
+        finish_preflight
+        ;;
+    *)
+        echo "preflight: invalid PREFLIGHT_SHARD '$preflight_shard' (expected 'lint' or 'K/N')" >&2
+        exit 64
+        ;;
+esac
 
 # --- 1. shellcheck ----------------------------------------------------------
 if command -v shellcheck >/dev/null 2>&1; then
@@ -1944,7 +2028,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     sh_files=$(git ls-files '*.sh' 'hooks/shim/*')
     if [ -z "$sh_files" ]; then
         pass "shellcheck (no *.sh files)"
-    elif echo "$sh_files" | xargs shellcheck -S warning; then
+    elif echo "$sh_files" | xargs -P "$PREFLIGHT_JOBS" -n 8 shellcheck -S warning; then
         pass "shellcheck -S warning"
     else
         failed "shellcheck -S warning"
@@ -1985,7 +2069,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     # matters, and it is re-checked by the run itself failing loudly.) If that
     # ever changes both call sites need `-0` with `git ls-files -z`.
     if [ -n "$sh_files" ]; then
-        if echo "$sh_files" | xargs shellcheck --include=SC2006; then
+        if echo "$sh_files" | xargs -P "$PREFLIGHT_JOBS" -n 8 shellcheck --include=SC2006; then
             pass "shellcheck SC2006 (unescaped backticks in strings)"
         else
             failed "shellcheck SC2006 (unescaped backticks in strings)"
@@ -2332,6 +2416,66 @@ else
     skip "plugin manifests (jq not installed — CI still enforces)"
 fi
 
+# --- 16. markdownlint --------------------------------------------------------
+if command -v npx >/dev/null 2>&1; then
+    # (--fix already ran, before the test gates started.)
+    if md_out=$(npx -y "$MARKDOWNLINT_PKG" "**/*.md" 2>&1); then
+        pass "markdownlint ($MARKDOWNLINT_PKG)"
+    else
+        echo "$md_out" | grep -v '^npm' | tail -30 >&2
+        failed "markdownlint ($MARKDOWNLINT_PKG)"
+    fi
+else
+    skip "markdownlint (npx not installed — CI still enforces)"
+fi
+
+# --- 17. actionlint (best-effort locally; CI runs its own dockerized step) ---
+if [ "${CI:-}" = "true" ]; then
+    skip "actionlint (separate CI step)"
+elif command -v actionlint >/dev/null 2>&1; then
+    bash "$ROOT/scripts/check-linter-versions.sh" actionlint || true
+    if actionlint -color; then pass "actionlint"; else failed "actionlint"; fi
+elif docker info >/dev/null 2>&1; then
+    if docker run --rm -v "$PWD:/repo" --workdir /repo "$ACTIONLINT_IMAGE" -color; then
+        pass "actionlint (docker)"
+    else
+        failed "actionlint (docker)"
+    fi
+else
+    skip "actionlint (no binary or docker — CI still enforces)"
+fi
+
+# --- 18. config-injection blocks must announce CONFIG_SOURCE ------------------
+# Two vacuous-green guards, because this gate's whole output is an absence and
+# both ways of covering nothing look identical to a pass: the pathspec matching
+# no tracked files (a directory rename), and no file carrying an injection block
+# at all (the block reworded out from under the regex).
+CONFIG_SOURCE_PATHSPEC=('skills/*/SKILL.md' 'skills/setup-config/references/config-contract.md')
+CONFIG_INJECT_RE='^!`.*\.claude/sassy-dog/'
+config_source_files=$(git ls-files "${CONFIG_SOURCE_PATHSPEC[@]}")
+if [ -z "$config_source_files" ]; then
+    failed "config-source guard — pathspec '${CONFIG_SOURCE_PATHSPEC[*]}' matched no tracked files (renamed or moved? the guard would silently cover nothing)"
+else
+    config_inject_files=$(echo "$config_source_files" | xargs grep -l "$CONFIG_INJECT_RE" 2>/dev/null)
+    if [ -z "$config_inject_files" ]; then
+        failed "config-source guard — no tracked file carries a .claude/sassy-dog injection block (reworded? the guard would silently cover nothing)"
+    else
+        # Line-scoped: the §1 reconciliation prose also mentions CONFIG_SOURCE,
+        # so only the injection LINE itself is evidence that it still announces.
+        config_source_bad=$(echo "$config_inject_files" | xargs grep -n "$CONFIG_INJECT_RE" | grep -v 'CONFIG_SOURCE')
+        if [ -n "$config_source_bad" ]; then
+            echo "$config_source_bad" >&2
+            failed "config-source guard — the injection blocks above do not echo CONFIG_SOURCE, so a consumer cannot tell whose config it was handed (see setup-config/references/config-contract.md)"
+        else
+            pass "config-source guard ($(echo "$config_inject_files" | wc -l | tr -d ' ') injection blocks)"
+        fi
+    fi
+fi
+
+if [ "$preflight_shard" = "lint" ]; then
+    finish_preflight
+fi
+
 # --- 6. versioning tests -------------------------------------------------------
 if pg_gate scripts/test-versioning.sh; then
     pass "versioning tests (scripts/test-versioning.sh)"
@@ -2499,62 +2643,6 @@ if pg_gate scripts/test-security-listing.sh; then
     pass "security-listing tests (scripts/test-security-listing.sh)"
 else
     failed "security-listing tests (scripts/test-security-listing.sh)"
-fi
-
-# --- 16. markdownlint --------------------------------------------------------
-if command -v npx >/dev/null 2>&1; then
-    # (--fix already ran, before the test gates started.)
-    if md_out=$(npx -y "$MARKDOWNLINT_PKG" "**/*.md" 2>&1); then
-        pass "markdownlint ($MARKDOWNLINT_PKG)"
-    else
-        echo "$md_out" | grep -v '^npm' | tail -30 >&2
-        failed "markdownlint ($MARKDOWNLINT_PKG)"
-    fi
-else
-    skip "markdownlint (npx not installed — CI still enforces)"
-fi
-
-# --- 17. actionlint (best-effort locally; CI runs its own dockerized step) ---
-if [ "${CI:-}" = "true" ]; then
-    skip "actionlint (separate CI step)"
-elif command -v actionlint >/dev/null 2>&1; then
-    bash "$ROOT/scripts/check-linter-versions.sh" actionlint || true
-    if actionlint -color; then pass "actionlint"; else failed "actionlint"; fi
-elif docker info >/dev/null 2>&1; then
-    if docker run --rm -v "$PWD:/repo" --workdir /repo "$ACTIONLINT_IMAGE" -color; then
-        pass "actionlint (docker)"
-    else
-        failed "actionlint (docker)"
-    fi
-else
-    skip "actionlint (no binary or docker — CI still enforces)"
-fi
-
-# --- 18. config-injection blocks must announce CONFIG_SOURCE ------------------
-# Two vacuous-green guards, because this gate's whole output is an absence and
-# both ways of covering nothing look identical to a pass: the pathspec matching
-# no tracked files (a directory rename), and no file carrying an injection block
-# at all (the block reworded out from under the regex).
-CONFIG_SOURCE_PATHSPEC=('skills/*/SKILL.md' 'skills/setup-config/references/config-contract.md')
-CONFIG_INJECT_RE='^!`.*\.claude/sassy-dog/'
-config_source_files=$(git ls-files "${CONFIG_SOURCE_PATHSPEC[@]}")
-if [ -z "$config_source_files" ]; then
-    failed "config-source guard — pathspec '${CONFIG_SOURCE_PATHSPEC[*]}' matched no tracked files (renamed or moved? the guard would silently cover nothing)"
-else
-    config_inject_files=$(echo "$config_source_files" | xargs grep -l "$CONFIG_INJECT_RE" 2>/dev/null)
-    if [ -z "$config_inject_files" ]; then
-        failed "config-source guard — no tracked file carries a .claude/sassy-dog injection block (reworded? the guard would silently cover nothing)"
-    else
-        # Line-scoped: the §1 reconciliation prose also mentions CONFIG_SOURCE,
-        # so only the injection LINE itself is evidence that it still announces.
-        config_source_bad=$(echo "$config_inject_files" | xargs grep -n "$CONFIG_INJECT_RE" | grep -v 'CONFIG_SOURCE')
-        if [ -n "$config_source_bad" ]; then
-            echo "$config_source_bad" >&2
-            failed "config-source guard — the injection blocks above do not echo CONFIG_SOURCE, so a consumer cannot tell whose config it was handed (see setup-config/references/config-contract.md)"
-        else
-            pass "config-source guard ($(echo "$config_inject_files" | wc -l | tr -d ' ') injection blocks)"
-        fi
-    fi
 fi
 
 # --- 23. artifact-guard tests -------------------------------------------------
@@ -3203,12 +3291,4 @@ case "$B32_STATE" in
 esac
 
 # ------------------------------------------------------------------------------
-if [ "$fail" -eq 0 ]; then
-    echo "preflight: all gates green" >&2
-    exit 0
-else
-    echo "preflight: FAILURES above" >&2
-    echo "preflight: failed gates:" >&2
-    printf '%s' "$failed_gates" | sed 's/^/  - /' >&2
-    exit 1
-fi
+finish_preflight

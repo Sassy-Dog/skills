@@ -448,7 +448,7 @@ printf '#!/usr/bin/env bash\necho "BLOCK:test-preflight-wiring:1"\nexit 0\n' >"$
 ) >/dev/null 2>&1
 
 run_e2e() { # <jobs> <outfile>
-    ( cd "$E2E" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS="$1" bash scripts/preflight.sh ) >"$2" 2>&1
+    ( cd "$E2E" && env -u PREFLIGHT_SHARD CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS="$1" bash scripts/preflight.sh ) >"$2" 2>&1
     echo "$?" >"$2.rc"
 }
 run_e2e 4 "$WORK/e2e-par.out"
@@ -475,7 +475,7 @@ if diff <(grep -E '^(PASS|FAIL|SKIP) ' "$WORK/e2e-par.out") <(grep -E '^(PASS|FA
 else
     bad "parallel and serial runs differ: $(head -5 "$WORK/e2e.diff" | tr '\n' ' ')"
 fi
-if ( cd "$E2E" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=zero bash scripts/preflight.sh ) >/dev/null 2>"$WORK/e2e-bad.err"; then
+if ( cd "$E2E" && env -u PREFLIGHT_SHARD CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=zero bash scripts/preflight.sh ) >/dev/null 2>"$WORK/e2e-bad.err"; then
     bad "a non-numeric PREFLIGHT_JOBS was accepted"
 else
     grep -q 'PREFLIGHT_JOBS must be a positive integer' "$WORK/e2e-bad.err" && ok "a non-numeric PREFLIGHT_JOBS is refused with a message" || bad "bad PREFLIGHT_JOBS failed without the message"
@@ -516,7 +516,7 @@ e2e_variant() {
     cp "$pf" "$d/scripts/preflight.sh"
     cp "$lib" "$d/scripts/lib-parallel-gates.sh"
     cp "$l32" "$d/scripts/lib-bash32.sh"
-    ( cd "$d" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=4 "$@" bash scripts/preflight.sh ) >"$WORK/v-$name.out" 2>&1
+    ( cd "$d" && env -u PREFLIGHT_SHARD CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=4 "$@" bash scripts/preflight.sh ) >"$WORK/v-$name.out" 2>&1
     echo "$?" >"$WORK/v-$name.rc"
 }
 # the SHIMCHECK line a gate printed inside the 3.2 pass's block for it, or the plain one
@@ -744,14 +744,14 @@ if [ -n "$OLD_BASH" ]; then
 
     # (d) the early stop, run by the old bash itself
     stop_out="$WORK/stop.out"
-    ( cd "$E2E" && "$OLD_BASH" scripts/preflight.sh ) >"$stop_out" 2>&1
+    ( cd "$E2E" && env -u PREFLIGHT_SHARD "$OLD_BASH" scripts/preflight.sh ) >"$stop_out" 2>&1
     stop_rc=$?
     if [ "$stop_rc" != 0 ] && [ "$(grep -c . "$stop_out")" = 1 ] && grep -qF 'needs bash 4 or newer' "$stop_out" && grep -qF 'brew install bash' "$stop_out"; then ok "[early stop] preflight under $OLD_BASH prints one line naming bash 4 and Homebrew, and exits $stop_rc"; else bad "[early stop] wrong refusal under the old bash (rc=$stop_rc): $(head -3 "$stop_out" | tr '\n' '|')"; fi
     # mutant: the check weakened so 3.2 passes it. Watchdog: the run goes on under 3.2.
     sed 's/\[ "\${BASH_VERSINFO\[0\]}" -lt 4 \]/[ "${BASH_VERSINFO[0]}" -lt 2 ]/' "$PREFLIGHT" >"$WORK/mpf-nostop.sh"
     if cmp -s "$WORK/mpf-nostop.sh" "$PREFLIGHT"; then bad "early-stop mutant changed nothing"; else
         rm -rf "$WORK/v-nostop"; cp -R "$E2E" "$WORK/v-nostop"; cp "$WORK/mpf-nostop.sh" "$WORK/v-nostop/scripts/preflight.sh"
-        ( cd "$WORK/v-nostop" && env CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=2 "$OLD_BASH" scripts/preflight.sh ) >"$WORK/v-nostop.out" 2>&1 </dev/null &
+        ( cd "$WORK/v-nostop" && env -u PREFLIGHT_SHARD CI=true PATH="$WORK/bin:$PATH" PREFLIGHT_JOBS=2 "$OLD_BASH" scripts/preflight.sh ) >"$WORK/v-nostop.out" 2>&1 </dev/null &
         mpid=$!
         n=0
         while kill -0 "$mpid" 2>/dev/null && [ "$n" -lt 400 ]; do sleep 0.1; n=$((n + 1)); done
