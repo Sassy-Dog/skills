@@ -50,7 +50,7 @@ every `.DS_Store` defeats the purpose; never confirming on a 600-line orphan sta
 ## 0. Stop on a checkout guard (before any local mutation)
 
 A serial worker may own this checkout under the durable checkout guard that `take-it` and
-`dispatch-ready` acquire. Every step below that changes the local checkout (the default-branch
+`dispatch-ready-tick` acquire. Every step below that changes the local checkout (the default-branch
 switch and fast-forward, stash drops, untracked-file discards, worktree removal, local-branch
 deletion) must wait for the guard. Read it first:
 
@@ -402,7 +402,7 @@ gh issue list --repo "$REPO" --label "$CLAIM_LABEL" --state open --json number,c
 ```
 
 If its work already merged (`closedByPullRequestsReferences` has a MERGED PR) → remove the label.
-When the repo uses the standard boardless taxonomy (`in-progress` from take-it/dispatch-ready), route the
+When the repo uses the standard boardless taxonomy (`in-progress` from `take-it`/`dispatch-ready-tick`), route the
 removal through github-issues' claim script — it already wraps the mutation in `gh-retry.sh`:
 
 ```bash

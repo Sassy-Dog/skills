@@ -30,7 +30,7 @@ agent (`agents/*.md`):
 - `.claude-plugin/plugin.json` `version` is **not** stamped in a feature PR. Stamping is
   release-only, in a dedicated `chore(release)` PR when the daily reminder reports **due**
   (`docs/VERSIONING.md`; stamp-in-PR was weighed and rejected in #296 because it would put the
-  manifest in every issue's `touches:` line and serialize `dispatch-ready`). Never hand-edit it —
+  manifest in every issue's `touches:` line and serialize `dispatch-ready-tick`). Never hand-edit it —
   `bash scripts/stamp-version.sh` is the only writer, one-way CalVer ratchet.
 
 **Post-merge plugin update reminder** — consumer machines do NOT pick up changes automatically,

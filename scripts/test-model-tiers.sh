@@ -355,7 +355,7 @@ required = {
     "skills/take-it/references/isolation-confirmation.md": {"B-Tier": 5},
     # §5 worker model policy (B-Tier); §2 coordinator review + §2 nit roll-in delta review (A-Tier ×2)
     # plus its own two arbitration sites (#667), deep and light, the same pair
-    "skills/dispatch-ready/SKILL.md": {"B-Tier": 1, "A-Tier": 2, "S-Tier": 2},
+    "skills/dispatch-ready-tick/SKILL.md": {"B-Tier": 1, "A-Tier": 2, "S-Tier": 2},
     # §4 review gate
     "skills/send-it/SKILL.md": {"A-Tier": 1},
     # Step 3 fan-out + Parent recovery batch
@@ -452,7 +452,7 @@ mutate "$d/skills/take-it/SKILL.md" 'Claude Code: `model: "sonnet"`' 'Claude Cod
 expect_fail "M1 flipped binding alias" "$d" 'table says'
 
 d=$(make_copy m2)
-printf '\nPass `model: "opus"` on every dispatched Agent call.\n' >>"$d/skills/dispatch-ready/SKILL.md"
+printf '\nPass `model: "opus"` on every dispatched Agent call.\n' >>"$d/skills/dispatch-ready-tick/SKILL.md"
 expect_fail "M2 bare Opus pin restored" "$d" 'outside a tier binding'
 
 d=$(make_copy m3)
@@ -480,7 +480,7 @@ printf '\nConfigure with `"model": "claude-sonnet-5"` for this call.\n' >>"$d/sk
 expect_fail "M7 JSON-style full model id" "$d" 'outside a tier binding'
 
 d=$(make_copy m8)
-printf "\nPass \`'model': 'opus'\` here.\n" >>"$d/skills/dispatch-ready/SKILL.md"
+printf "\nPass \`'model': 'opus'\` here.\n" >>"$d/skills/dispatch-ready-tick/SKILL.md"
 expect_fail "M8 single-quoted bare pin" "$d" 'outside a tier binding'
 
 d=$(make_copy m9)
@@ -499,9 +499,9 @@ mutate "$d/skills/take-it/SKILL.md" 'Dispatch the same agent at `A-Tier` \(Claud
 expect_fail "M11 take-it nit roll-in delta review's A-Tier site removed" "$d" 'take-it/SKILL.md: required dispatch tier `A-Tier` bound 2x, needs at least 3x'
 
 d=$(make_copy m12)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'a delta review through `base_override` at `A-Tier` \(Claude Code: `model: "opus"` · omp: `model:\s*"@default"` · agy: `Model:\s*"pro"`\)' 'a delta review through `base_override`' ||
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'a delta review through `base_override` at `A-Tier` \(Claude Code: `model: "opus"` · omp: `model:\s*"@default"` · agy: `Model:\s*"pro"`\)' 'a delta review through `base_override`' ||
     bad "M12: mutation did not apply"
-expect_fail "M12 dispatch-ready nit roll-in delta review's A-Tier site removed" "$d" 'dispatch-ready/SKILL.md: required dispatch tier `A-Tier` bound 1x, needs at least 2x'
+expect_fail "M12 dispatch-ready-tick nit roll-in delta review's A-Tier site removed" "$d" 'dispatch-ready-tick/SKILL.md: required dispatch tier `A-Tier` bound 1x, needs at least 2x'
 
 # --- the effort dimension and the spelling rule (#668) -------------------------
 # Positive controls first: the new forms must PASS, or the mutants below could be
@@ -639,9 +639,9 @@ mutate "$d/skills/take-it/SKILL.md" '`S-Tier` · `deep` \(Claude\s+Code:\s*`mode
 expect_fail "M36 take-it's arbitration binding removed" "$d" 'take-it/SKILL.md: required dispatch tier `S-Tier` bound 1x, needs at least 2x'
 
 d=$(make_copy m37)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'or at `S-Tier` · `light` \(Claude Code: `model:\s*"fable"`, `effort: "low"` · omp: `model: "@slow"` · agy: `Model: "pro"`\)' 'or at the top tier' ||
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'or at `S-Tier` · `light` \(Claude Code: `model:\s*"fable"`, `effort: "low"` · omp: `model: "@slow"` · agy: `Model: "pro"`\)' 'or at the top tier' ||
     bad "M37: mutation did not apply"
-expect_fail "M37 dispatch-ready's scheduled check-in binding removed" "$d" 'dispatch-ready/SKILL.md: required dispatch tier `S-Tier` bound 1x, needs at least 2x'
+expect_fail "M37 dispatch-ready-tick's scheduled check-in binding removed" "$d" 'dispatch-ready-tick/SKILL.md: required dispatch tier `S-Tier` bound 1x, needs at least 2x'
 
 d=$(make_copy m38)
 mutate "$d/skills/take-it/SKILL.md" 'agy: `Model: "flash"`' 'agy: `Model: "pro"`' ||

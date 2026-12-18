@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# loop-stop-signal.sh — the harness-neutral stop signal for a dispatch-ready drain whose loop
-# driver cannot be told to stop from inside a tick (issue #766).
+# loop-stop-signal.sh — the harness-neutral stop signal for a dispatch-ready-tick drain whose loop
+# driver cannot be told to stop from inside a tick (issue #766, #775).
 #
 #   loop-stop-signal.sh clear                      first thing every tick does
 #   loop-stop-signal.sh record <STATE>             a tick that §7 confirmed terminal
 #   loop-stop-signal.sh check [--pace S] [--max-age S]    the loop driver's condition
 #   loop-stop-signal.sh command [--limit TOKEN] [--pace S]   print the exact omp /loop command
 #
-# WHY IT EXISTS. dispatch-ready §7 ends a drain by cancelling the driver: no further wake-up
-# (self-paced), CronDelete (cron). omp's /loop (src/slash-commands/builtin-modes.ts,
-# src/modes/loop-limit.ts, src/modes/loop-condition.ts, omp 19.4.4) has neither. It re-submits the
+# WHY IT EXISTS. dispatch-ready-tick §7 ends a drain at a terminal state, and work-ready Tier 1
+# drivers can stop themselves (no further wakeup/timer, CronDelete, or manage_task kill). omp's /loop
+# (src/slash-commands/builtin-modes.ts, src/modes/loop-limit.ts, src/modes/loop-condition.ts, omp
+# 19.4.4) and Tier 3 external runners (`drain-loop.sh`) drive fresh ticks from outside: omp's /loop
 # prompt after every yield, `5m` is a duration bound, the model has no tool to turn loop mode off,
 # and the loop ends only on its count or duration, a second /loop (Esc only pauses it), or a `--while`/`--until
 # '<cmd>'` condition. So a drained queue kept ticking. This script is the one thing such a
@@ -358,7 +359,7 @@ cmd_command() {
             ;;
     esac
     if [ -n "$limit" ]; then limit="$limit "; fi
-    printf '%s\n' "/loop ${limit}--until 'bash \"$script\" check --pace $pace' /skill:dispatch-ready"
+    printf '%s\n' "/loop ${limit}--until 'bash \"$script\" check --pace $pace' /skill:dispatch-ready-tick"
     return 0
 }
 

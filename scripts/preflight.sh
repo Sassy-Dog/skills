@@ -707,7 +707,7 @@
 #      assignee destroys the who-shipped-it record on every closed issue, and
 #      aligning §4's disjunction to §3's conjunction discards the guard for a
 #      human who self-assigned without setting in-progress — so this gate never
-#      reads dispatch-ready/SKILL.md and nothing in it licenses that edit.
+#      reads dispatch-ready-tick/SKILL.md and nothing in it licenses that edit.
 #      THE PREMISE IS ASSERTED, NOT ASSUMED: "@me AND no in-progress -> residue"
 #      holds only because `claim` writes both halves together, so a `claim` that
 #      split them would turn the discriminator into a guess with every promote
@@ -923,7 +923,7 @@
 #      literal must-exists and the `surface and hold` / `ONE redispatch` vetoes,
 #      which catch a literal DELETION and nothing subtler. That asymmetry is
 #      measured and stated rather than papered over by widening the greps.
-#      Three tracked files — `dispatch-ready/SKILL.md`, `issue-claim.sh` and
+#      Three tracked files — `dispatch-ready-tick/SKILL.md`, `issue-claim.sh` and
 #      `merge-shepherd.sh` — no gh, no network. The members are enumerated
 #      beside the number because the number rotted here once: 369bbef (#297)
 #      added the third subject and left "Two" standing through two later hand
@@ -1764,12 +1764,17 @@
 #      explicit overrides, effective reads, malformed input, other layers, tracking, stale
 #      plan-id and write failure; the one-home harness table's wording;
 #      mutation-proven (header lists the mutants) (issue #763). Scratch space only. No gh, no network.
-#  68e. loop-stop-signal tests (scripts/test-loop-stop-signal.sh) — dispatch-ready's stop
-#      signal (skills/dispatch-ready/scripts/loop-stop-signal.sh) run on scratch repos: each
+#  68e. loop-stop-signal tests (scripts/test-loop-stop-signal.sh) — dispatch-ready-tick's stop
+#      signal (skills/dispatch-ready-tick/scripts/loop-stop-signal.sh) run on scratch repos: each
 #      terminal state recorded and read, a cleared checkout continuing, every damaged, stale,
 #      foreign or unreadable marker failing closed, pacing, the printed omp command, and the
 #      prose that points at it; mutation-proven (issue #766). Scratch space only. No gh, no
 #      network.
+#  68f. drain-loop tests (scripts/test-drain-loop.sh) — work-ready's Tier 3 external CLI loop
+#      runner (skills/work-ready/scripts/drain-loop.sh) run on scratch repos with stubbed
+#      runners: usage validation, every fail-closed exit-3 branch, dry-run across all 7 harnesses,
+#      loop progression, prompt-file cleanup, mutation-proven guards, and decomposition prose split
+#      between work-ready and dispatch-ready-tick (issue #775). Scratch space only. No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1845,6 +1850,7 @@ scripts/test-dependabot-render.sh
 scripts/test-deps-cadence-render.sh
 scripts/test-detect-capabilities.sh
 scripts/test-detect-hook-stack.sh
+scripts/test-drain-loop.sh
 scripts/test-file-or-link-issue.sh
 scripts/test-gotcha-claims.sh
 scripts/test-issue-images.sh
@@ -2781,7 +2787,7 @@ fi
 # operator is told to resolve — with the discrimination pinned the other way as
 # well, since a held set carrying anything else is STALLED still. Bound in three
 # layers — canon, inventory, consumption — each added after a review defeated the
-# one before it. Three tracked files — `dispatch-ready/SKILL.md`,
+# one before it. Three tracked files — `dispatch-ready-tick/SKILL.md`,
 # `issue-claim.sh` and `merge-shepherd.sh` — no gh, no network.
 if pg_gate scripts/test-drain-terminal-states.sh; then
     pass "drain terminal-state tests (scripts/test-drain-terminal-states.sh)"
@@ -3059,7 +3065,7 @@ fi
 
 # --- 52. config-fallback-paragraph tests ----------------------------------------
 # The unrun-config paragraph sits in the four carriers, exactly and directly under
-# the config line, and in none of the four stoppers. Source-level, no network.
+# the config line, and in none of the five stoppers. Source-level, no network.
 if pg_gate scripts/test-config-fallback-paragraph.sh; then
     pass "config-fallback-paragraph tests (scripts/test-config-fallback-paragraph.sh)"
 else
@@ -3254,12 +3260,21 @@ else
 fi
 
 # --- 68e. loop-stop-signal tests ---------------------------------------------------
-# dispatch-ready's stop signal executed on scratch repos, mutation-proven (issue #766). It
+# dispatch-ready-tick's stop signal executed on scratch repos, mutation-proven (issue #766). It
 # ships to users' Macs, so the gate is in BASH32_SET. Scratch space only.
 if pg_gate scripts/test-loop-stop-signal.sh; then
     pass "loop-stop-signal tests (scripts/test-loop-stop-signal.sh)"
 else
     failed "loop-stop-signal tests (scripts/test-loop-stop-signal.sh)"
+fi
+
+# --- 68f. drain-loop tests ---------------------------------------------------------
+# work-ready's Tier 3 loop runner executed on scratch repos with stubbed CLIs, mutation-proven
+# (issue #775). It ships to users' Macs, so the gate is in BASH32_SET. Scratch space only.
+if pg_gate scripts/test-drain-loop.sh; then
+    pass "drain-loop tests (scripts/test-drain-loop.sh)"
+else
+    failed "drain-loop tests (scripts/test-drain-loop.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------

@@ -391,7 +391,7 @@ TEMPLATE="skills/setup-config/references/templates/send-it.config.md"
 # skills own decision 5 — one for each site the key can name.
 SETUP="skills/setup-config/SKILL.md"
 TAKEIT="skills/take-it/SKILL.md"
-DISPATCH="skills/dispatch-ready/SKILL.md"
+DISPATCH="skills/dispatch-ready-tick/SKILL.md"
 # Decision 6 (#273). The reviewing agent's own delivery contract lives here, and
 # it is the read set's first entry under agents/. Section 9's stray-path scan
 # already spanned every tracked shape BEFORE this entry existed — the breadth is
@@ -1006,8 +1006,8 @@ assert_in "$contract_flat" \
 # The contract points at the owners instead of restating the path — the same
 # write-it-once posture it takes for `review_agent`'s resolution order.
 assert_in "$contract_flat" \
-    'the path lives in `dispatch-ready` §2' \
-    "contract defers the path itself to dispatch-ready §2"
+    'the path lives in `dispatch-ready-tick` §2' \
+    "contract defers the path itself to dispatch-ready-tick §2"
 assert_in "$contract_flat" \
     'defined once, in `take-it` §6.s \*\*Review rounds and arbitration\*\*' \
     "contract defers the rounds and verdicts to take-it §6's one definition"
@@ -1223,7 +1223,7 @@ mutant_pin "$rollin_take" 'where that record is durable' \
 mutant_pin "$takeit_flat" 'a PR given.*--expected-head is never given gh pr merge --auto' \
     's/is never given//' \
     "take-it hand-off never gives a bound PR gh pr merge --auto"
-mutant_pin "$rollin_take" 'dispatch-ready.\s*demotes the issue and later resumes it as its .*Open PRs from those branches.* bullet and not-yet-reviewed bullet define' \
+mutant_pin "$rollin_take" 'dispatch-ready-tick.\s*demotes the issue and later resumes it as its .*Open PRs from those branches.* bullet and not-yet-reviewed bullet define' \
     's/demotes the issue and later resumes it as its//' \
     "take-it: dispatch-ready owns the demotion and resume mechanics (pointed at, not described), take-it only holds (#590)"
 # #590: the cap number has ONE home. take-it §6 carries it; dispatch-ready says 'the cap take-it §6 defines'.
@@ -1284,7 +1284,7 @@ mutant_forbid "$either_take" 'Re-run the bound hand-off' 'Re-run the bound hand-
     "take-it: the unbound DIRECT MERGE FAILED rule does not hand out the bound hand-off re-run (#635)"
 # pr-shepherd's own clause had no reader (#635 review): both halves are pinned here.
 shep_flat="$(flatten "$SHEPHERD")"
-mutant_pin "$shep_flat" 'the same line on two consecutive passes needs a human, who reads the cause and merges the PR by hand; .take-it. §6 and .dispatch-ready. §2 and §6 route this line' \
+mutant_pin "$shep_flat" 'the same line on two consecutive passes needs a human, who reads the cause and merges the PR by hand; .take-it. §6 and .dispatch-ready-tick. §2 and §6 route this line' \
     's/route this line//g' \
     "pr-shepherd: DIRECT MERGE FAILED says take-it and dispatch-ready route it (#635)"
 mutant_pin "$shep_flat" 'the same line on two consecutive passes needs a human, who reads the cause and merges the PR by hand' \
@@ -1606,7 +1606,7 @@ mutant_pin "$rounds_take" 'A dispute is durable and machine-readable' \
 mutant_pin "$rounds_take" 'RESULT: issue=<N> pr=<N.none> branch=<name> status=dispute attempt_id=<id> round=<n>' \
     's/status=dispute//' \
     "take-it: a dispute has its own RESULT status shape"
-mutant_pin "$rounds_take" 'A .dispatch-ready. tick reads no RESULT lines: it reads the record.s .disputed., and a dispute is the trigger it acts on' \
+mutant_pin "$rounds_take" 'A .dispatch-ready-tick. reads no RESULT lines: it reads the record.s .disputed., and a dispute is the trigger it acts on' \
     's/it reads the record.s .disputed., and a dispute is the trigger it acts on//' \
     "take-it: a tick reads the dispute from the round record, never from a RESULT line"
 mutant_pin "$rounds_take" 'Before a PR exists the dispute arbitrates on the worker.s branch: the issue stays in flight and claimed' \
@@ -1841,13 +1841,13 @@ mutant_pin "$rollin_take" 'A .{1,3}legacy marker.{1,3} .take-it-followup-source:
 mutant_pin "$rollin_take" 'exits 2, or the batch would pass its burst rail .more than 5 new issues in one run., an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues' \
     's/an unattended tick files no nit, records the refusal in the PR body, names it in the report and continues//' \
     "take-it: on exit 2 or the burst rail an unattended tick files no nit, records it and continues"
-mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and one issue per claimed issue holding its high/medium or medium/high nits as a checklist, only through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
+mutant_pin "$(flatten "$AGENTSMD")" 'it is narrow: .take-it. and .dispatch-ready-tick. file, in the claimed issue.s own repo only, a .DESCOPE. follow-up and one issue per claimed issue holding its high/medium or medium/high nits as a checklist, only through .file-or-link-issue.sh. under the marker .take-it-followup-source:.' \
     's/in the claimed issue.s own repo only, //' \
     "AGENTS.md states the narrow standing approval"
 mutant_pin "$(flatten "$AGENTSMD")" 'It covers no comment or edit on an existing issue' \
     's/It covers no comment or edit on an existing issue\.//' \
     "AGENTS.md: the standing approval covers no comment or edit on an existing issue"
-mutant_pin "$ghi_flat" 'The one standing exception is .take-it.{1,2}s and .dispatch-ready.{1,2}s .{1,4}#667.{1,80}: in the claimed issue.s own repo only' \
+mutant_pin "$ghi_flat" 'The one standing exception is .take-it.{1,2}s and .dispatch-ready-tick.{1,2}s .{1,4}#667.{1,80}: in the claimed issue.s own repo only' \
     's/The one standing exception is//' \
     "github-issues names the standing filing exception with the same scope"
 mutant_pin "$ghi_flat" 'never a security finding, filed without .ready. .and onto the board.s Backlog column when .board:. is set., and on exit 2 or the burst rail below an unattended tick files no nit and reports it' \

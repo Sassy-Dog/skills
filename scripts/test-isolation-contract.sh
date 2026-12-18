@@ -451,9 +451,9 @@ need("the serial step carries the stash, reset and force-push guard", sv,
      "**Never `git stash`, reset, discard edits, delete a branch or force-push.**", 9)
 need("the serial step carries the editable-install guard", sv, "Never run an editable or dev install", 9)
 need("the serial variant is shared and never sent on Claude Code or the confirmed parallel path", sv,
-     "Shared by take-it and dispatch-ready; never sent on Claude Code or the confirmed parallel path.", 9)
+     "Shared by take-it and dispatch-ready-tick; never sent on Claude Code or the confirmed parallel path.", 9)
 need("the serial variant limits dispatch-ready to one issue per tick, recovery included", sv,
-     "dispatch-ready launches at most one issue total per tick, including recovery", 9)
+     "dispatch-ready-tick launches at most one issue total per tick, including recovery", 9)
 if "> **Serial-variant step 1.**" not in sv_raw:
     problems.append("property 9: the serial step is not a blockquote inside the Serial variant subsection")
 # The shared worker template (also reused by dispatch-ready) must not carry it.
@@ -497,7 +497,7 @@ need_re("the doc has the recorded #451 runs section", DOC_RAW,
         r"(?m)^### Isolation confirmation runs \(#451\)$", 12)
 
 # 13. dispatch-ready carries the contract per tick, ahead of its claim
-DR_RAW = read("skills/dispatch-ready/SKILL.md")
+DR_RAW = read("skills/dispatch-ready-tick/SKILL.md")
 dr = flatten(DR_RAW)
 d5_raw = section(DR_RAW, "## 5. Dispatch")
 d5 = flatten(d5_raw)
@@ -594,7 +594,7 @@ need("the reference: the omp call that runs the guard disables its tool deadline
 need("a serial timeout is reported and follows §7's ownership hold", d5,
      "the retained guard then follows §7's ownership hold rather than a silent wait", 13)
 need("the reference: dispatch-ready always passes the timeout", ref,
-     "dispatch-ready always passes `--timeout 3600`, because an unattended tick must end", 13)
+     "dispatch-ready-tick always passes `--timeout 3600`, because an unattended tick must end", 13)
 need("max_in_flight alone is not the protection", d5, "`max_in_flight: 1` alone provides no such protection.", 13)
 need("the serial quota is shared with §2 recovery", d5,
      "This consumes the tick's single serial-worker quota even on failure: no second §2 repair and no §5 claim/worker this tick.", 13)
@@ -819,7 +819,7 @@ if "skills/take-it/scripts/checkout-guard.sh" in (SKILL_RAW + REF_RAW + DOC_RAW 
 need_re("the doc has the recorded #452 runs section", DOC_RAW,
         r"(?m)^### Isolation confirmation runs \(#452\)$", 14)
 need_re("the doc has the #452 terminal-state section", DOC_RAW,
-        r"(?m)^### `dispatch-ready`: the tick, its terminal state and its reach \(#452\)$", 14)
+        r"(?m)^### `dispatch-ready-tick`: the tick, its terminal state and its reach \(#452\)$", 14)
 
 # 19. per-agent scratch directory (#760)
 SI_RAW = read("skills/send-it/SKILL.md")
@@ -890,11 +890,11 @@ fi
 # --- mutation proof: each mutant must FAIL, for its own reason ----------------
 make_copy() {
     local dst="$WORK/$1"
-    mkdir -p "$dst/skills/take-it/references" "$dst/skills/dispatch-ready" "$dst/skills/repo-cleanup" "$dst/skills/send-it" "$dst/docs"
+    mkdir -p "$dst/skills/take-it/references" "$dst/skills/dispatch-ready-tick" "$dst/skills/repo-cleanup" "$dst/skills/send-it" "$dst/docs"
     cp "$ROOT/skills/send-it/SKILL.md" "$dst/skills/send-it/SKILL.md"
     cp "$ROOT/skills/repo-cleanup/SKILL.md" "$dst/skills/repo-cleanup/SKILL.md"
     cp "$ROOT/skills/take-it/SKILL.md" "$dst/skills/take-it/SKILL.md"
-    cp "$ROOT/skills/dispatch-ready/SKILL.md" "$dst/skills/dispatch-ready/SKILL.md"
+    cp "$ROOT/skills/dispatch-ready-tick/SKILL.md" "$dst/skills/dispatch-ready-tick/SKILL.md"
     cp "$ROOT/skills/take-it/references/isolation-confirmation.md" "$dst/skills/take-it/references/"
     cp "$ROOT/docs/HARNESS-PORTABILITY.md" "$dst/docs/"
     printf '%s' "$dst"
@@ -1050,7 +1050,7 @@ mutate "$d/$SK" '### Serial variant (ONLY' '> git switch -c leak
 expect_fail "M19 serial step leaked into the shared template" "$d" 'the shared worker template carries'
 
 d=$(make_copy m20)
-mutate "$d/skills/dispatch-ready/SKILL.md" "take-it's isolation contract applies here," "take-it's isolation contract is background," || bad "M20: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "take-it's isolation contract applies here," "take-it's isolation contract is background," || bad "M20: mutation did not apply"
 expect_fail "M20 dispatch-ready's contract sentence removed" "$d" 'isolation contract applies, adapted to a tick'
 
 d=$(make_copy m21)
@@ -1058,14 +1058,14 @@ mutate "$d/$RF" 'Replace step 1 with the **Serial variant** verbatim.' 'Replace 
 expect_fail "M21 the one name for the serial step diverges" "$d" "the reference doc substitutes the Serial variant for step 1"
 
 d=$(make_copy m22)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'without claiming a single issue' 'after claiming up to capacity' || bad "M22: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'without claiming a single issue' 'after claiming up to capacity' || bad "M22: mutation did not apply"
 expect_fail "M22 dispatch-ready's stop phrase swapped (phrase only; placement is M23)" "$d" 'dispatch-ready claims nothing on the stop'
 
 # M23: the confirmation paragraph (and everything up to the claim sentence) moved BELOW the
 # "claim →" paragraph, still inside §5, so the "not found" branch cannot be what fires;
 # only the ordering branch can.
 d=$(make_copy m23)
-python3 - "$d/skills/dispatch-ready/SKILL.md" <<'PY' || bad "M23: mutation did not apply"
+python3 - "$d/skills/dispatch-ready-tick/SKILL.md" <<'PY' || bad "M23: mutation did not apply"
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text()
 a = s.index("**Confirm isolation before this tick claims anything.**")
@@ -1079,23 +1079,23 @@ PY
 expect_fail "M23 confirmation moved below the claim sentence" "$d" 'must precede §5'"'"'s '"'"'claim →'"'"' sentence'
 
 d=$(make_copy m24)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Claude Code means the dispatch tool is `Agent`' 'Claude Code means the dispatch tool is `Task`' || bad "M24: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Claude Code means the dispatch tool is `Agent`' 'Claude Code means the dispatch tool is `Task`' || bad "M24: mutation did not apply"
 expect_fail "M24 Claude Code definition changed" "$d" 'dispatch-ready defines Claude Code as the Agent tool'
 
 d=$(make_copy m25)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'nothing in this paragraph applies,' 'something in this paragraph applies,' || bad "M25: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'nothing in this paragraph applies,' 'something in this paragraph applies,' || bad "M25: mutation did not apply"
 expect_fail "M25 'nothing applies' dropped" "$d" 'dispatch-ready says nothing applies on Claude Code'
 
 d=$(make_copy m26)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'never reuses `confirmed`' 'reuses `confirmed`' || bad "M26: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'never reuses `confirmed`' 'reuses `confirmed`' || bad "M26: mutation did not apply"
 expect_fail "M26 re-derive rule dropped" "$d" 'dispatch-ready never reuses a previous tick'"'"'s confirmed'
 
 d=$(make_copy m27)
-mutate "$d/skills/dispatch-ready/SKILL.md" '`isolated: true`' '`isolated: false`' all || bad "M27: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '`isolated: true`' '`isolated: false`' all || bad "M27: mutation did not apply"
 expect_fail "M27 isolated: true removed" "$d" "dispatch-ready points at the doc's worker-dispatch rule"
 
 d=$(make_copy m30)
-mutate "$d/skills/dispatch-ready/SKILL.md" '## 5. Dispatch
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '## 5. Dispatch
 
 ' '## 5. Dispatch
 
@@ -1105,23 +1105,23 @@ Dispatches nothing until #452 lands.
 expect_fail "M30 interim stop restored" "$d" 'still carries the interim stop'
 
 d=$(make_copy m31)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'is unsatisfiable on omp' 'is fine on omp' || bad "M31: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'is unsatisfiable on omp' 'is fine on omp' || bad "M31: mutation did not apply"
 expect_fail "M31 review_site override removed" "$d" 'dispatch-ready reports the review_site override on omp'
 
 d=$(make_copy m32)
-mutate "$d/skills/dispatch-ready/SKILL.md" "(its §4) against this tick's baseline" "(its §4) against the last tick's baseline" || bad "M32: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "(its §4) against this tick's baseline" "(its §4) against the last tick's baseline" || bad "M32: mutation did not apply"
 expect_fail "M32 after-every-batch pointer removed" "$d" "dispatch-ready points at the doc's after-every-batch check"
 
 d=$(make_copy m33)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Disabled isolation alone never joins that set while safe serial execution is available.' 'Disabled isolation joins that set.' || bad "M33: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Disabled isolation alone never joins that set while safe serial execution is available.' 'Disabled isolation joins that set.' || bad "M33: mutation did not apply"
 expect_fail "M33 disabled-isolation-is-progress decision removed from §7" "$d" 'disabled isolation alone never joins the held set while serial is available'
 
 d=$(make_copy m34)
-mutate "$d/skills/dispatch-ready/SKILL.md" "or a verified §5 execution-safety gate" "or by §5's isolation check" || bad "M34: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "or a verified §5 execution-safety gate" "or by §5's isolation check" || bad "M34: mutation did not apply"
 expect_fail "M34 STALLED conjunct no longer names verified execution-safety gates" "$d" "STALLED conjunct names verified execution-safety gates"
 
 d=$(make_copy m35)
-mutate "$d/skills/dispatch-ready/SKILL.md" '**Reach and holds.**' '**Notes.**' || bad "M35: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '**Reach and holds.**' '**Notes.**' || bad "M35: mutation did not apply"
 expect_fail "M35 Reach and holds paragraph removed" "$d" 'dispatch-ready §5 states reach and holds'
 
 d=$(make_copy m37)
@@ -1141,11 +1141,11 @@ mutate "$d/$SK" "On omp the probe's and every worker's \`task\` entry carries" "
 expect_fail "M40 take-it pointer removed" "$d" 'take-it §5 points at the isolated: true rule'
 
 d=$(make_copy m47)
-mutate "$d/skills/dispatch-ready/SKILL.md" "the specific execution-safety prerequisite, an ownership hold's guard path and \`created_at\`," "the decision gate," || bad "M47: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "the specific execution-safety prerequisite, an ownership hold's guard path and \`created_at\`," "the decision gate," || bad "M47: mutation did not apply"
 expect_fail "M47 stall record loses the execution-safety and ownership roots" "$d" "stall record carries the execution-safety and ownership roots"
 
 d=$(make_copy m53)
-mutate "$d/skills/dispatch-ready/SKILL.md" '## 5. Dispatch
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '## 5. Dispatch
 
 ' '## 5. Dispatch
 
@@ -1155,7 +1155,7 @@ Read task.isolation.enabled here.
 expect_fail "M53 forbidden restatement injected" "$d" "restates 'task.isolation.enabled'"
 
 d=$(make_copy m54)
-mutate "$d/skills/dispatch-ready/SKILL.md" '## 5. Dispatch
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '## 5. Dispatch
 
 ' '## 5. Dispatch
 
@@ -1165,60 +1165,60 @@ Record `{issue, pr, branch, "mode": "serial"}`.
 expect_fail "M54 multi-tick serial record restored" "$d" 'offers a multi-tick serial path'
 
 d=$(make_copy m55)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Isolation disabled with a safe serial path is progress, never an `isolation unconfirmed` stall.' 'Isolation disabled is an `isolation unconfirmed` stall.' || bad "M55: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Isolation disabled with a safe serial path is progress, never an `isolation unconfirmed` stall.' 'Isolation disabled is an `isolation unconfirmed` stall.' || bad "M55: mutation did not apply"
 expect_fail "M55 isolation-unconfirmed stall restored" "$d" 'disabled isolation with a safe serial path is progress, never a stall'
 
 d=$(make_copy m56)
-mutate "$d/skills/dispatch-ready/SKILL.md" '**Serial is synchronous, not an in-flight shared-checkout task.**' '**Notes.**' || bad "M56: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '**Serial is synchronous, not an in-flight shared-checkout task.**' '**Notes.**' || bad "M56: mutation did not apply"
 expect_fail "M56 serial-is-synchronous paragraph removed" "$d" 'serial is synchronous, not an in-flight shared-checkout task'
 
 d=$(make_copy m57)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'and leave all others unclaimed' 'and claim up to capacity' || bad "M57: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'and leave all others unclaimed' 'and claim up to capacity' || bad "M57: mutation did not apply"
 expect_fail "M57 one-issue-per-tick limit replaced" "$d" 'one plain independent issue for the entire tick'
 
 d=$(make_copy m58)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Ownership gates all local reconciliation, not just dispatch.' 'Ownership gates dispatch only.' || bad "M58: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Ownership gates all local reconciliation, not just dispatch.' 'Ownership gates dispatch only.' || bad "M58: mutation did not apply"
 expect_fail "M58 ownership-gates-reconciliation sentence replaced" "$d" 'dispatch-ready §5 states reach and holds'
 
 d=$(make_copy m59)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'A moved branch or `HEAD`, or' 'Nothing happens, or' || bad "M59: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'A moved branch or `HEAD`, or' 'Nothing happens, or' || bad "M59: mutation did not apply"
 expect_fail "M59 after-batch halt removed" "$d" 'dispatches no further batch'
 
 d=$(make_copy m60)
-mutate "$d/skills/dispatch-ready/SKILL.md" "wait for
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "wait for
    that batch's \`task\` results" "carry on" || bad "M60: mutation did not apply"
 expect_fail "M60 confirmed tick no longer waits" "$d" 'a confirmed tick waits for its batch'
 
 d=$(make_copy m61)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'a `wait` that times out,' 'a `wait` that always returns,' || bad "M61: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'a `wait` that times out,' 'a `wait` that always returns,' || bad "M61: mutation did not apply"
 expect_fail "M61 timeout caveat removed" "$d" 'the timeout caveat is stated'
 
 d=$(make_copy m62)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'no worker may share the checkout during it' 'a worker may share the checkout during it' || bad "M62: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'no worker may share the checkout during it' 'a worker may share the checkout during it' || bad "M62: mutation did not apply"
 expect_fail "M62 shared-checkout-during-coordinator-work rule dropped" "$d" 'no worker shares the checkout during coordinator work'
 
 d=$(make_copy m63)
-mutate "$d/skills/dispatch-ready/SKILL.md" '**A §2 redispatch on omp is dispatched within §2, not deferred to this batch.**' '**Redispatch.**' || bad "M63: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '**A §2 redispatch on omp is dispatched within §2, not deferred to this batch.**' '**Redispatch.**' || bad "M63: mutation did not apply"
 expect_fail "M63 in-§2 redispatch paragraph removed" "$d" 'a §2 redispatch on omp is dispatched within §2'
 
 d=$(make_copy m64)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'nothing here waits' 'everything here waits' || bad "M64: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'nothing here waits' 'everything here waits' || bad "M64: mutation did not apply"
 expect_fail "M64 Claude Code carve-out removed" "$d" 'Claude Code waits for nothing'
 
 d=$(make_copy m65)
-mutate "$d/skills/dispatch-ready/SKILL.md" "On omp the redispatch goes through" "The redispatch waits for" || bad "M65: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "On omp the redispatch goes through" "The redispatch waits for" || bad "M65: mutation did not apply"
 expect_fail "M65 failed-check pointer removed" "$d" "failed-check bullet points at §5's in-§2 dispatch"
 
 d=$(make_copy m67)
-mutate "$d/skills/dispatch-ready/SKILL.md" "On omp it goes through" "It waits for" || bad "M67: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "On omp it goes through" "It waits for" || bad "M67: mutation did not apply"
 expect_fail "M67 review-finding pointer removed" "$d" "review-finding bullet points at §5's in-§2 dispatch"
 
 d=$(make_copy m66)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'it captures its own baseline' 'it uses the tick baseline' || bad "M66: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'it captures its own baseline' 'it uses the tick baseline' || bad "M66: mutation did not apply"
 expect_fail "M66 own-baseline sentence removed" "$d" 'captures its own baseline before dispatching'
 
 d=$(make_copy m68)
-mutate "$d/skills/dispatch-ready/SKILL.md" "a single in-§2 omp redispatch counts as a batch for that" "an in-§2 omp redispatch needs no probe for that" || bad "M68: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "a single in-§2 omp redispatch counts as a batch for that" "an in-§2 omp redispatch needs no probe for that" || bad "M68: mutation did not apply"
 expect_fail "M68 probe-trigger sentence removed" "$d" 'counts as a batch for the probe trigger'
 
 d=$(make_copy m69)
@@ -1230,7 +1230,7 @@ mutate "$d/$SK" 'git switch --no-track -c {prefix}' 'git switch -c --no-track {p
 expect_fail "M70 --no-track placed after -c" "$d" 'puts --no-track after -c'
 
 d=$(make_copy m71)
-mutate "$d/$SK" 'Shared by take-it and dispatch-ready; never sent on Claude Code or the confirmed parallel path.' 'Sent wherever convenient.' || bad "M71: mutation did not apply"
+mutate "$d/$SK" 'Shared by take-it and dispatch-ready-tick; never sent on Claude Code or the confirmed parallel path.' 'Sent wherever convenient.' || bad "M71: mutation did not apply"
 expect_fail "M71 Serial variant's never-sent-on-Claude-Code rule removed" "$d" 'the serial variant is shared and never sent on Claude Code'
 
 d=$(make_copy m72)
@@ -1242,15 +1242,15 @@ mutate "$d/$RF" 'Checkout ownership, a clean/pushed starting checkout,' 'A start
 expect_fail "M73 serial prerequisites weakened" "$d" 'serial needs ownership, a clean/pushed checkout'
 
 d=$(make_copy m74)
-mutate "$d/skills/dispatch-ready/SKILL.md" "Never enable isolation by writing" 'Enable isolation if needed by writing' || bad "M74: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" "Never enable isolation by writing" 'Enable isolation if needed by writing' || bad "M74: mutation did not apply"
 expect_fail "M74 profile-write prohibition removed" "$d" "the operator's profile is never written to enable isolation"
 
 d=$(make_copy m75)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'that does not wait for in-flight zero' 'that waits for in-flight zero' || bad "M75: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'that does not wait for in-flight zero' 'that waits for in-flight zero' || bad "M75: mutation did not apply"
 expect_fail "M75 ownership-hold waiver removed" "$d" 'an ownership hold is a STALLED entry that waives in-flight zero'
 
 d=$(make_copy m76)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Only a live worker (`status`' 'Any held guard (`status`' || bad "M76: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Only a live worker (`status`' 'Any held guard (`status`' || bad "M76: mutation did not apply"
 expect_fail "M76 only-active-is-self-resolving narrowed away" "$d" 'only ownership=active is a self-resolving hold'
 
 d=$(make_copy m77)
@@ -1262,11 +1262,11 @@ mutate "$d/$RF" 'Use the foreground CLI below, not an asynchronous `task` or det
 expect_fail "M78 foreground-only launch rule removed" "$d" 'the lifecycle runs a guarded foreground command'
 
 d=$(make_copy m79)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'command, always with `--timeout 3600`: an unattended tick must end.' 'command.' || bad "M79: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'command, always with `--timeout 3600`: an unattended tick must end.' 'command.' || bad "M79: mutation did not apply"
 expect_fail "M79 unbounded serial launch restored" "$d" 'an unattended serial launch is always bounded by a timeout'
 
 d=$(make_copy m80)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Make that omp bash call with' 'Make the omp bash call with its default deadline instead of' || bad "M80: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Make that omp bash call with' 'Make the omp bash call with its default deadline instead of' || bad "M80: mutation did not apply"
 expect_fail "M80 omp tool deadline allowed to pre-empt the guard" "$d" "omp's own tool deadline cannot pre-empt the guard's"
 
 d=$(make_copy m81)
@@ -1274,7 +1274,7 @@ mutate "$d/skills/take-it/SKILL.md" 'While holding the guard, pass `SASSY_DOG_CH
 expect_fail "M81 take-it's token handoff removed" "$d" "take-it §6: the holder exports the token to pr-shepherd calls"
 
 d=$(make_copy m82)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'While holding the guard, pass `SASSY_DOG_CHECKOUT_TOKEN=<token>` to each pr-shepherd call as a per-call' 'While holding the guard, call pr-shepherd' || bad "M82: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'While holding the guard, pass `SASSY_DOG_CHECKOUT_TOKEN=<token>` to each pr-shepherd call as a per-call' 'While holding the guard, call pr-shepherd' || bad "M82: mutation did not apply"
 expect_fail "M82 dispatch-ready's token handoff removed" "$d" "dispatch-ready §2: the holder exports the token to pr-shepherd calls"
 
 d=$(make_copy m83)
@@ -1322,7 +1322,7 @@ mutate "$d/$RF" 'never runs on Pi: it stops before claiming' 'ticks on Pi: it pr
 expect_fail "M93 dispatch-ready Pi stop removed from the reference" "$d" 'stops dispatch-ready on Pi before claiming'
 
 d=$(make_copy m94)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'On Pi stop before claiming with `unattended serial unverified on Pi`' 'On Pi do the same' || bad "M94: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'On Pi stop before claiming with `unattended serial unverified on Pi`' 'On Pi do the same' || bad "M94: mutation did not apply"
 expect_fail "M94 dispatch-ready Pi stop removed from its SKILL.md" "$d" 'dispatch-ready stops on Pi before claiming'
 
 d=$(make_copy m95)
@@ -1362,7 +1362,7 @@ mutate "$d/$RF" 'stops before claiming with `unattended serial unverified on Ope
 expect_fail "M103 dispatch-ready OpenClaw stop removed from the reference" "$d" 'stops dispatch-ready on OpenClaw before claiming'
 
 d=$(make_copy m104)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'On OpenClaw stop before claiming with `unattended serial unverified on OpenClaw`' 'On OpenClaw do the same' || bad "M104: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'On OpenClaw stop before claiming with `unattended serial unverified on OpenClaw`' 'On OpenClaw do the same' || bad "M104: mutation did not apply"
 expect_fail "M104 dispatch-ready OpenClaw stop removed from its SKILL.md" "$d" 'dispatch-ready stops on OpenClaw before claiming'
 
 d=$(make_copy m105)
@@ -1466,7 +1466,7 @@ mutate "$d/$RF" 'claiming with `unattended serial unverified on Hermes`' 'tickin
 expect_fail "M127 dispatch-ready Hermes stop removed from the reference" "$d" 'stops dispatch-ready on Hermes before claiming'
 
 d=$(make_copy m128)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'On Hermes stop before claiming with `unattended serial unverified on Hermes`' 'On Hermes do the same' || bad "M128: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'On Hermes stop before claiming with `unattended serial unverified on Hermes`' 'On Hermes do the same' || bad "M128: mutation did not apply"
 expect_fail "M128 dispatch-ready Hermes stop removed from its SKILL.md" "$d" 'dispatch-ready stops on Hermes before claiming'
 
 d=$(make_copy m129)
@@ -1549,7 +1549,7 @@ mutate "$d/skills/take-it/SKILL.md" 'The base is never inside any checkout or wo
 expect_fail "M147 scratch base allowed inside a checkout" "$d" 'keeps the base outside every checkout'
 
 d=$(make_copy m148)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'Give every worker its own scratch directory (#760).' 'Workers may pick names.' || bad "M148: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'Give every worker its own scratch directory (#760).' 'Workers may pick names.' || bad "M148: mutation did not apply"
 expect_fail "M148 dispatch-ready brief loses the scratch directory" "$d" "dispatch-ready's brief carries the scratch directory"
 
 d=$(make_copy m149)
@@ -1561,7 +1561,7 @@ mutate "$d/skills/take-it/SKILL.md" 'is a **stop, not a retry**: hold the PR' 'i
 expect_fail "M150 take-it closing-line mismatch becomes a retry" "$d" 'holds a PR whose body does not close its issue'
 
 d=$(make_copy m151)
-mutate "$d/skills/dispatch-ready/SKILL.md" '**Closing-line check, before any hand-off below (#760).**' 'Skip the check.' || bad "M151: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" '**Closing-line check, before any hand-off below (#760).**' 'Skip the check.' || bad "M151: mutation did not apply"
 expect_fail "M151 dispatch-ready closing-line check removed" "$d" "dispatch-ready's hand-off applies the closing-line check"
 
 d=$(make_copy m152)
@@ -1573,15 +1573,15 @@ mutate "$d/skills/take-it/SKILL.md" '`${TMPDIR:-/tmp}/sassy-dog-scratch`.' '`${T
 expect_fail "M153 fallback base joins owner and repo" "$d" "fallback base has no repo joined into it"
 
 d=$(make_copy m154)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'is a stop, not a retry: demote the issue ONCE' 'is retried next tick: redispatch the issue ONCE' || bad "M154: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'is a stop, not a retry: demote the issue ONCE' 'is retried next tick: redispatch the issue ONCE' || bad "M154: mutation did not apply"
 expect_fail "M154 dispatch-ready closing-line stop becomes a retry" "$d" "closing-line check is a stop, not a retry, and demotes once"
 
 d=$(make_copy m155)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'spend no recovery and redispatch nothing' 'spend the shared recovery allowance and redispatch it' || bad "M155: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'spend no recovery and redispatch nothing' 'spend the shared recovery allowance and redispatch it' || bad "M155: mutation did not apply"
 expect_fail "M155 dispatch-ready closing-line check spends recovery" "$d" "spends no recovery and redispatches nothing"
 
 d=$(make_copy m156)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'If the body is unreadable, hold the PR for this tick.' 'If the body is unreadable, hand it off anyway.' || bad "M156: mutation did not apply"
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'If the body is unreadable, hold the PR for this tick.' 'If the body is unreadable, hand it off anyway.' || bad "M156: mutation did not apply"
 expect_fail "M156 dispatch-ready hands off an unreadable body" "$d" "holds a PR whose body is unreadable"
 
 d=$(make_copy m157)
@@ -1589,7 +1589,7 @@ mutate "$d/skills/take-it/SKILL.md" 'A PR whose body cannot be read is held the 
 expect_fail "M157 take-it hands off an unreadable body" "$d" "never hands off a PR whose body cannot be read"
 
 d=$(make_copy m158)
-mutate "$d/skills/dispatch-ready/SKILL.md" 'body does not close #N — restore the body,' 'body does not close #N —
+mutate "$d/skills/dispatch-ready-tick/SKILL.md" 'body does not close #N — restore the body,' 'body does not close #N —
 restore the body,' || bad "M158: mutation did not apply"
 expect_fail "M158 dispatch-ready demotion command wrapped" "$d" "demotion command sits whole on one source line"
 

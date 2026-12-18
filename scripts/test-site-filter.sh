@@ -196,7 +196,7 @@ command -v python3 >/dev/null 2>&1 || { echo "test-site-filter: python3 is requi
 SRC="${SITE_FILTER_SRC:-$REPO_ROOT}"
 CHILD="${SITE_FILTER_CHILD:-0}"
 
-REL_DISPATCH="skills/dispatch-ready/SKILL.md"
+REL_DISPATCH="skills/dispatch-ready-tick/SKILL.md"
 REL_TAKE="skills/take-it/SKILL.md"
 REL_SNAP="skills/github-issues/scripts/queue-snapshot.sh"
 REL_GHISSUES="skills/github-issues/SKILL.md"

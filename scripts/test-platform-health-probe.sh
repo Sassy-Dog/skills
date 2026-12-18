@@ -2889,7 +2889,7 @@ fi
 # §2 and §4 in particular, the hold/merge/redispatch and selection surfaces —
 # must not. The section scan carries a POSITIVE control so the carve-out
 # cannot silently widen from "DRAIN DEGRADED may" to "the file may".
-SECTION_SCOPED_DOCS="skills/pr-shepherd/SKILL.md skills/dispatch-ready/SKILL.md"
+SECTION_SCOPED_DOCS="skills/pr-shepherd/SKILL.md skills/dispatch-ready-tick/SKILL.md"
 DECISION_DOCS=()
 while IFS= read -r ref; do
     [ -n "$ref" ] || continue
@@ -2971,7 +2971,7 @@ fi
 # (#286); EVERY other section — §2 and §4, where a PR is held, merged,
 # redispatched or an issue selected, and the ones the by-name scan never read
 # — may not. #285's never-a-gate rule is drawn on exactly that act-vs-stop line.
-DR_SKILL="$REPO_ROOT/skills/dispatch-ready/SKILL.md"
+DR_SKILL="$REPO_ROOT/skills/dispatch-ready-tick/SKILL.md"
 DR_ALLOW="### DRAIN DEGRADED"
 dr_hits="$(scan_sections "$DR_SKILL" "$DR_ALLOW")"
 dr_n="$(grep -c '^##\{1,\} ' "$DR_SKILL")"
@@ -3117,7 +3117,7 @@ CANON_2B=(
     "2796344907"   # **An unreachable status endpoint contributes `unknown`**…
     "2507554027"   # `clean` also needs the age floor + untruncated page; **two doors**…
     "1955687869"   # **Never a gate.**…
-    "3930670869"   # **ONE carve-out** — a decision to STOP, #286
+    "1991397079"   # **ONE carve-out** — a decision to STOP, #286 (updated for dispatch-ready-tick, #775)
 )
 canon_i=0
 canon_bad=""
@@ -4093,7 +4093,7 @@ M19="$WORK/dispatch-ready-mutant.md"
 if apply_mutation "M19 a dispatcher acts on the verdict without naming the script" \
     '## Guardrails' \
     '## Guardrails'$'\n\n''On `degraded (attributed)`, hold the PR and do not redispatch; on `healthy`, the stall is a real defect, so escalate it.' \
-    "$REPO_ROOT/skills/dispatch-ready/SKILL.md" "$M19"; then
+    "$REPO_ROOT/skills/dispatch-ready-tick/SKILL.md" "$M19"; then
     oo_ran=$((oo_ran + 1))
     m19_hits="$(scan_sections "$M19" "$DR_ALLOW")"
     case "$m19_hits" in

@@ -1,15 +1,15 @@
 # Repo config contract
 
-The generic workflow skills — `survey-work`, `groom-backlog`, `take-it`, `dispatch-ready`, `send-it`, `tidy-repo` —
-ship one implementation each in the plugin and read their per-repo behavior from:
+The generic workflow skills — `survey-work`, `groom-backlog`, `take-it`, `dispatch-ready-tick` (driven by `work-ready`), `send-it`, `tidy-repo` —
+ship generically in the plugin and read their per-repo behavior from:
 
 ```text
 <repo-root>/.claude/sassy-dog/<skill-name>.md
 ```
 
-One file per skill. Each file is YAML frontmatter (facts and toggles) followed by `##` sections
+Six config files total: `dispatch-ready-tick` and `work-ready` share `dispatch-ready.md`. Each file is YAML frontmatter (facts and toggles) followed by `##` sections
 (freeform prose). This document is the source of truth for that format; `setup-config`
-writes these files and the six skills read them. Two dispatch front-ends with no file of their own also read `take-it.md`:
+writes these six files and the skills read them. Two other dispatch front-ends with no file of their own also read `take-it.md`:
 `work-recommendations` (including `board.backlog_option_id`, which `take-it` itself never reads —
 do not prune it as unread) and `work-fire-watch`.
 
@@ -97,7 +97,7 @@ Four keys are genuine scalars rather than blocks, because they carry no sub-fact
   the difference is the point: one chooses *whether* a review happens, the other only *where* paths
   route inside one
 - `review_site: agent|coordinator` — **where** the review gate runs on the two dispatching paths,
-  `take-it` and `dispatch-ready`. Like `review_agent:` it carries a default rather than an off
+  `take-it` and `dispatch-ready-tick`. Like `review_agent:` it carries a default rather than an off
   switch (absent selects `coordinator`), and unlike every other key here it is *seeded from a derived
   fact and then frozen* — `review_site` below says why that is deliberate rather than drift
 
@@ -323,7 +323,7 @@ getting that wrong is the trap: under `review_site: agent`, `take-it`'s sub-agen
 its gate at step 6 — before its commit and before its PR — exactly like `send-it`, so a reader
 applying "does a PR exist yet?" concludes the agent site has nothing to hold either, which is the
 one conclusion these paths were changed to prevent. What separates them is what happens NEXT:
-`take-it` and `dispatch-ready` go on to merge that PR with no human reading along, so a lost
+`take-it` and `dispatch-ready-tick` go on to merge that PR with no human reading along, so a lost
 report there becomes an unreviewed merge. `send-it` hands its run back to the person who started
 it, so it records the outcome and carries on. That is the intended behaviour on a lost
 report, not a bug to work around by making a dispatcher wait. This is the one
@@ -331,7 +331,7 @@ obligation that *does* reach outside the shipped orchestrator — unlike `review
 contract stops at it (below) — because the failure it prevents is a PR merged on a review nobody
 read.
 
-**The default-on claim above scopes to `send-it`, and a companion key extends it.** `take-it` and `dispatch-ready`
+**The default-on claim above scopes to `send-it`, and a companion key extends it.** `take-it` and `dispatch-ready-tick`
 dispatch sub-agents that open their own PRs from a cold worktree and never invoke `send-it`, so
 this default cannot reach them on its own. `review_site` below is what carries the gate into those
 two paths; `review_agent` still decides *which* agent runs once it does.
@@ -348,7 +348,7 @@ exception above, which records a confirmed absence somebody went and checked for
 not a presence-toggle key at all, so its opt-out overrides a default rather than confirming an
 absence — and `skip` names the line the gate actually prints.
 
-### `review_site` — read by `take-it` and `dispatch-ready`
+### `review_site` — read by `take-it` and `dispatch-ready-tick`
 
 **Where** the review gate runs on the two dispatching paths. `send-it` does not read this key: it
 has exactly one site, its own run, and always reviews there.
@@ -369,16 +369,16 @@ not restated here, because an order written twice drifts into an order honoured 
 No value of `review_site`, and no absence of it, turns the gate off. Only `review_agent: skip`
 does, and that still prints the SKIPPED line.
 
-**A Blocking finding is never merged past.** On the `coordinator` site `dispatch-ready` surfaces one
+**A Blocking finding is never merged past.** On the `coordinator` site `dispatch-ready-tick` surfaces one
 named and runs review rounds on it with no retry cap — a fix round, then a delta review of the new
 head — sends a stuck one to arbitration at `S-Tier`, and ends a finding in `blocked` only on an
 `ESCALATE` verdict (a spent arbitration hold is an infrastructure stop, not a verdict). It never parks it back in Ready. The rounds and the verdicts are defined once,
-in `take-it` §6's **Review rounds and arbitration**; the path lives in `dispatch-ready` §2; this
+in `take-it` §6's **Review rounds and arbitration**; the path lives in `dispatch-ready-tick` §2; this
 key only decides whether it is the path that runs.
 
-**`NO_CONFIG` is not a hole in this.** `take-it` and `dispatch-ready` are the two workflow skills
-that stop outright on `NO_CONFIG` rather than degrading (the `work-recommendations` and
-`work-fire-watch` front-ends stop with them, on `take-it.md`), so an unconfigured repo dispatches nothing
+**`NO_CONFIG` is not a hole in this.** `take-it` and `dispatch-ready-tick` are the two workflow skills
+that stop outright on `NO_CONFIG` rather than degrading (`work-ready` reads `dispatch-ready.md`, and `work-recommendations` and
+`work-fire-watch` read `take-it.md`, stopping with them), so an unconfigured repo dispatches nothing
 and therefore produces no unreviewed PR by this route. The absent-key default covers the other
 half: a repo configured before this key existed still gets a review, at `agent`, until its next
 `setup-config` run writes a value.
@@ -457,7 +457,7 @@ needs a route **removed** has outgrown this tier and wants its own `review_agent
 **It reaches the orchestrator only through `send-it`,** which forwards it verbatim in the dispatch
 brief without validating it; the orchestrator never reads config itself. Two consequences: a
 `review_agent:` naming a repo's own agent is handed no map — the key has no contract outside the
-shipped orchestrator, and `send-it` reports that on the run — and `take-it` / `dispatch-ready`, which
+shipped orchestrator, and `send-it` reports that on the run — and `take-it` / `dispatch-ready-tick`, which
 open their own PRs without invoking `send-it`, never forward one, so the orchestrator falls back to
 its built-in classification there. Those two paths do still run a review, under the
 `review_site:` key above; it is an *unsteered* one. Forwarding this map to them is a separate change, not something
@@ -468,7 +468,7 @@ the globs are a deliberate statement about a repo's layout, and a generator gues
 the no-invention rule's failure mode with a config file to make it look considered. It is hand-set,
 by a user who asked for it.
 
-### `stacked_prs` — read by `groom-backlog`, `take-it`, `dispatch-ready`, `send-it`
+### `stacked_prs` — read by `groom-backlog`, `take-it`, `dispatch-ready-tick`, `send-it`
 
 Presence enables GitHub [stacked PRs](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs): `groom-backlog` may propose a `stack:` chain, and the dispatchers may build one. **Absent is the correct value for a repo that has not deliberately opted in**, and it is absent everywhere today.
 
@@ -500,7 +500,7 @@ acceptance is visible in the harness's own file and a second copy could disagree
   `omp-isolation.sh offer` reads that one file and never the other, so a value in the other file
   (and in any other file) is carried verbatim and read by nobody. Both templates render the slot so
   whichever file is the home can carry it; a refresh carries it in that home file. No workflow skill reads it:
-  `take-it` and `dispatch-ready` keep their runtime isolation probe unchanged, and the record is never
+  `take-it` and `dispatch-ready-tick` keep their runtime isolation probe unchanged, and the record is never
   evidence of isolation, configured or confirmed.
 - **Harness-neutral.** It names no harness. Today only omp has a project-local write; the other
   harnesses' rows in the per-harness table render one plan line each and have nothing to decline.
@@ -508,7 +508,7 @@ acceptance is visible in the harness's own file and a second copy could disagree
   made or accepted. A refresh carries
   the line (`references/update-mode.md`) and drops it once the file carries the keys.
 
-### `execution_site` — read by `dispatch-ready`, `take-it`, `groom-backlog` and `survey-work`
+### `execution_site` — read by `dispatch-ready-tick`, `take-it`, `groom-backlog` and `survey-work`
 
 ```yaml
 execution_site: mac
@@ -600,7 +600,7 @@ stayed small enough to review:
 
 | Change | Adds |
 | --- | --- |
-| [#341](https://github.com/Sassy-Dog/skills/issues/341) | `dispatch-ready` skips a Ready issue whose `sites` excludes this value; `take-it` refuses one before claiming it |
+| [#341](https://github.com/Sassy-Dog/skills/issues/341) | `dispatch-ready-tick` skips a Ready issue whose `sites` excludes this value; `take-it` refuses one before claiming it |
 | [#343](https://github.com/Sassy-Dog/skills/issues/343) | `groom-backlog` requires the declaration before Ready; `survey-work` shows the site on backlog lines; `setup-config` asks for this key |
 
 **Read the skill, not this table, for what a given release does.** The table says which change
@@ -795,7 +795,7 @@ pr_template_sections: [Summary, Testing, Risk]
 
 Prose sections: `## subagent-rules`, `## extra-guardrails`.
 
-### `dispatch-ready.md`
+### `dispatch-ready.md` (read by `dispatch-ready-tick` and `work-ready`)
 
 ```yaml
 max_in_flight: 3
@@ -872,11 +872,11 @@ root, so the reconciliation rule in every §1 is unchanged. The cost is that the
 printed root can name different directories: from below the root it misses a config that exists
 (`NO_CONFIG`), or hits a stray nested config and shows it under the root's name
 ([#576](https://github.com/Sassy-Dog/skills/issues/576)). The line therefore also prints
-`CONFIG_CWD`, so the two are comparable rather than recalled, and every one of the eight skills
+`CONFIG_CWD`, so the two are comparable rather than recalled, and every one of the nine skills
 (stoppers included) carries a paragraph making what the line printed, a config or `NO_CONFIG`,
 unconfirmed whenever `CONFIG_CWD` differs from `CONFIG_SOURCE`, until
 `<CONFIG_SOURCE>/.claude/sassy-dog/<skill>.md` has been read by absolute path. That paragraph is
-distinct from the "Unrun config line" one, so the four stoppers still do not carry the latter.
+distinct from the "Unrun config line" one, so the five stoppers still do not carry the latter.
 `scripts/test-config-fallback-paragraph.sh` pins the line's form and that paragraph's presence.
 
 **Where the harness never runs the line.** Claude Code runs it at load time; omp renders it as
@@ -885,9 +885,9 @@ text. The four skills that degrade silently on a missed config — `send-it`, `s
 reached the agent as text (it starts with `!` and has no `CONFIG_SOURCE:` output beneath it), read
 `<repo root>/.claude/sassy-dog/<skill>.md` by absolute path, treat a missing file as `NO_CONFIG`, and
 never read an unrun line as "no config exists". On Claude Code the condition is false, so the
-paragraph is inert there. The four that stop on `NO_CONFIG` (`take-it`, `dispatch-ready`,
-`work-recommendations` and `work-fire-watch`) do not carry it, because the unchanged `take-it` and
-`dispatch-ready` were right in 12 of 12 omp runs ([`docs/HARNESS-PORTABILITY.md`](../../../docs/HARNESS-PORTABILITY.md),
+paragraph is inert there. The five that stop on `NO_CONFIG` (`take-it`, `dispatch-ready-tick`,
+`work-ready`, `work-recommendations` and `work-fire-watch`) do not carry it, because the unchanged `take-it` and
+`dispatch-ready` (before #775 split it into `dispatch-ready-tick` and `work-ready`) were right in 12 of 12 omp runs ([`docs/HARNESS-PORTABILITY.md`](../../../docs/HARNESS-PORTABILITY.md),
 "Config-fallback paragraph (#455)"). `work-recommendations` and `work-fire-watch` were **never run**:
 their inclusion is #455's decision rule (`take-it`'s runs used as evidence for an identical line in a
 different skill and prompt), not a measurement. The runs were one model, one prompt shape per skill, a
@@ -959,7 +959,7 @@ on a fabricated one is not**, because the output is indistinguishable from a rea
 sharpest in `send-it`, which pushes and merges on the strength of a pre-flight command — a guessed
 command that exits 0 without running anything looks exactly like a passing check.
 
-Skills that write or dispatch unattended (`take-it`, `dispatch-ready`) do not degrade at all; they stop.
+Skills that write or dispatch unattended (`take-it`, `dispatch-ready-tick`, `work-ready`) do not degrade at all; they stop.
 
 ## Cloud sessions and routines
 

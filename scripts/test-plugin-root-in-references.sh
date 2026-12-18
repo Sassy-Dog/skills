@@ -14,7 +14,7 @@
 # hitting a dead end in a document it was told to follow, whose likeliest
 # recovery is improvising a path. Thirteen such lines accumulated across six
 # docs, nine of them in `pr-shepherd`, the capability skill `send-it`,
-# `take-it` and `dispatch-ready` all delegate merge mechanics to.
+# `take-it` and `dispatch-ready-tick` all delegate merge mechanics to.
 #
 # Why a gate rather than a memo: NOTHING fails when a reference doc writes the
 # token raw. AGENTS.md already documented the rule in prose and the tree

@@ -21,7 +21,7 @@ Prose is never rewritten, reformatted, or summarised by a refresh. If it looks w
 not fix it.
 
 The eight prose slots: `extra-surfaces`, `scoring-overrides` (survey-work); `extra-rubric`
-(groom-backlog); `subagent-rules` (take-it); `extra-sequencing` (dispatch-ready); `extra-gates`
+(groom-backlog); `subagent-rules` (take-it); `extra-sequencing` (dispatch-ready.md for dispatch-ready-tick/work-ready); `extra-gates`
 (send-it); `extra-cleanup` (tidy-repo); and `extra-guardrails`, which appears in four files. An
 earlier version of this list
 omitted `extra-rubric` and `extra-sequencing` while the templates emitted them — a migration written
@@ -218,7 +218,7 @@ Plugin skills are namespaced and cannot conflict with either — which is precis
 skills now live in the plugin rather than being generated per repo.
 
 Before writing, check for a personal skill named `survey-work`, `groom-backlog`, `take-it`,
-`dispatch-ready`, `send-it`, `tidy-repo` — or any of the legacy names `plate-it`, `groom-it`,
-`fill-it`, `drain-it`, `clean-it`. One will not shadow the namespaced plugin skill, but it will
+`dispatch-ready-tick`, `work-ready`, `send-it`, `tidy-repo` — or any of the legacy names `plate-it`, `groom-it`,
+`fill-it`, `drain-it`, `dispatch-ready`, `clean-it`. One will not shadow the namespaced plugin skill, but it will
 shadow any project skill of that name and is almost certainly stale — surface it rather than
 working around it.

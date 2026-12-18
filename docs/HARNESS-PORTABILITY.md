@@ -978,7 +978,7 @@ Only `ls ~/.omp/wt` and that hash were read under `~/.omp`.
   `$ARGUMENTS` substitution and no shell injection. `/loop [count|duration] [--while|--until '<cmd>']
   [prompt]` re-submits after every yield (**source**, `src/slash-commands/builtin-modes.ts`). That is
   not `/loop 5m /dispatch-ready`: the duration bounds the loop and there is no per-tick interval. Row 11
-  records how a `dispatch-ready` drain ends on it: a recorded stop signal that a `--until` condition
+  records how `work-ready` ends a `dispatch-ready-tick` drain on it: a recorded stop signal that a `--until` condition
   reads (#766), not a stop the tick performs.
 - **custom-tools** (`https://omp.sh/docs/custom-tools`): TypeScript or JavaScript modules, shippable in
   plugins, discovered in `.omp/tools/<name>/index.ts` and, as a legacy path, `.claude/tools`. The
@@ -992,16 +992,16 @@ Each entry gives what the plugin uses the mechanism for, then what omp documents
 
 ### 1. Agent tool dispatch
 
-**Used for.** Fan-out. `take-it` and `dispatch-ready` dispatch implementation workers and the review
+**Used for.** Fan-out. `take-it` and `dispatch-ready-tick` dispatch implementation workers and the review
 agent, `send-it` dispatches the review agent, `assess-it` fans out reviewers,
 `pr-review-orchestrator` fans out to the nine reviewers, and `whats-on-fire`'s cloud fallback runs
 org-sweep subagents. The eight files are exactly the sites in `scripts/test-model-tiers.sh`'s
 `required` table. The command keys on the inline tier binding, in both its forms (with and without an effort word), because the wording around a
 dispatch varies (`Agent tool`, `Agent call`, `Agent(...)`, or none) and a grep for the tool name
-misses `send-it` and `dispatch-ready`. The contract is "issue every call in a single message so they run
+misses `send-it` and `dispatch-ready-tick`. The contract is "issue every call in a single message so they run
 concurrently", with a tier bound inline at each site.
 
-**Arbitration sites (#667).** `take-it` and `dispatch-ready` each dispatch a read-only arbitration
+**Arbitration sites (#667).** `take-it` and `dispatch-ready-tick` each dispatch a read-only arbitration
 agent at `S-Tier`, `deep` for a disputed or persistent finding and `light` for the scheduled
 check-in, so neither file is new to the eight. On Claude Code the binding is
 `model: "fable"` plus `effort: "xhigh"` or `"low"`. On omp the role alias `@slow` carries the model,
@@ -1060,7 +1060,7 @@ on omp.
 ### 3. `isolation: "worktree"`
 
 **Used for.** Giving each parallel worker its own git worktree, so workers do not collide in one
-checkout. `take-it` and `dispatch-ready` depend on it. The other two files (`repo-cleanup` and
+checkout. `take-it` and `dispatch-ready-tick` depend on it. The other two files (`repo-cleanup` and
 `pr-shepherd`'s teardown reference) handle the cleanup of what it creates.
 
 **omp.** Isolation is a setting, not a call parameter. `task.isolation.mode` is `auto` or a named
@@ -1084,14 +1084,12 @@ see [Isolation checks (#426)](#isolation-checks-426).
 
 ### 4. Skill delegation by namespaced name
 
-**Used for.** Workflow skills handing work to other skills by name. Ten files do it with one of
-three phrasings: `send-it`, `take-it`, `setup-repo`, `tidy-repo`, `work-fire-watch` and
-`work-recommendations` (`Skill: sassy-dog:<name>`), `dispatch-ready` and `groom-backlog`
+**Used for.** Workflow skills handing work to other skills by name. Files do it with one of
+three phrasings: `send-it`, `take-it`, `setup-repo`, `tidy-repo`, `work-ready`, `work-fire-watch` and
+`work-recommendations` (`Skill: sassy-dog:<name>`), `dispatch-ready-tick` and `groom-backlog`
 ("delegate to `sassy-dog:<name>`"), and `survey-work` and `whats-on-fire` ("invoke
 `sassy-dog:<name>`"). The phrasing is open-ended, so the count is a floor. Other files name a
-skill with other verbs ("via", "route to", "goes through"), which the command does not match. Across `skills/*/SKILL.md`, 19 of the 23 skills contain some
-`sassy-dog:<name>` reference, which also catches self-references, so it is an upper bound and not
-a delegation count (``git grep -l -E 'sassy-dog:[a-z-]+' -- 'skills/*/SKILL.md'``).
+skill with other verbs ("via", "route to", "goes through"), which the command does not match. The original 2026-10-03 snapshot matched 19 of 23 skills (an upper bound catching self-references via ``git grep -l -E 'sassy-dog:[a-z-]+' -- 'skills/*/SKILL.md'``); re-run that command for the live count.
 
 **omp.** Skills are `SKILL.md` files with `description` and optional `name` frontmatter, discovered
 under `.claude/skills/` among other paths, and invoked as `/skill:<name>` or by description match
@@ -1124,7 +1122,7 @@ none in the 2 v2 runs of a root-resolution paragraph that also forbids searching
 
 **Used for.** Inlining each repo's `.claude/sassy-dog/<skill>.md` into the skill at load time. The
 injected text also carries a `NO_CONFIG` sentinel and a `CONFIG_SOURCE` line. Without it a skill
-sees no config and takes its conservative path, or blocks, as `take-it` and `dispatch-ready` do.
+sees no config and takes its conservative path, or blocks, as `take-it`, `dispatch-ready-tick`, and `work-ready` do.
 
 **omp.** None found. The skills page documents no argument substitution and no shell injection
 syntax, and the context-files page finds no evidence of shell execution at load time
@@ -1187,76 +1185,96 @@ names, config location and whether the Claude shape is accepted were unknown.
 derive the answer" (`https://omp.sh/docs/tools`). Batching several questions into one call:
 **unknown, not documented**.
 
-### 11. `/loop`
+### 11. `/loop` and cross-harness drain loops (`work-ready` + `dispatch-ready-tick`)
 
-**Used for.** `dispatch-ready` runs one idempotent tick per invocation, with no memory of the previous
-one, and §7 ends the drain at a terminal state by stopping whatever re-invokes it. `verify-issue-refs.sh`
-also names `/loop`. The tick cannot tell which driver started it, so the stop has two halves: the
-driver's own stop path where the tick has one (Claude Code), and a recorded stop signal, written by
-every tick that §7 confirmed terminal and read by a driver that can test a command (#766). The
-signal is `skills/dispatch-ready/scripts/loop-stop-signal.sh`: `clear` is a tick's first act,
-`record <STATE>` its last act on a terminal state, and `check` exits 0 when the last tick was
-terminal and 1 otherwise, under the exit-code rules in that script's header. Every tick records it on
-every harness; only a driver that reads it is affected.
+**Used for.** Issue #775 decomposed the original `dispatch-ready` into a stateless single-tick
+engine (`dispatch-ready-tick`, invoked with `context: looped` or `manual`) and a cross-harness
+loop driver (`work-ready`). `dispatch-ready-tick` has no memory of the previous tick and owns zero
+loop-driver logic; §7 ends a continuous drain at a confirmed terminal state by recording the
+stop signal. `verify-issue-refs.sh` also names `/loop`.
 
-One evidenced row per supported harness. "None evidenced" means nothing in this repo or in the
-harness's own `--help` names a loop or scheduling driver for it; it is not a claim that none exists,
-and in-session slash commands were not enumerated.
+The stop signal is `skills/dispatch-ready-tick/scripts/loop-stop-signal.sh`: `clear` is a tick's
+first act, `record <STATE>` its last act on a confirmed terminal state, and `check` exits 0 when
+the last tick was terminal, 1 otherwise, and 3 on error/damaged marker (under the exit-code rules
+in that script's header). Every tick records it on every harness; `work-ready` maps every
+supported harness in `skills/take-it/references/isolation-confirmation.md` §0 to one of three
+looping tiers so no looping harness falls through to `Manual invocation`:
 
-**Claude Code.** `ScheduleWakeup` (self-paced) and `CronCreate`, `CronList` and `CronDelete`
-(cron). The tick ends the drain by not scheduling another wake-up, or by deleting its own cron job
-(§7's stop-path table). Unchanged by #766; the signal file is written and never read.
+- **Tier 1 (Agent-callable wakeup / timer):** **Claude Code** (`ScheduleWakeup` / `CronCreate`,
+  `CronList`, `CronDelete`) and **Antigravity (`agy`)** (`schedule` with `DurationSeconds=300`,
+  `TimerCondition="any"` + `manage_task`, compatible with `/goal` or standalone).
+- **Tier 2 (Harness-managed external loop):** **`omp`** (`/loop --until`), running
+  `loop-stop-signal.sh check --pace 20` on `/skill:dispatch-ready-tick`.
+- **Tier 3 (Headless / external CLI runner):** **Codex**, **Pi**, **OpenClaw**, **Hermes Agent**
+  (and optional fresh-context unattended runs on any harness) via
+  `skills/work-ready/scripts/drain-loop.sh` invoking one fresh `dispatch-ready-tick` (`context: looped`)
+  per iteration until `loop-stop-signal.sh check` exits 0.
 
-**omp.** `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` (**source**, omp 19.4.4,
+**Claude Code (Tier 1).** `ScheduleWakeup` (self-paced) and `CronCreate`, `CronList` and
+`CronDelete` (cron). `work-ready` drives `dispatch-ready-tick` (`context: looped`) and ends the
+drain when the tick reports a confirmed terminal state by withholding the next wakeup or deleting
+its own cron job (`CronDelete`). `loop-stop-signal.sh` is still written by the tick.
+
+**agy (Tier 1; Tier 3 optional).** `agy` provides built-in agent session tools `schedule` (one-shot
+`DurationSeconds=300` timer with `TimerCondition="any"` so the session wakes immediately on subagent
+completion and otherwise polls CI every 5 minutes; or cron mode) and `manage_task` (`list` / `kill`
+active schedules). `work-ready` drives `dispatch-ready-tick` (`context: looped`) cleanly inside
+`/goal` or standalone until confirmed terminal, when it withholds the next `schedule` call (or calls
+`manage_task` `kill` on cron). Headless CLI invocations (`agy` 1.5.31's `--help` lists print mode,
+`--continue`, `--conversation`, `remote-control`, `acp`) can alternatively use Tier 3
+`drain-loop.sh --harness agy`.
+
+**omp (Tier 2).** `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` (**source**, omp 19.4.4,
 `src/slash-commands/builtin-modes.ts`, `src/modes/loop-limit.ts`, `src/modes/loop-condition.ts`,
 `src/modes/interactive-mode.ts`). It re-submits the prompt after every yield, after an 800 ms Esc
-window, with no interval: a leading `5m` is a duration bound, so `/loop 5m /dispatch-ready` runs
+window, with no interval: a leading `5m` is a duration bound, so `/loop 5m /dispatch-ready-tick` runs
 back to back for five minutes and stops, drained or not. The first iteration is submitted without
 the condition; later ones are gated by it. It ends on its count or duration, on a second
 `/loop` (Esc only pauses it: `src/modes/controllers/input-controller.ts` calls `pauseLoop()`, and the next prompt becomes the loop body), or when `--until '<cmd>'` exits 0 (exit 1 continues; any other status, or a timeout, is
 reported as a broken condition and also disables the loop). The condition runs in the session's
 cwd, under `loop.conditionTimeoutMs` (`src/modes/settings.ts`, default 30 000 ms). The model has no
 tool that turns loop mode off, so the tick cannot end the loop; the operator's `--until` condition
-does, by reading the signal. The exact command, from the tick's `command` step (ask for it with
-`/skill:dispatch-ready loop command`), is `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
-check --pace 20' /skill:dispatch-ready`, optionally with a duration or count first as a backstop
+does, by reading the signal. The exact command, from `skills/dispatch-ready-tick/scripts/loop-stop-signal.sh command` (ask for it with
+`/skill:work-ready loop command`), is `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
+check --pace 20' /skill:dispatch-ready-tick`, optionally with a duration or count first as a backstop
 (`/loop 4h --until '…' …`). `--pace 20` is the pacing: omp offers no interval, so the condition
 sleeps that long before answering "continue" and stays under the 30 s deadline; `check` refuses a
 value above 25, and nothing here raises `loop.conditionTimeoutMs`. Without `--pace` a drain
 waiting on CI re-ticks back to back, each tick a full model turn. A `/loop` typed without `--until`
-cannot be stopped by the tick, and the terminal report says so. A tick cannot tell a re-submitted
-tick from a hand-typed one, so every omp tick, and every tick on a harness take-it's isolation reference (`0. Which harness`) does not recognise, takes §7's
-condition-gated row and never the Manual row (a recognised non-omp harness without a loop, such as
-Codex or agy, keeps it): a first stalled tick reports `stall: suspected` and `DRAIN STALLED` is announced only on the
-confirming tick, because the loop is still ticking and an immediate announcement would read as
-final (#769). The cost is that a lone hand-typed omp tick on a stall needs a second run to
-confirm. DEGRADED has no such case: its first tick is always `degraded: suspected` on every
-harness. **Not verified:** the omp stall report on a live drain (no model-driven omp run was made
-for #769; the change is prose pinned by `scripts/test-drain-terminal-states.sh`), any other run
-through a model, and that omp's embedded shell starts the `bash` child the printed condition names (**source**:
+cannot be stopped by the tick, and the terminal report says so. When driven by `work-ready` or `/loop`
+(`context: looped`), a first stalled tick reports `stall: suspected` and `Terminal: STALLED` is
+announced only on the confirming tick, because the loop is still ticking and an immediate
+announcement would read as final (#769); a one-off `context: manual` invocation announces
+`Terminal: STALLED` immediately on tick 1. `DEGRADED` always requires 2 ticks (`degraded: suspected`
+on tick 1) on every harness. **Not verified:** the omp stall report on a live drain (no model-driven
+omp run was made for #769; the change is prose pinned by `scripts/test-drain-terminal-states.sh`),
+and that omp's embedded shell starts the `bash` child the printed condition names (**source**:
 `src/exec/bash-executor.ts` runs conditions through `@oh-my-pi/pi-natives`' `Shell`).
 
-**Codex.** None evidenced: codex-cli 0.177.3's `--help` lists `exec`, `resume`, `queue`, `review` and
-others, none of which loops or schedules. A Codex tick is one invocation; `dispatch-ready` §5 runs
-Codex serial workers under the checkout guard (see [Codex foreground worker](#codex-foreground-worker)).
-The tick records the signal, and a wrapper the operator writes can test `check`'s exit status, but no
-Codex mechanism that does so is claimed.
+**Codex (Tier 3).** `codex-cli` 0.177.3's `--help` lists `exec`, `resume`, `queue`, `review` and
+others, none of which loops or schedules natively. `work-ready` delegates continuous Codex drains to
+Tier 3 `skills/work-ready/scripts/drain-loop.sh --harness codex` (invoking one fresh `codex exec`
+tick of `dispatch-ready-tick` with `context: looped` per iteration and polling
+`loop-stop-signal.sh check` after each tick until exit 0). Inside each tick, `dispatch-ready-tick` §5
+runs Codex serial workers under the checkout guard (see [Codex foreground worker](#codex-foreground-worker)).
 
-**agy.** None evidenced: `agy` 1.5.31's `--help` lists print mode, `--continue` and `--conversation`,
-`remote-control` and `acp`, and no loop or schedule option. The same reading as Codex.
+**Pi (Tier 3; safety-gated in §5).** `work-ready` routes Pi to Tier 3
+`skills/work-ready/scripts/drain-loop.sh --harness pi` (`pi --print --no-session`) as the external
+loop driver (Pi 1.9.0's `--help` has no native loop or schedule). However, `dispatch-ready-tick`
+still never runs unattended claims on Pi yet: §5 stops before claiming with
+`unattended serial unverified on Pi` until Pi's bash tool deadline and worker supervision are verified.
 
-**Pi.** None evidenced: Pi 1.9.0's `--help` lists `install`, `config`, `auth`, `mcp` and print mode, and
-no loop or schedule. `dispatch-ready` never runs unattended on Pi (§5 stops before claiming with
-`unattended serial unverified on Pi`), so no drain on Pi reaches a terminal state.
+**OpenClaw (Tier 3; safety-gated in §5).** Although OpenClaw 2026.9.6 documents `openclaw cron`
+(alias `automations`), it was not exercised and `work-ready` uses Tier 3
+`skills/work-ready/scripts/drain-loop.sh --harness openclaw` instead. Like Pi, `dispatch-ready-tick`
+§5 stops before claiming with `unattended serial unverified on OpenClaw` until OpenClaw's
+coordinator deadline rule is runtime-verified.
 
-**OpenClaw.** `openclaw cron` (alias `automations`: add, list, run, status and others, through the
-Gateway), per OpenClaw 2026.9.6's `--help`; not exercised, and no cron-removal path for a
-`dispatch-ready` job is evidenced. It is moot for the same reason as Pi: §5 stops before claiming
-with `unattended serial unverified on OpenClaw`, so no drain on OpenClaw reaches a terminal state.
-
-**Hermes Agent.** `hermes cron` (`create`, `pause`, `cancel`, `remove`, `tick` and others), per Hermes
-Agent 1.0.4's `--help`; not exercised, and no removal path for a `dispatch-ready` job is evidenced.
-Moot for the same reason: §5 stops before claiming with `unattended serial unverified on Hermes`.
+**Hermes Agent (Tier 3; safety-gated in §5).** Although Hermes Agent 1.0.4 documents
+`hermes cron`, it was not exercised and `work-ready` uses Tier 3
+`skills/work-ready/scripts/drain-loop.sh --harness hermes` instead. Like Pi and OpenClaw,
+`dispatch-ready-tick` §5 stops before claiming with `unattended serial unverified on Hermes` until
+its background-and-wait rule is runtime-verified.
 
 ### 12. Agent frontmatter `color:`
 
@@ -1350,7 +1368,7 @@ designs below are an edit to skill text, which options B and D already allow. Th
 - **Rules kept.** The paragraph must not start a line with `` !` ``, since the row 6 grep counts such lines. It must not use a bare `$1` to `$9`, `$@` or `$*` in a `SKILL.md` body. It must not spell
   the plugin-root token. `config-contract.md`'s description of the injected line is updated in the same change, and the gates that read it (`test-doc-reconciliation.sh`,
   `test-gotcha-claims.sh`, per the table in `AGENTS.md`) must stay green.
-- **Line form changed (#574).** The `` !`root="$(git rev-parse ...` `` line quoted in the measurement sections above is the pre-#574 form and is kept as the record of what ran. A Claude Code session isolated in a git worktree refuses that form at load (git inside `$(...)`), so no skill text arrives. The shipped line now runs `git rev-parse --show-toplevel` as its own statement and reads `.claude/sassy-dog/<skill>.md` relative to the cwd; all eight skills carry a paragraph making a `NO_CONFIG` unconfirmed until the printed root's file is read by absolute path. The #455/#463 runs above were not repeated on the new line.
+- **Line form changed (#574).** The `` !`root="$(git rev-parse ...` `` line quoted in the measurement sections above is the pre-#574 form and is kept as the record of what ran. A Claude Code session isolated in a git worktree refuses that form at load (git inside `$(...)`), so no skill text arrives. The shipped line now runs `git rev-parse --show-toplevel` as its own statement and reads `.claude/sassy-dog/<skill>.md` relative to the cwd; all eight skills (now nine including `work-ready` after #775) carry a paragraph making a `NO_CONFIG` unconfirmed until the printed root's file is read by absolute path. The #455/#463 runs above were not repeated on the new line.
 - **`CONFIG_CWD` added (#576).** The shipped line now opens with `printf 'CONFIG_CWD: '; pwd -P;` (`pwd`, not `"$PWD"`, because the guard refuses git beside a variable expansion it cannot resolve; `-P` so a symlinked root compares equal to the resolved `CONFIG_SOURCE`). The paragraph no longer covers only `NO_CONFIG`: when `CONFIG_CWD` differs from `CONFIG_SOURCE`, a printed config is unconfirmed too, since a stray nested config would otherwise be shown under the root's name. Not re-run on omp.
 
 ## Options for the shape
@@ -1380,7 +1398,7 @@ State a support matrix per skill, and port only what is cheap.
 
 - **For:** honest and cheap. The capability skills that are scripts plus Markdown depend mainly on
   row 5, the plugin root.
-- **Against:** the dispatch family (`take-it`, `dispatch-ready`, `assess-it`, `send-it` and the
+- **Against:** the dispatch family (`take-it`, `dispatch-ready-tick`, `work-ready`, `assess-it`, `send-it` and the
   review gate) is where parallel agents, isolation and delegation concentrate, and it is the part a
   second harness most wants. Declaring it Claude-only gives up the goal for the highest-value skills.
 
@@ -1425,9 +1443,9 @@ checked once in Claude Code that the paragraph is inert there; the paragraph's p
 
 **Go/no-go for #426 (isolation contract).** **Go for the contract, no-go for running parallel workers on omp today.** The contract's
 configuration is `task.isolation.enabled: true`, `task.isolation.apply: false` and `task.isolation.merge: patch`. `take-it` now confirms
-it (#451, [Isolation confirmation runs (#451)](#isolation-confirmation-runs-451)); `dispatch-ready`
+it (#451, [Isolation confirmation runs (#451)](#isolation-confirmation-runs-451)); `dispatch-ready-tick`
 confirms it once per tick (#452). #484 adds guarded synchronous serial execution when parallel
-isolation is unavailable; see [the current tick contract](#dispatch-ready-the-tick-its-terminal-state-and-its-reach-452).
+isolation is unavailable; see [the current tick contract](#dispatch-ready-tick-the-tick-its-terminal-state-and-its-reach-452).
 That does not certify the whole parallel dispatch/review/merge workflow on omp.
 The configurations that can pass step 2 are a project-level file, `PI_CONFIG_FILES` and
 profile-set values; of those only a committed `.omp/config.yml` has driven a run (P1, #453; again in #451 with two workers in one `task` call, overlap not measured), and profile-set values have not.
@@ -1455,12 +1473,12 @@ Candidate follow-up issues, for the operator to accept or drop:
 
 ## Isolation contract (#426)
 
-What `take-it` and `dispatch-ready` need from a harness before they may run workers in parallel. They are the two
+What `take-it` and `dispatch-ready-tick` need from a harness before they may run workers in parallel. They are the two
 parallel-worker sites among row 3's four files; `repo-cleanup` and `pr-shepherd`'s teardown reference only clean up after
 them. Row 3 is the mechanism and [Isolation checks (#426)](#isolation-checks-426) the evidence. This section **specifies**
 a contract. `take-it` implements its confirmation sequence ([#451](https://github.com/Sassy-Dog/skills/issues/451),
 `skills/take-it/references/isolation-confirmation.md`, read before claims);
-`dispatch-ready` implements it once per tick ([#452](https://github.com/Sassy-Dog/skills/issues/452)).
+`dispatch-ready-tick` implements it once per tick ([#452](https://github.com/Sassy-Dog/skills/issues/452), decomposed from `dispatch-ready` in #775).
 `scripts/test-isolation-contract.sh` pins these instructions' prose, including the serial fallback
 added by #484, and `scripts/test-checkout-guard.sh` executes the guard they call. Claude Code satisfies parallel isolation through
 `isolation: "worktree"`, a linked worktree under `.claude/worktrees/` that the coordinator tears down
@@ -1532,7 +1550,7 @@ a project-level file (`.omp/config.yml`, `.omp/settings.json`, `.claude/settings
 4. **Record the outcome** in the batch manifest (`.git/take-it-batch.json`, `.git/dispatch-ready-batch.json`) so a later tick
    does not start from nothing.
 
-`take-it` implements these steps (#451, `skills/take-it/references/isolation-confirmation.md`); `dispatch-ready` implements them
+`take-it` implements these steps (#451, `skills/take-it/references/isolation-confirmation.md`); `dispatch-ready-tick` implements them
 per tick (#452): it re-reads the settings and re-probes every tick rather than reusing a recorded `confirmed`, because a tick shares no memory with the last. Two model-driven runs followed the `take-it` text on omp (see [Isolation confirmation runs (#451)](#isolation-confirmation-runs-451)):
 the probe and the `omp config get` reads ran when the model was prompted with the §5 text, in the project-file run. The probe costs one extra dispatch per invocation on an unconfirmed harness.
 
@@ -1548,7 +1566,7 @@ outcomes and takes the first that applies:
   not termination evidence. Initial branches start from freshly fetched origin/default; recovery
   resumes the existing attempt branch. Dirty, unpushed and uncertain work is never stashed/reset.
   The coordinator independently verifies exact remote tips before switching or releasing.
-  `dispatch-ready` runs at most one serial issue per tick, including a §2 recovery; take-it may
+  `dispatch-ready-tick` runs at most one serial issue per tick, including a §2 recovery; take-it may
   complete its independent list one by one. Neither serial path accepts a stacked chain.
 - **Stop dispatch.** Where ownership, clean/published work or foreground supervision cannot be
   verified, claim nothing and report the specific safety hold. No TTL expires ownership and no
@@ -1565,7 +1583,7 @@ and `pr-review-orchestrator` at 2, and an agent **at** depth `task.maxRecursionD
 Raising `task.maxRecursionDepth` to 3 is a consumer-side setting the plugin cannot ship. A skill on omp that finds
 `review_site: agent` in config treats it as unsatisfied, uses `coordinator`, and says so in its report.
 
-### `dispatch-ready`: the tick, its terminal state and its reach (#452)
+### `dispatch-ready-tick`: the tick, its terminal state and its reach (#452)
 
 The isolation settings/probe are still re-derived per tick, before claims. Claude Code keeps
 its existing `Agent` worktree behavior. A confirmed omp batch still uses `isolated: true`,
@@ -1607,7 +1625,7 @@ A clean default behind upstream may acquire and fast-forward safely; ahead/diver
 retained. Interrupted/timed-out/uncertain runs retain their durable guard for operator
 investigation; automatic force-unlock is deliberately absent. A refused acquisition archives
 the guard it had just published, since no token or worker exists yet. A coordinator that dies
-holding the token leaves a `held` guard no later caller can tell from a live one: dispatch-ready
+holding the token leaves a `held` guard no later caller can tell from a live one: `dispatch-ready-tick`
 escalates it to STALLED across two ticks, and only an operator runs `checkout-guard.sh abandon
 --reason`. That command needs no token, but for `held`/`completed` (or `uncertain` with no runs)
 it repeats every `verify` check before archiving. Any other phase, or an unreadable record, needs
@@ -1693,7 +1711,7 @@ README therefore keeps full-flow support untested rather than certifying it from
 
 ## Codex foreground worker
 
-`take-it` and `dispatch-ready` use the shared checkout guard for serial Codex
+`take-it` and `dispatch-ready-tick` use the shared checkout guard for serial Codex
 workers. The runner checks that the local Codex CLI supports the required flags
 and has an active login. Each worker reads its saved prompt on standard input
 and runs with workspace-write access, network access, and explicit access to the
@@ -1872,7 +1890,7 @@ below ran a model.
   site, and it does not load `agents/*.md`. One contract, per skill:
   - `take-it` on Pi stops **before claiming** with `review unavailable on Pi` unless
     `review_agent: skip` is configured (then no review is expected and it proceeds).
-  - `dispatch-ready` never runs on Pi: it stops before claiming with
+  - `dispatch-ready-tick` never runs on Pi: it stops before claiming with
     `unattended serial unverified on Pi`, since the deadline above is unverified.
   - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and
     carries on (`skills/send-it/SKILL.md`), so **a Pi `send-it` run can merge with no review**.
@@ -1970,7 +1988,7 @@ nothing below ran a model.
   - `take-it` on OpenClaw stops **before claiming** with `review unavailable on OpenClaw` unless
     `review_agent: skip` is configured (then no review is expected and it proceeds). It runs the
     guard with `timeoutSeconds: 0` and waits on any process handle.
-  - `dispatch-ready` never runs on OpenClaw: it stops before claiming with
+  - `dispatch-ready-tick` never runs on OpenClaw: it stops before claiming with
     `unattended serial unverified on OpenClaw`, because that deadline rule was never observed.
   - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and
     carries on (`skills/send-it/SKILL.md`), so
@@ -2109,7 +2127,7 @@ before any request, which also showed `chat --oneshot -Q --in <dir> --query-file
   - `take-it` on Hermes stops **before claiming** with `review unavailable on Hermes` unless
     `review_agent: skip` is configured (then no review is expected and it proceeds). It runs the guard
     as a background `terminal` process and waits on its session.
-  - `dispatch-ready` never runs on Hermes: it stops before claiming with
+  - `dispatch-ready-tick` never runs on Hermes: it stops before claiming with
     `unattended serial unverified on Hermes`, because that background-and-wait rule was never run.
   - `send-it` has no claim and does not hold: it records `review: SKIPPED` / `NO REPORT` and carries
     on (`skills/send-it/SKILL.md`), so **a Hermes `send-it` run can merge with no review**. Run

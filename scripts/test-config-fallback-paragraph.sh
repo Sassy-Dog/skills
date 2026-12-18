@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-config-fallback-paragraph.sh — the "Unrun config line" paragraph is in the
 # four conservative-mode skills, exactly, directly under their injected config
-# line, and in none of the four NO_CONFIG stoppers (issue #463, following #455;
+# line, and in none of the five NO_CONFIG stoppers (issue #463, following #455,
+# extended in #775 when dispatch-ready split into dispatch-ready-tick + work-ready;
 # decision and measurements in docs/HARNESS-PORTABILITY.md "Config-fallback
 # paragraph (#455)").
 #
@@ -9,10 +10,10 @@
 # `send-it`, `survey-work`, `groom-backlog` and `tidy-repo` degrade SILENTLY on a
 # missed config (they run on, conservatively), so each carries one paragraph
 # telling the agent to read the config by absolute path and never to read an
-# unrun line as "no config exists". The four skills that stop on NO_CONFIG
-# (`take-it`, `dispatch-ready`, `work-recommendations`, `work-fire-watch`) do not
-# carry it: that was measured for the first two and is #455's decision rule for
-# the other two. Nothing failed when one copy drifted, was deleted, moved below
+# unrun line as "no config exists". The five skills that stop on NO_CONFIG
+# (`take-it`, `dispatch-ready-tick`, `work-ready`, `work-recommendations`, `work-fire-watch`) do not
+# carry it: that was measured for the first two (as `take-it` and `dispatch-ready`) and is #455's
+# decision rule for the others. Nothing failed when one copy drifted, was deleted, moved below
 # the CONFIG_SOURCE paragraph (the text says "the line above") or was added to a
 # stopper by a later "every skill gets it" sweep.
 #
@@ -22,10 +23,10 @@
 #     pattern, CFG_RE, is the only definition of "config line" here, so an
 #     unrelated `!` injection elsewhere in a carrier is not a config line and
 #     passes, while the paragraph itself may start no line with `!` plus a
-#     backtick). It must equal carriers + stoppers, so a ninth skill with such
+#     backtick). It must equal carriers + stoppers, so a tenth skill with such
 #     a line fails here until it is classified. Nothing is assumed about which
 #     skills those are.
-#   - PINNED BY NAME: the four carriers and the four stoppers below. The
+#   - PINNED BY NAME: the four carriers and the five stoppers below. The
 #     classification is a decision, not a property of the text, so it is
 #     written down rather than inferred; changing it is a deliberate edit here.
 #
@@ -64,15 +65,16 @@
 #   6. (issue #574) The config line keeps `git` out of any `$(...)` or backtick
 #      substitution, because a worktree-isolated Claude Code session's guard
 #      refuses that form at load, before the line or the fallback paragraph can
-#      reach the agent. The cat is cwd-relative as a result, so all eight skills
+#      reach the agent. The cat is cwd-relative as a result, so all nine skills
 #      carry the "unconfirmed until you have read the root's file" paragraph
 #      (stoppers included: it is not the Unrun paragraph). Mutants: the old
 #      substitution form, and the paragraph deleted.
 #      (issue #576) Section 6 also pins, per line: the `2>/dev/null || echo
-#      "NO_CONFIG"` ending (the paragraph and all four stoppers depend on that
+#      "NO_CONFIG"` ending (the paragraph and all five stoppers depend on that
 #      exact string; preflight gate 18 checks only CONFIG_SOURCE), the file the
 #      cat reads being the OWNING skill's (`take-it` for work-recommendations and
-#      work-fire-watch, which read take-it.md; otherwise the skill's own name),
+#      work-fire-watch, which read take-it.md; `dispatch-ready` for dispatch-ready-tick
+#      and work-ready, which share dispatch-ready.md; otherwise the skill's own name),
 #      and the `printf 'CONFIG_CWD: '; pwd -P;` statement that makes a cwd/root
 #      mismatch visible. `pwd -P` (the resolved path, which is what git prints,
 #      so a root reached through a symlink compares equal) and not "$PWD" because a worktree-isolated
@@ -110,7 +112,7 @@ echo "config-fallback-paragraph tests" >&2
 
 TOKEN='CLAUDE_PLUGIN_ROOT'
 CARRIERS="send-it survey-work groom-backlog tidy-repo"
-STOPPERS="take-it dispatch-ready work-recommendations work-fire-watch"
+STOPPERS="take-it dispatch-ready-tick work-ready work-recommendations work-fire-watch"
 OPENER='**Unrun config line.**'
 # A phrase from the body that survives a reworded opener.
 BODY_PHRASE='an unrun line as "no config exists"'
@@ -224,7 +226,7 @@ derived_set_problem() {
 }
 
 # --- 2, 3, 4. the tree ----------------------------------------------------------
-echo "2-4. carriers carry it exactly, stoppers do not, and the derived set is the pinned eight" >&2
+echo "2-4. carriers carry it exactly, stoppers do not, and the derived set is the pinned nine" >&2
 tree_out="$(git ls-files 'skills/*/SKILL.md' | scan_tree)"
 derived="$(sed -n 's/^DERIVED//p' <<<"$tree_out")"
 problems="$(grep -v '^DERIVED' <<<"$tree_out" || true)"
@@ -234,7 +236,7 @@ if [ -z "${derived// /}" ]; then
     exit 1
 fi
 if [ -z "$problems" ]; then
-    ok "the four carriers carry the paragraph exactly, directly under the config line; the four stoppers do not"
+    ok "the four carriers carry the paragraph exactly, directly under the config line; the five stoppers do not"
 else
     while IFS= read -r p; do bad "  $p"; done <<<"$problems"
 fi
@@ -358,7 +360,7 @@ else
     bad "skills/take-it/SKILL.md is missing, so the stopper fixtures cannot be built"
 fi
 
-# The derived set, through the SAME scan_tree: a mirror of the eight passes, and
+# The derived set, through the SAME scan_tree: a mirror of the nine passes, and
 # a further skill with a config line in neither list fails.
 fx="$WORK/tree"
 mkdir -p "$fx"
@@ -368,17 +370,17 @@ for n in $CARRIERS $STOPPERS; do
 done
 clean_out="$(cd "$fx" && find skills -name SKILL.md | sort | scan_tree)"
 if [ -z "$(grep -v '^DERIVED' <<<"$clean_out" || true)" ] && [ -z "$(derived_set_problem "$(sed -n 's/^DERIVED//p' <<<"$clean_out")")" ]; then
-    ok "derived set: a scratch mirror of the eight passes"
+    ok "derived set: a scratch mirror of the nine passes"
 else
     bad "derived set: a clean scratch mirror did not pass"
 fi
-mkdir -p "$fx/skills/ninth-skill"
-printf -- '---\nname: ninth-skill\ndescription: x\n---\n\n!`printf '"'"'CONFIG_SOURCE: '"'"'; git rev-parse --show-toplevel`\n' > "$fx/skills/ninth-skill/SKILL.md"
+mkdir -p "$fx/skills/tenth-skill"
+printf -- '---\nname: tenth-skill\ndescription: x\n---\n\n!`printf '"'"'CONFIG_SOURCE: '"'"'; git rev-parse --show-toplevel`\n' > "$fx/skills/tenth-skill/SKILL.md"
 extra_out="$(cd "$fx" && find skills -name SKILL.md | sort | scan_tree)"
 if [ -n "$(derived_set_problem "$(sed -n 's/^DERIVED//p' <<<"$extra_out")")" ]; then
-    ok "derived set: a ninth skill with a config line in neither list is caught"
+    ok "derived set: a tenth skill with a config line in neither list is caught"
 else
-    bad "derived set: a ninth skill with a config line in neither list was NOT caught"
+    bad "derived set: a tenth skill with a config line in neither list was NOT caught"
 fi
 
 # --- 6. the line's form, and the subdirectory rule (issue #574) ----------------
@@ -412,12 +414,12 @@ line_problems() {
 }
 
 six_bad=0
-owner_of() { case "$1" in work-recommendations|work-fire-watch) echo take-it ;; *) echo "$1" ;; esac; }
+owner_of() { case "$1" in work-recommendations|work-fire-watch) echo take-it ;; dispatch-ready-tick|work-ready) echo dispatch-ready ;; *) echo "$1" ;; esac; }
 for n in $CARRIERS $STOPPERS; do
     p="$(line_problems "skills/$n/SKILL.md" "$(owner_of "$n")")"
     if [ -n "$p" ]; then bad "$n: $p"; six_bad=1; fi
 done
-[ "$six_bad" -eq 0 ] && ok "all eight skills: git is a plain statement and the NO_CONFIG-at-root rule is present once"
+[ "$six_bad" -eq 0 ] && ok "all nine skills: git is a plain statement and the NO_CONFIG-at-root rule is present once"
 
 p="$(line_problems skills/setup-config/references/config-contract.md '<skill>' | grep -v 'subdirectory-rule' || true)"
 if [ -z "$p" ]; then ok "config-contract.md: the canonical line has the same form"; else bad "config-contract.md: $p"; fi

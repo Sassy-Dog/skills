@@ -1,35 +1,38 @@
 ---
-name: dispatch-ready
+name: dispatch-ready-tick
 description: >
-  Loop-driven dispatcher: each invocation is one idempotent tick that reconciles in-flight PRs,
-  then tops the pipeline back up to the configured concurrency limit, pulling ONLY from issues
-  marked Ready, respecting dependencies and migration/codegen sequencing, until the loop reaches
-  one of its four terminal states.
-  Runs under "/loop 5m /dispatch-ready" on Claude Code; on omp, where 5m only bounds the loop and
-  nothing paces it, ask "/skill:dispatch-ready loop command" for the --until form. A single manual
-  invocation is also valid.
-  Use when the user says "let's work ready items", "work ready items", "dispatch ready items",
-  "dispatch ready items in the backlog", "dispatch the backlog", "work the ready queue", "drain
-  it", "drain the backlog", "work through Ready", "keep shipping until Ready is empty", or invokes
-  it via /loop. Reads the current repo's settings from `.claude/sassy-dog/dispatch-ready.md`.
+  Stateless single-tick Ready dispatcher: executes one idempotent tick of the drain state machine —
+  checks checkout ownership, reconciles in-flight PRs and reviews, tops the pipeline up to
+  max_in_flight from Ready, evaluates the four terminal states (COMPLETE, DEFERRED, STALLED,
+  DEGRADED), and writes loop-stop-signal.sh. Invoked per iteration by work-ready (context: looped)
+  or standalone for a single tick (context: manual). Use when the user asks to "run one
+  dispatch-ready tick", "run a single dispatch tick", "tick the ready queue once", or when invoked
+  by work-ready or an external loop runner. For continuous draining ("work ready items", "drain it",
+  "drain the backlog"), use work-ready. Reads the current repo's `.claude/sassy-dog/dispatch-ready.md`.
 ---
 
-# Dispatch-Ready
+# Dispatch-Ready-Tick
 
-One invocation = **one tick** of a drain loop.
+One invocation = **one idempotent tick** of a drain loop.
 
 Workflow state lives in GitHub — status, assignees, PRs and recovery — rather than conversation
 memory. Checkout ownership and process evidence are the durable local exception. Each tick may
-remember nothing. **dispatch-ready pulls exclusively from Ready** and trusts that Ready means dispatchable.
+remember nothing. **dispatch-ready-tick pulls exclusively from Ready** and trusts that Ready means dispatchable.
 Anything that smells undispatchable gets bounced back, never patched up inline.
 
-> Formerly `drain-it`. The "drain it" trigger still resolves here.
+> Formerly `dispatch-ready` (and `drain-it` before that). Continuous-drain requests ("drain it",
+> "work ready items") now resolve to `work-ready`, which drives this skill one tick at a time.
 
-**Tick start.** If the invocation asks only for the **loop command**, run §7's `command` step, print
-its one line and end: no tick runs and nothing is claimed. Otherwise run §7's `clear` step before
-anything else, so a tick that dies early never leaves a previous drain's stop signal behind. A
-`clear` that exits non-zero is reported on the tick report as `stop signal: not cleared — <its
-line>`, and the tick continues.
+**Invocation context (`looped` vs `manual`).** Callers pass `context: looped` (the default when driven
+by `work-ready`, `drain-loop.sh`, or any `/loop` driver) or `context: manual` (a standalone one-off
+single tick). On `omp`, where `/loop` re-submits without distinguishing a hand-typed tick, always treat
+context as `looped`. §7 uses this context so 2-tick `STALLED`/`DEGRADED` confirmation works
+uniformly across every loop tier while a manual single tick reports `STALLED` immediately.
+
+**Tick start.** Run §7's `loop-stop-signal.sh clear` step before anything else, so a tick that dies
+early never leaves a previous drain's stop signal behind. A `clear` that exits non-zero is reported
+on the tick report as `stop signal: not cleared — <its line>`, and the tick continues. This skill
+runs one tick and returns; `work-ready` owns loop driving and `loop-stop-signal.sh command`.
 
 ## 1. Repo config
 
@@ -66,10 +69,11 @@ a review runs or *which* agent runs it. That is `review_agent:`'s resolution ord
 `send-it` and unchanged by this key — read it from `sassy-dog:setup-config` →
 `references/config-contract.md` (`review_agent`) rather than re-deriving it here.
 
-**If it reads `NO_CONFIG`**, STOP. Dispatch-ready dispatches sub-agents and merges PRs unattended, on a
-loop — running it against an unconfigured repo means guessing a concurrency cap and skipping
-migration serialization while nobody is watching. Tell the user to run
-`sassy-dog:setup-config` first.
+**If it reads `NO_CONFIG`**, STOP. Dispatch-ready-tick dispatches sub-agents and merges PRs
+unattended — running it against an unconfigured repo means guessing a concurrency cap and skipping
+migration serialization while nobody is watching. Tell the user to run `sassy-dog:setup-config`
+first. (Consumer repos keep their shared config at `.claude/sassy-dog/dispatch-ready.md`, read by
+both `work-ready` and `dispatch-ready-tick`.)
 
 **Before the generic message, check for a stranded pre-rename config**: if
 `.claude/sassy-dog/drain-it.md` exists, this repo is configured but predates the
@@ -569,7 +573,7 @@ opted in** — #322's wrong dispatch under
 prose that reads as protected. Feed the card's own labels through the emitter rather than reading
 them yourself:
 
-**Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/dispatch-ready`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
+**Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/dispatch-ready-tick`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
 
 ```bash
 # `board-snapshot.sh`'s output, captured in the SAME Bash call — shell state does not
@@ -947,7 +951,7 @@ Sub-agents NEVER merge. Single-writer: merges happen in §2 of a tick.
 
 ## 6. Tick report
 
-Terse — this prints every few minutes under `/loop`:
+Terse — this prints once per tick:
 
 ```text
 DRAIN TICK — in-flight 3/5 | merged this tick: #1712 | dispatched: #1707 #1711 | Ready remaining: 4
@@ -1080,7 +1084,7 @@ one, or both, and sharing one file would let either confirmation clear the other
 DRAIN DEGRADED — the platform is degraded and nothing in flight can progress:
   probe: degraded (attributed) — Actions: major_outage
   in flight: #286 (PR #305 — required check `ci` has no run for the head)
-Loop <id> cancelled — the platform recovers on its own; restart the drain once it has.
+Terminal: DEGRADED — the platform recovers on its own; restart the drain once it has.
 ```
 
 Then take the **same stop path as DRAIN COMPLETE** below — one path, never a parallel one.
@@ -1168,11 +1172,11 @@ it declares more than one, so the operator can see which checkout to run the dra
 DRAIN DEFERRED — remaining Ready items require a site this checkout does not hold
   #1731 #1734 → requires site vdi
   #1736 → requires site vdi or bench
-Loop <id> cancelled — run the drain from a checkout those items name.
+Terminal: DEFERRED — run the drain from a checkout those items name.
 ```
 
-Then take the **same stop path as DRAIN COMPLETE** below — one path, never a parallel one, and the
-cron self-cancel is not optional on it. Nothing here is a failure and nothing needs undoing: no
+Then take the **same stop path as DRAIN COMPLETE** below — one path, never a parallel one, and
+recording the stop signal is not optional on it. Nothing here is a failure and nothing needs undoing: no
 redispatch budget is spent, no issue is demoted, and every deferred item is dispatchable again the
 moment the checkout it names ticks — subject there to the §4 filters this tick never reached.
 
@@ -1373,12 +1377,12 @@ DRAIN STALLED — nothing dispatchable, nothing in flight, and nothing this loop
   #22 → blocked label (dispatch-ready: 2 failed attempts — CI check needs a human call)
   PR #279 (#273) → open, issue blocked (arbitration ESCALATE — a secret-guard policy decision)
   PR #281 (#277) → open, issue blocked (arbitration unavailable — undispatchable ×3, round 2, trigger persist)
-Loop <id> cancelled — resolve the gate(s), then restart the drain.
+Terminal: STALLED — resolve the gate(s), then restart the drain.
 ```
 
 Then take the **same stop path as DRAIN COMPLETE** below — one path, never a parallel one. A held
-set of nothing but PRs takes that same path: it is a terminal state like any other, and the cron
-self-cancel below is not optional on it.
+set of nothing but PRs takes that same path: it is a terminal state like any other, and recording
+the stop signal below is not optional on it.
 
 Any tick that dispatches, merges, observes in-flight work, or sees an open PR it may still advance
 deletes a leftover `.git/dispatch-ready-stall.json`: progress resets the confirmation clock. **A
@@ -1386,31 +1390,35 @@ tick that does both** — merges the last in-flight PR and still ends holding so
 record first and then writes this tick's hold-set: progress wins, and the new hold-set starts a
 fresh two-tick count rather than inheriting the old one's.
 
-### Stop path — every terminal state
+### Stop signal — every terminal state
 
-Stop the loop yourself, according to how this tick was invoked:
+Confirmation mode depends on the invocation context (never on harness-specific loop-driver tools,
+which live in `work-ready`):
 
-| Mode | Recognize it by | Stop path |
+| Context | Recognize it by | Confirmation and stop signal |
 | --- | --- | --- |
-| **Self-paced loop** (ScheduleWakeup) | This tick was woken by a wake-up the previous tick scheduled | Do not schedule another wake-up — the loop ends here |
-| **Cron / fixed interval** (CronCreate-backed) | A cron job fires the skill on a schedule | **Self-cancel the cron** — see below. Do not merely advise the user to cancel; act |
-| **Condition-gated or unlisted loop** (omp `/loop --until`; any harness this tick cannot identify) | This tick is on omp or on a harness it cannot identify, by take-it's isolation reference (`0. Which harness`); nothing else a tick can observe: omp's `/loop` re-submits after every yield, so a re-submitted tick looks like a hand-typed one, and every omp tick therefore takes this row, hand-typed or not; the Manual row never applies on omp | Nothing to cancel from inside a tick. The stop is the recorded signal (*Condition-gated loops* below); a loop whose `--until` condition reads it ends, and any other loop keeps ticking until the operator ends it. `record STALLED` and `record DEGRADED` run only once that state's two-tick confirmation has matched (STALLED's is `.git/dispatch-ready-stall.json`), never on a single tick. For the same reason a first stalled tick here reports `stall: suspected` and announces `DRAIN STALLED` only on the confirming tick, since the loop is still ticking; a lone hand-typed omp tick on a stall therefore reports `suspected` and needs a second run to confirm |
-| **Manual invocation** | No loop context, on a harness take-it's isolation reference (`0. Which harness`) recognises as other than omp (Claude Code, Codex, agy and the rest); omp and an unidentified harness never take this row | Nothing to cancel — announce and finish. A stalled manual tick announces STALLED immediately: the two-tick confirmation gates loop cancellation, and there is no loop |
+| **`looped`** (driven by `work-ready`, an external runner, or `omp`) | Invoked by `work-ready` (`context: looped`), `drain-loop.sh`, or any tick on `omp` or an unidentified harness (where a re-submitted tick looks like a hand-typed one) | Confirm `STALLED` across two ticks (`.git/dispatch-ready-stall.json`) and `DEGRADED` across two ticks (`.git/dispatch-ready-degraded.json`). A first stalled tick reports `stall: suspected — nothing in flight and nothing this loop may advance; an identical hold-set next tick ends the loop` and leaves the stop signal cleared; only the confirming tick announces `DRAIN STALLED` and runs `record STALLED` |
+| **`manual`** (one-off single tick on a non-`omp` harness) | Explicit `context: manual` single tick on Claude Code, `agy`, Codex, Pi, OpenClaw, or Hermes | No loop is driving the tick. Announce `DRAIN STALLED` immediately on a stalled queue without waiting for a confirmation tick (`DEGRADED` still uses two-tick confirmation). Run `record` on any confirmed terminal state and return |
 
-**Cron self-cancel.** Find the loop's job id yourself: run `CronList` and select the job whose
-prompt is this dispatch-ready invocation.
+**Record the stop signal.** Every tick clears the signal at *Tick start* and records it **only**
+when one of the four terminal states is confirmed above (`COMPLETE`, `DEFERRED`, confirmed `STALLED`,
+or confirmed `DEGRADED`) — never on `stall: suspected`, never on `degraded: suspected`, and never on
+an unverified API-failure tick. Resolve the plugin root as §4's **Plugin root.** paragraph describes,
+then:
 
-- **Exactly one match** → `CronDelete <id>`, then append to the report — after COMPLETE: `Loop
-  <id> cancelled — run groom-backlog to refill Ready and start a new drain when there's more to
-  ship.`; after DEFERRED: `Loop <id> cancelled — run the drain from a checkout those items
-  name.`; after STALLED: `Loop <id> cancelled — resolve the gate(s), then restart the drain.`;
-  after DEGRADED: `Loop <id> cancelled — the platform recovers on its own; restart the drain once
-  it has.`
-- **Zero, multiple, or ambiguous matches** → delete NOTHING. Announce the terminal state, list
-  the candidate ids, and tell the user to `CronDelete` the right one. Deleting the wrong job is
-  worse than a few extra no-op ticks.
+```bash
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh clear
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh record STATE
+```
 
-Safety rails: self-cancel ONLY on a terminal state confirmed above. For DEGRADED, a single
+`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`. A `record` that exits
+non-zero is reported on the terminal report as `stop signal: NOT RECORDED — <its line>`, and the
+terminal report still prints. The marker is untracked, under the checkout's git dir, and keyed to
+that checkout. Return the terminal report cleanly so the caller (`work-ready`, `drain-loop.sh`, or
+the operator) acts on it; this tick owns zero loop-driver logic and never schedules or cancels loops
+itself.
+
+Safety rails: confirm and record a terminal state ONLY on a terminal state confirmed above. For DEGRADED, a single
 degraded tick, a `healthy` verdict, an `unknown` verdict, a `no verdict` run, a red check, a
 genuinely pending check
 or an active foreign claim all mean the loop may still make progress — stay alive. For COMPLETE, anything still
@@ -1423,45 +1431,13 @@ different answer entirely: the tick is STALLED rather than deferred, which is a 
 its own reached by its own two-tick confirmation, and never a reason to keep looping.
 For STALLED, any dispatch, any in-flight work (mine or foreign), an open PR this loop may still
 advance, an empty held set, or a hold-set that changed since the recorded tick means the loop may
-still make progress — stay alive. An API-failure tick never self-cancels and never counts toward
-stall confirmation. Ticks that fire between confirmation and cancellation are no-ops, not errors:
-each re-runs this section and retries.
-
-### Condition-gated loops — the stop signal
-
-omp's `/loop` re-submits the prompt after every yield. A tick on it has no wake-up to withhold, no
-cron job to delete and no tool that turns loop mode off; the loop ends on its own count or
-duration, on a second `/loop` (Esc only pauses it), or on a `--until '<cmd>'` condition, evaluated before each
-re-submission, whose exit status 0 halts it. So the tick **records** what this section decided and
-the operator's condition **reads** it. That is a recording, never a second decision: run it only
-after a state above is confirmed, in every mode, because a tick cannot tell which driver started
-it. Claude Code ignores the file, and its two stop paths above are unchanged.
-
-Resolve the plugin root as §4's **Plugin root.** paragraph describes, then:
-
-```bash
-bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh clear
-bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh record STATE
-bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready/scripts/loop-stop-signal.sh command
-```
-
-`clear` is the tick's first act (see *Tick start*); `record` takes exactly `COMPLETE`, `DEFERRED`,
-`STALLED` or `DEGRADED` and runs as this tick takes the stop path, only on the confirming tick for
-`STALLED` and `DEGRADED`, never on a suspected one, which leaves the signal cleared. A `record`
-that exits non-zero is reported as `stop signal: NOT RECORDED — <its line>`: on omp nothing else
-can end the loop, and the stop path still runs. The marker is untracked, under the checkout's git
-dir, and keyed to that checkout.
-
-On omp, append to the terminal report: `Stop signal recorded: <STATE>. A loop started with --until
-'<check>' ends now. A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and the next prompt you type becomes the loop body.` and the one line `command` prints, labelled `loop command:`. Print it from the same
-`command` step; never assemble a path by hand. `command` prints the form with `--pace 20`: omp
-re-submits at once with no interval, so the condition sleeps that many seconds before it says
-"continue", always under omp's 30 s default deadline. Without `--pace` a drain waiting on CI re-ticks
-back to back, each tick a full model turn. The tick never changes an omp setting.
+still make progress — stay alive. An API-failure tick never confirms a terminal state and never counts toward
+stall confirmation. Ticks that fire between confirmation and loop stop are no-ops, not errors:
+each re-runs this section and re-records cleanly.
 
 ## Guardrails
 
-- **Ready only.** Everything else is groom-backlog's job — dispatch-ready never promotes, never grooms, never
+- **Ready only.** Everything else is groom-backlog's job — dispatch-ready-tick never promotes, never grooms, never
   files issues.
 - **Hard cap `max_in_flight`**, counting carry-over from previous ticks, not just this tick's
   dispatches. A stack chain is one slot, not one per layer.

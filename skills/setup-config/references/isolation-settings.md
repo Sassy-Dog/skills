@@ -3,7 +3,7 @@
 Read this when `SKILL.md` reaches the isolation step (every mode that writes config, direct or
 under `setup-repo`). It is the **one home** for which harness has a project-local isolation setting,
 what the plan says for each, and how the omp file is written. The runtime contract (what
-`take-it` and `dispatch-ready` confirm before a parallel dispatch, and the serial fallback) stays in
+`take-it` and `dispatch-ready-tick` confirm before a parallel dispatch, and the serial fallback) stays in
 `skills/take-it/references/isolation-confirmation.md`; this doc never restates it and changes none of it.
 
 > **Path resolution.** `${CLAUDE_PLUGIN_ROOT}` is substituted into `SKILL.md` at load time only — **not** into this file (reference docs are read raw), and it is **not** an environment variable in the shell. Before running anything below, set `PLUGIN_ROOT` to the plugin root's absolute path: take the announced `Base directory for this skill` (Claude Code) or the `[Skill file: ...]` / `[Skill directory: ...]` line printed when this doc is read (omp) and cut it at `/skills/setup-config`. What comes before the cut is the plugin root. Do not search for it. Every command below quotes `"$PLUGIN_ROOT/..."`, so an unset value fails loudly with a 127 rather than resolving against `/`.
@@ -13,7 +13,7 @@ what the plan says for each, and how the omp file is written. The runtime contra
 On omp, isolation is a **setting that defaults to off**, so a configured repo can have free
 dispatch slots and still run one supervised worker per tick. Dispatch correctly refuses to enable
 anything itself. The missing step is a repository-level choice made once, at setup, with the
-trade-off visible. Setting it up **configures** the repo; only `take-it`'s and `dispatch-ready`'s own
+trade-off visible. Setting it up **configures** the repo; only `take-it`'s and `dispatch-ready-tick`'s own
 probe, checkout guard and after-batch check ever **confirm** isolation at run time. Never infer
 confirmation from the setting, and never infer isolation from free capacity.
 
@@ -120,7 +120,7 @@ parallel_isolation: declined
   them. Once the file carries the keys, `offer` reports `stale_record: true` and the refresh drops
   the line when it regenerates the frontmatter. The file always wins over the record.
 - **Not a configuration.** The record means "do not recommend", never "configured" and never
-  "isolation is off or on". `take-it` and `dispatch-ready` do not read it and keep their probe,
+  "isolation is off or on". `take-it` and `dispatch-ready-tick` do not read it and keep their probe,
   checkout guard and serial fallback unchanged; `verify` ignores it and still says
   `runtime: unconfirmed`. An unrecognized value (anything but `declined`) records nothing.
 

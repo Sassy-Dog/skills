@@ -50,7 +50,7 @@ Two things that keep the above true rather than merely tidy:
 >    (`agents/*.md`), update `README.md`'s plugin/skill table, agent list and `### Harness support` matrix in the same PR. **Do
 >    not stamp `version` in `.claude-plugin/plugin.json`.** Stamping is release-only, in a dedicated
 >    `chore(release)` PR (`docs/VERSIONING.md`). A stamp inside a feature PR puts the manifest in
->    every issue's touch-set and serializes `dispatch-ready` (#296).
+>    every issue's touch-set and serializes `dispatch-ready-tick` (#296).
 > 5. **No bare positional tokens** (`$1`–`$9`, `$@`, `$*`) in any `SKILL.md` body — CI greps for
 >    them. Skill bodies are arg-substitution surfaces. Use `cut -f1` / `%(format)` idioms, or move
 >    the snippet into `references/` or a bundled script.

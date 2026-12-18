@@ -132,9 +132,9 @@ absent mobile app is a product fact (`references/config-contract.md`, "The one e
 
 Show the detected value (`merge_queue: true/false/null` + repo settings) and have the user confirm queue vs direct. State the stakes: a wrong "queue" guess means `--auto` calls that silently never merge; a wrong "direct" guess bypasses queue serialization. Sets `IF:MERGE_QUEUE` and `{{MERGE_POLICY_NOTE}}`.
 
-### 3b. groom-backlog / dispatch-ready wanted? (opt-in pair; skip in update mode unless raised)
+### 3b. groom-backlog / dispatch-ready-tick (+ work-ready) wanted? (opt-in pair; skip in update mode unless raised)
 
-Both are **board-optional**: with `IF:BOARD` they drive the board's **Ready** status column; boardless renders drive the `ready` + `in-progress` labels instead (the degraded-board contract — Ready column → `ready` label, In progress + assignee → assignee @me + `in-progress`, failure demotion → strip labels + `blocked` + comment). dispatch-ready additionally requires take-it. Default **no** unless the repo already runs a Ready-based flow (board column or `ready` label). If dispatch-ready is wanted, confirm two policy facts:
+Both are **board-optional**: with `IF:BOARD` they drive the board's **Ready** status column; boardless renders drive the `ready` + `in-progress` labels instead (the degraded-board contract — Ready column → `ready` label, In progress + assignee → assignee @me + `in-progress`, failure demotion → strip labels + `blocked` + comment). `dispatch-ready.md` (read by both `dispatch-ready-tick` and `work-ready`) additionally requires `take-it`. Default **no** unless the repo already runs a Ready-based flow (board column or `ready` label). If the Ready dispatcher (`dispatch-ready-tick` / `work-ready`) is wanted, confirm two policy facts:
 
 - `{{MAX_IN_FLIGHT}}` — concurrent in-flight cap (default **5**).
 - If `IF:BOARD`: pin `{{BOARD_READY_OPTION_ID}}` (and Backlog id for bounce-backs) alongside the other board IDs.
@@ -142,7 +142,7 @@ Both are **board-optional**: with `IF:BOARD` they drive the board's **Ready** st
 
 ### 3c. Stacked PRs? (opt-in; default NO — skip in update mode unless raised)
 
-Asked only when take-it or dispatch-ready is on, and only after the merge-policy question, because the two interact.
+Asked only when `take-it` or `dispatch-ready-tick` / `work-ready` (`dispatch-ready.md`) is on, and only after the merge-policy question, because the two interact.
 
 Enabling writes the `stacked_prs:` block and lets `groom-backlog` propose a `stack:` chain and the dispatchers build one. **Default no.** Do not ask this as "do you want the new feature?" — ask whether this repo has work that arrives as *genuinely dependent chains* (schema then consumer, extract then refactor). A repo whose issues are mostly independent gains nothing and takes on a sequential dispatch shape for free.
 
@@ -190,7 +190,7 @@ and the contract says why.
 
 ### 3e. Board option ids (every render with `IF:BOARD`, whichever skills are on)
 
-Pin `{{BOARD_IN_REVIEW_OPTION_ID}}` and `{{BOARD_DONE_OPTION_ID}}` alongside the Ready, Backlog and In progress ids, from the same Status-field option list (`gh project field-list`), whatever the columns are named. groom-backlog's `board-drift.sh` resolves its column names from these ids, and survey-work, take-it and dispatch-ready carry the same `board:` block. Leave either key unwritten when the board has no such column.
+Pin `{{BOARD_IN_REVIEW_OPTION_ID}}` and `{{BOARD_DONE_OPTION_ID}}` alongside the Ready, Backlog and In progress ids, from the same Status-field option list (`gh project field-list`), whatever the columns are named. `groom-backlog`'s `board-drift.sh` resolves its column names from these ids, and `survey-work`, `take-it` and `dispatch-ready.md` (`dispatch-ready-tick` / `work-ready`) carry the same `board:` block. Leave either key unwritten when the board has no such column.
 
 ### 4. Commands (fact confirmation, free-text)
 

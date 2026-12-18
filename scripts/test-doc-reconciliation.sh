@@ -112,7 +112,7 @@ cd "$REPO_ROOT" || exit 1
 
 SEND="skills/send-it/SKILL.md"
 TAKE="skills/take-it/SKILL.md"
-DISPATCH="skills/dispatch-ready/SKILL.md"
+DISPATCH="skills/dispatch-ready-tick/SKILL.md"
 
 fails=0
 ok()  { echo "  ok    $1"; }
@@ -147,7 +147,7 @@ dispatch_flat="$(flat "$DISPATCH")"
 
 # --- 1. All three carry the step ---------------------------------------------
 
-for pair in "send-it:$send_flat" "take-it:$take_flat" "dispatch-ready:$dispatch_flat"; do
+for pair in "send-it:$send_flat" "take-it:$take_flat" "dispatch-ready-tick:$dispatch_flat"; do
     name="${pair%%:*}"; body="${pair#*:}"
     if grep -qiE 'doc-reconciliation|Reconcile the docs|Reconcile the docs against the repo|reconcile the docs against the repo' <<<"$body"; then
         ok "$name carries a doc-reconciliation step"
@@ -229,22 +229,22 @@ for pair in "send-it:$send_flat" "take-it:$take_flat"; do
     fi
 done
 
-# --- 5. dispatch-ready names it as reuse-critical ----------------------------
+# --- 5. dispatch-ready-tick names it as reuse-critical -----------------------
 #
-# dispatch-ready does not restate the prompt; it reuses take-it's. So its job is
+# dispatch-ready-tick does not restate the prompt; it reuses take-it's. So its job is
 # to name the doc step among the rules the reuse must preserve, exactly as it
 # already does for the shared-state isolation rules. If it does not, a future
 # edit that rebuilds the prompt drops the doc step and nothing notices.
 if grep -qi 'doc-reconciliation step' <<<"$dispatch_flat"; then
-    ok "dispatch-ready names the doc step among the reused rules"
+    ok "dispatch-ready-tick names the doc step among the reused rules"
 else
-    bad "dispatch-ready does not name the doc step as reuse-critical"
+    bad "dispatch-ready-tick does not name the doc step as reuse-critical"
 fi
 
 if grep -qiE 'never see an interactive session|cold worktree' <<<"$dispatch_flat"; then
-    ok "dispatch-ready records why its sub-agents need the rule spelled out"
+    ok "dispatch-ready-tick records why its sub-agents need the rule spelled out"
 else
-    bad "dispatch-ready lost the reason its sub-agents need the rule"
+    bad "dispatch-ready-tick lost the reason its sub-agents need the rule"
 fi
 
 # --- 6. AGENTS.md's gate count is DERIVED, not asserted -----------------------

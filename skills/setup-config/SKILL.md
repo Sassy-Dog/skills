@@ -15,9 +15,10 @@ description: >
 
 # Setup Config
 
-Configuration generator for the workflow family. The six skills themselves — `survey-work`,
-`groom-backlog`, `take-it`, `dispatch-ready`, `send-it`, `tidy-repo` — ship generically in this
-plugin. This skill writes the **per-repo config** they read:
+Configuration generator for the workflow family. The generic workflow skills — `survey-work`,
+`groom-backlog`, `take-it`, `dispatch-ready-tick` (driven by `work-ready`), `send-it`, `tidy-repo` —
+ship generically in this plugin. This skill writes the **per-repo config** they read
+(`dispatch-ready-tick` and `work-ready` share `dispatch-ready.md`):
 
 ```text
 .claude/sassy-dog/<skill>.md      # YAML frontmatter (facts) + ## sections (prose)
@@ -112,7 +113,7 @@ workflows). Detection output is evidence, not truth — consequential fields get
 
 ### Seed `review_site` — once, from visibility, then never again
 
-`take-it.md` and `dispatch-ready.md` each carry a `review_site:` key deciding **where** their review
+`take-it.md` and `dispatch-ready.md` (read by `dispatch-ready-tick` and `work-ready`) each carry a `review_site:` key deciding **where** their review
 gate runs: in each dispatched sub-agent before its PR opens (`agent`), or in the dispatching loop
 after each PR opens and before it merges (`coordinator`). Resolve it from the `visibility` field of
 the Phase 0 probe and write the resolved value **explicitly** into both files:
@@ -364,7 +365,7 @@ reads `omp config get` only. Declined, omp absent, a conflicting explicit value 
 cannot parse with certainty all write nothing to `.omp/config.yml`; a No that rejects a
 Yes recommendation is recorded as `parallel_isolation: declined` in the config, carried by every
 refresh and never read as "configured". A configured setting is **not** runtime-confirmed:
-`take-it` and `dispatch-ready` keep their probe, checkout guard and serial fallback unchanged.
+`take-it` and `dispatch-ready-tick` keep their probe, checkout guard and serial fallback unchanged.
 
 ## Phase 7 — verify
 

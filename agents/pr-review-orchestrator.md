@@ -173,7 +173,7 @@ review_surfaces:
 
 - **No map supplied → nothing changes.** The table and the three rules above are the whole
   classification. That is the case in every repo that never set the key, and in every dispatch that
-  is not `send-it`'s — `take-it` and `dispatch-ready` open their own PRs without invoking `send-it`,
+  is not `send-it`'s — `take-it` and `dispatch-ready-tick` open their own PRs without invoking `send-it`,
   so they never forward one.
 - **Use only the map your caller passed you.** Never go read one out of a config file yourself. That
   file resolves against the *session's* working directory rather than the repo under review, which is
@@ -347,7 +347,7 @@ Keep failed/unusable work visibly separate from usable results. Then:
    the allowance was already spent, the plan is invalid, aggregation fails, or required work
    remains unusable, name the actual surfaces and causes. Since an orchestrator ran, this is
    the caller's **NO REPORT** path, not **SKIPPED**; retain any degraded partial report too.
-   Only failure to start the whole review is SKIPPED. `take-it` / `dispatch-ready` keep their
+   Only failure to start the whole review is SKIPPED. `take-it` / `dispatch-ready-tick` keep their
    unattended holds and existing second-failure consequences; `send-it` reports the degraded
    outcome to its operator and continues under its existing policy. The explicit
    `review_agent: skip` carve-out is untouched.

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# test-loop-stop-signal.sh — executes skills/dispatch-ready/scripts/loop-stop-signal.sh, the stop
-# signal a loop driver reads, and pins the prose that points at it (issue #766).
+# test-loop-stop-signal.sh — executes skills/dispatch-ready-tick/scripts/loop-stop-signal.sh, the stop
+# signal a loop driver reads, and pins the prose that points at it (issue #766, updated for #775).
 #
-# THE BUG. dispatch-ready §7 ends a drain by cancelling its driver: no further ScheduleWakeup,
+# THE BUG. dispatch-ready §7 ended a drain by cancelling its driver: no further ScheduleWakeup,
 # CronDelete. omp's /loop has neither: it re-submits after every yield, `5m` is a duration bound,
 # the model cannot turn loop mode off, and only a count, a duration, a second /loop or `--until '<cmd>'` ends
 # it. A drained queue ticked forever. The fix records what §7 decided in an untracked marker under
-# the checkout's git dir and gives the loop a read-only `check` whose exit status is omp's
-# `--until` verdict (0 halts, 1 continues, anything above 1 disables the loop with an error).
+# the checkout's git dir and gives external drivers / `--until` a read-only `check` whose exit status is
+# omp's / drain-loop.sh's verdict (0 halts, 1 continues, anything above 1 stops with an error).
 #
 # WHAT THIS GATE PINS, by running the script against scratch repositories (no gh, no network, no
 # real harness, no omp):
@@ -33,13 +33,14 @@
 #   6. `check --pace S` sleeps only when it answers "continue", never before a terminal answer or
 #      an error, and rejects a value above 25 (omp's condition deadline is 30 s by default) or a
 #      non-number rather than clamping it;
-#   7. `command` prints the exact `/loop … --until '…' /skill:dispatch-ready` line, the part inside
+#   7. `command` prints the exact `/loop … --until '…' /skill:dispatch-ready-tick` line, the part inside
 #      the single quotes runs as printed, and a path that could break either quoting layer is
 #      refused (exit 64) rather than escaped;
-#   8. the prose: SKILL.md's tick-start and §7 steps and stop-path row, the description's omp form,
-#      HARNESS-PORTABILITY.md row 11's one evidenced row per supported harness, and the README.
-#      §7's own wording is pinned verbatim by test-drain-terminal-states.sh's canon; this section
-#      reads only that the pieces this script needs exist.
+#   8. the prose: dispatch-ready-tick SKILL.md's tick-start and §7 record steps, work-ready SKILL.md's
+#      loop tiers and omp command guidance, HARNESS-PORTABILITY.md row 11's evidenced tier rows per
+#      supported harness, and the README.
+#      dispatch-ready-tick §7's own wording is pinned verbatim by test-drain-terminal-states.sh's canon;
+#      this section reads only that the pieces this script needs exist.
 #
 # MUTATION-PROVEN. Each fail-closed rule has an in-memory mutant of the script (a sed on a scratch
 # copy, checked to have applied) that must redden ITS case. A mutant runs ONLY its named case, never
@@ -54,8 +55,9 @@ export LC_ALL=C
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
 [ -z "$REPO_ROOT" ] && { echo "test-loop-stop-signal: not in a git repo" >&2; exit 1; }
-SCRIPT="$REPO_ROOT/skills/dispatch-ready/scripts/loop-stop-signal.sh"
-SKILL="$REPO_ROOT/skills/dispatch-ready/SKILL.md"
+SCRIPT="$REPO_ROOT/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh"
+SKILL="$REPO_ROOT/skills/dispatch-ready-tick/SKILL.md"
+WORK_READY="$REPO_ROOT/skills/work-ready/SKILL.md"
 HARNESS="$REPO_ROOT/docs/HARNESS-PORTABILITY.md"
 README="$REPO_ROOT/README.md"
 [ -f "$SCRIPT" ] || { echo "test-loop-stop-signal: missing $SCRIPT" >&2; exit 1; }
@@ -446,16 +448,16 @@ case_command() {
     expect_eq "$rc" 0 "command exits 0"
     cmd="$out"
     case "$cmd" in
-        "/loop --until 'bash \""*"/scripts/loop-stop-signal.sh\" check --pace 20' /skill:dispatch-ready") ok "command prints the exact /loop --until form with --pace 20" ;;
+        "/loop --until 'bash \""*"/scripts/loop-stop-signal.sh\" check --pace 20' /skill:dispatch-ready-tick") ok "command prints the exact /loop --until form with --pace 20" ;;
         *) bad "command printed an unexpected line: $cmd" ;;
     esac
     run "$s" "$r" command --limit 4h --pace 0
     case "$out" in
-        "/loop 4h --until 'bash \""*"check --pace 0' /skill:dispatch-ready") ok "--limit 4h puts the duration bound first, as omp's parser requires" ;;
+        "/loop 4h --until 'bash \""*"check --pace 0' /skill:dispatch-ready-tick") ok "--limit 4h puts the duration bound first, as omp's parser requires" ;;
         *) bad "command --limit 4h printed: $out" ;;
     esac
     inner=${out#*--until \'}
-    inner=${inner%\' /skill:dispatch-ready}
+    inner=${inner%\' /skill:dispatch-ready-tick}
     run "$s" "$r" clear
     out=$(cd "$r" && bash -c "$inner" 2>&1)
     rc=$?
@@ -550,37 +552,34 @@ mutant "check with an unreadable clock halts the loop as drained" '/cannot judge
 section "prose: the skill, the harness table and the README point at the script"
 flat() { tr '\n' ' ' <"$1" | tr -s ' '; }
 skill_flat="$(flat "$SKILL")"
+work_ready_flat="$(flat "$WORK_READY")"
 has() { # haystack needle label
     case "$1" in *"$2"*) ok "$3" ;; *) bad "$3 — missing: $2" ;; esac
 }
 lacks() {
     case "$1" in *"$2"*) bad "$3 — still present: $2" ;; *) ok "$3" ;; esac
 }
-has "$skill_flat" 'loop-stop-signal.sh clear' "SKILL.md carries the clear step"
-has "$skill_flat" 'loop-stop-signal.sh record STATE' "SKILL.md carries the record step"
-has "$skill_flat" 'loop-stop-signal.sh command' "SKILL.md carries the command step"
-has "$skill_flat" '`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`' "SKILL.md names all four terminal states beside record"
-has "$skill_flat" '**Tick start.**' "SKILL.md has a Tick start paragraph that runs clear first"
-has "$skill_flat" '**Condition-gated or unlisted loop**' "SKILL.md's stop-path table has the condition-gated row"
-has "$skill_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "the terminal report says a condition-less loop cannot be stopped by the tick"
-lacks "$skill_flat" 'Designed to run under "/loop 5m /dispatch-ready" but' "the description no longer claims /loop 5m for every harness"
-has "$skill_flat" '/skill:dispatch-ready loop command' "the description gives the way to ask for the omp command"
-# The condition-gated section must come after the stop path and before Guardrails.
-p_stop="${skill_flat%%### Condition-gated loops*}"
-case "$p_stop" in *'### Stop path — every terminal state'*) ok "the stop-signal section follows the stop path" ;; *) bad "the stop-signal section is not after the stop path" ;; esac
+has "$skill_flat" 'loop-stop-signal.sh clear' "dispatch-ready-tick SKILL.md carries the clear step"
+has "$skill_flat" 'loop-stop-signal.sh record STATE' "dispatch-ready-tick SKILL.md carries the record step"
+has "$skill_flat" '`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`' "dispatch-ready-tick SKILL.md names all four terminal states beside record"
+has "$skill_flat" '**Tick start.**' "dispatch-ready-tick SKILL.md has a Tick start paragraph that runs clear first"
+has "$skill_flat" '### Stop signal — every terminal state' "dispatch-ready-tick SKILL.md has the Stop signal section"
+lacks "$skill_flat" 'Designed to run under "/loop 5m /dispatch-ready"' "dispatch-ready-tick no longer claims /loop 5m"
+has "$work_ready_flat" 'loop-stop-signal.sh command' "work-ready SKILL.md carries the command step"
+has "$work_ready_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "work-ready says a condition-less omp loop cannot be stopped by the tick"
+has "$work_ready_flat" 'loop command' "work-ready documents the loop command trigger"
 
 harness_row="$(awk '/^### 11\. `\/loop`/{f=1;next} /^### 12\./{f=0} f' "$HARNESS" | tr '\n' ' ' | tr -s ' ')"
 [ -n "$harness_row" ] && ok "HARNESS-PORTABILITY.md row 11 resolves" || bad "HARNESS-PORTABILITY.md row 11 did not resolve"
-for h in 'Claude Code' 'omp' 'Codex' 'agy' 'Pi' 'OpenClaw' 'Hermes Agent'; do
-    has "$harness_row" "**$h.**" "row 11 carries an evidenced row for $h"
+for h in 'Claude Code' 'agy' 'omp' 'Codex' 'Pi' 'OpenClaw' 'Hermes Agent'; do
+    has "$harness_row" "**$h (" "row 11 carries a tier-mapped row for $h"
 done
-for h in 'Codex' 'agy' 'Pi'; do
-    after="${harness_row#*\*\*$h.\*\*}"
-    after="${after%%\*\*[A-Za-z ]*\.\*\**}"
-    has "$after" 'None evidenced' "row 11's $h row says 'None evidenced' rather than inventing a driver"
+for t in 'Tier 1' 'Tier 2' 'Tier 3'; do
+    has "$harness_row" "$t" "row 11 maps harnesses to $t"
 done
 lacks "$harness_row" 'is a partial equivalent only' "row 11 no longer calls omp's /loop a partial equivalent"
 has "$harness_row" 'loop-stop-signal.sh' "row 11 names the stop-signal script"
+has "$harness_row" 'drain-loop.sh' "row 11 names the Tier 3 drain-loop script"
 readme_flat="$(flat "$README")"
 has "$readme_flat" 'loop-stop-signal.sh' "the README names the stop-signal script"
 has "$readme_flat" '--until' "the README gives the omp --until form"

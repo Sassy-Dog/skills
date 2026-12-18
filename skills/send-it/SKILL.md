@@ -319,7 +319,7 @@ so the two lines are not the same shape, and neither should be edited to match t
 
 **`send-it` records this outcome and carries on; it does not hold anything.** That is deliberate
 and it is the one place the three paths differ: this gate runs before the commit, and the run ends
-back with the person who started it, who is reading this output. `take-it` and `dispatch-ready`
+back with the person who started it, who is reading this output. `take-it` and `dispatch-ready-tick`
 hold the PR instead, because they go on to merge it with nobody reading along — the discriminator
 is unattended merging, not whether a PR exists yet.
 
@@ -388,7 +388,7 @@ matching `pr_template_path`. Never pass a one-liner `--body "fix bug"` that bypa
 
 Write the body, and the commit message of §6, to files and pass absolute paths (`gh pr create
 --body-file`, `git commit -F`). When the caller supplied a scratch directory, put both files there.
-(`take-it` and `dispatch-ready` workers open their own PRs and never pass through here; they take
+(`take-it` and `dispatch-ready-tick` workers open their own PRs and never pass through here; they take
 the directory from their brief.) Never write a bare `pr-body.md` or
 `commit-msg.txt` at a scratch root shared with other agents: a sibling agent that picks the same name
 overwrites it, and a PR then carries another PR's description. With no directory supplied (an

@@ -2,7 +2,7 @@
 name: groom-backlog
 description: >
   Backlog grooming: refine open issues until they are fully dispatchable by a cold worktree
-  sub-agent, then promote them to Ready. The counterpart that feeds dispatch-ready. Use when the user
+  sub-agent, then promote them to Ready. The counterpart that feeds `dispatch-ready-tick` (driven by `work-ready`). Use when the user
   says "groom it", "groom the backlog", "refine the backlog", "scope these issues", "make these
   dispatchable", "get the backlog ready", "fill it", or asks to move issues to Ready. Writes:
   issue-body edits, Ready promotion, epic-split sub-issues, and rubric #9's `site:<name>` label —
@@ -15,7 +15,7 @@ description: >
 Groom the backlog until every issue is either **Ready** — a cold sub-agent could ship it — or
 **explicitly parked with a named reason**.
 
-Groom-backlog owns *content quality*; sequencing and dispatch belong to dispatch-ready. The two share one
+Groom-backlog owns *content quality*; sequencing and dispatch belong to `dispatch-ready-tick`. The two share one
 contract: **Ready means dispatchable.** Nothing reaches Ready that you would not hand to a worktree
 agent with zero conversation context.
 
@@ -100,7 +100,7 @@ claimed — assignee set plus `in-progress` label.
 hand, and drift happens: a decision marker or new blocker added after promotion demotes the item
 back to Backlog with a comment. Demotion via `sassy-dog:github-issues`:
 `issue-claim.sh demote N --comment "<the drift>"` — the comment is mandatory. Ready is a promise;
-stale promises break dispatch-ready.
+stale promises break `dispatch-ready-tick`.
 
 Read each candidate IN FULL — `gh issue view N --comments` — scope often lives in follow-up
 comments.
@@ -240,8 +240,8 @@ An issue is **Ready** only if ALL of these hold:
 | 4 | Self-contained: screenshots/attachments transcribed into prose, referenced docs committed on the default branch | Refine (§4); fetch the issue's (and comments') images with `github-issues`' `issue-images.sh`, read each at once and transcribe it into the body; an unfetched image (exit `3`) or `user-attachments` file or video link parks the issue, and exit `10` or any other non-zero exit holds it, per the paragraph below the table |
 | 5 | No open product decisions: no `(decision)` markers, no `## Open questions`, no "TBD" | Surface the decision with a recommended default; issue stays unpromoted until resolved |
 | 6 | Right-sized: one coherent PR per issue | Epic → split (§5) |
-| 7 | Dependencies recorded as literal `Depends on #N` lines, one per line | Add them — dispatch-ready enforces ordering from these lines |
-| 8 | Touch-set annotated: a single machine-readable `touches:` line naming the repo-relative paths/globs the issue's PR will edit | Add it (§4) — dispatch-ready reads it to avoid dispatching two file-overlapping issues concurrently |
+| 7 | Dependencies recorded as literal `Depends on #N` lines, one per line | Add them — `dispatch-ready-tick` enforces ordering from these lines |
+| 8 | Touch-set annotated: a single machine-readable `touches:` line naming the repo-relative paths/globs the issue's PR will edit | Add it (§4) — `dispatch-ready-tick` reads it to avoid dispatching two file-overlapping issues concurrently |
 | 9 | Execution site declared where it matters: a body naming tools, hosts, credentials or paths that exist on **one workstation only** carries a `site:<name>` label | Apply the label (below) — or park it `operational (site <x>)` when the work is a human-run checklist that produces no PR |
 
 A GitHub `user-attachments` link opens only with a browser session cookie, so a worktree agent cannot
@@ -255,7 +255,7 @@ link the script did not fetch and you cannot read another way (an exit `3`, a fi
 turned into an image), while an exit `10` or any other non-zero exit holds the issue; neither passes
 test 4.
 
-A dependency being open does NOT block Ready — dispatch-ready sequences at dispatch time. Only
+A dependency being open does NOT block Ready — `dispatch-ready-tick` sequences at dispatch time. Only
 *unrecorded* dependencies block, because invisible ordering is how parallel agents collide.
 
 ### Rubric #9 — the execution site is a LABEL
@@ -361,7 +361,7 @@ moved it.
 
 Some site-held work is not a code change at all: a checklist a human runs against live
 infrastructure, yielding no PR. That work is **never Ready**, however completely the rest of the
-rubric is satisfied — dispatch-ready's model is "in flight until MERGED", and a task producing no PR
+rubric is satisfied — `dispatch-ready-tick`'s model is "in flight until MERGED", and a task producing no PR
 gives that loop nothing to converge on, so promoting it strands a dispatch slot indefinitely.
 
 Park it `operational (site <x>)`, keep the `site:<name>` label on it so every plate still shows
@@ -398,7 +398,7 @@ lines unchanged — the two contracts coexist, and a repo that later turns `stac
 back to dependency sequencing with nothing lost.
 
 Fan-out or fan-in dependency graphs are exactly what stacks cannot express (a stack is a line, not a
-tree). Leave them to dispatch-ready's dependency filter and say so rather than forcing a linearisation.
+tree). Leave them to `dispatch-ready-tick`'s dependency filter and say so rather than forcing a linearisation.
 
 ## 4. Refine
 
@@ -411,7 +411,7 @@ Per failing candidate:
 3. Write the **touch-set**: a single `touches:` line listing the repo-relative paths/globs the
    issue's PR will edit, distilled from the scope you just grounded and its `file:line` citations.
    Space-separated, globs allowed. Keep it to files that will actually change, not every file
-   mentioned. This is the coupling signal dispatch-ready parses, so under-scoping it re-introduces the
+   mentioned. This is the coupling signal `dispatch-ready-tick` parses, so under-scoping it re-introduces the
    conflict churn it exists to prevent.
 4. Record the repo gotchas a cold sub-agent needs — **from the verifier's output, never from the
    config field directly** (see below).
@@ -521,7 +521,7 @@ reads that way. The suggestion is usually the whole fix.
 This is the pass that catches **invented** references: bodies written from plans,
 memory, or older issues while the tree moved underneath them. It cannot catch
 **decay** — a reference that was correct when groomed and was renamed later — so
-dispatch-ready re-runs the same check at dispatch. Neither gate substitutes for
+`dispatch-ready-tick` re-runs the same check at dispatch. Neither gate substitutes for
 the other.
 
 `likely-new` findings are not a defect: an issue naming files it is asking
@@ -544,7 +544,7 @@ issue-claim.sh promote N1 N2
 
 `promote` also clears a **residual claim assignee**, and only the one shape that is residue by
 construction: assigned to exactly `@me` with **no** `in-progress` label. A reopened issue keeps the
-assignee its last claim wrote, and `dispatch-ready` §4 then skips it as already claimed — false,
+assignee its last claim wrote, and `dispatch-ready-tick` §4 then skips it as already claimed — false,
 silent, and it never dispatches (issue #281). Any other assignee is **reported and left alone**: a
 different login is a human who took it, and `@me` *with* `in-progress` is live in-flight work.
 One limit worth knowing rather than rediscovering: `@me` is the *operator's* login rather than a
@@ -628,7 +628,7 @@ End with the decisions awaiting the user, if any.
 - Never write a `site:` line into an issue body, never invent a site name, and never delete a
   `site:` label to reduce a multi-site declaration: rubric #9 applies a label, the name is the
   user's, and several of them narrow rather than conflict.
-- Ready is a promise to dispatch-ready. When in doubt, park with a reason instead.
+- Ready is a promise to `dispatch-ready-tick`. When in doubt, park with a reason instead.
 
 Apply any `## extra-rubric` section from config as additional Ready tests.
 
