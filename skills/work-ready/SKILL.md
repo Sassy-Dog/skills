@@ -23,10 +23,11 @@ worker dispatch, 2-tick `STALLED`/`DEGRADED` state, and `loop-stop-signal.sh` re
 every harness drains uniformly without a single-tick engine carrying harness-specific loop code.
 
 > **Compatibility routing.** Consumer repos keep their shared config at
-> `.claude/sassy-dog/dispatch-ready.md` (formerly `drain-it`). Continuous drain intents (`"drain
-> it"`, `"work ready items"`, `/dispatch-ready` without a single-tick qualifier) route here; an
-> explicit single-tick request (`"run one dispatch-ready tick"`, `"tick the ready queue once"`)
-> routes to `sassy-dog:dispatch-ready-tick` with `context: manual`.
+> `.claude/sassy-dog/dispatch-ready.md` (formerly `drain-it`). The old `/dispatch-ready` skill was
+> split into `/work-ready` for continuous drains and `/dispatch-ready-tick` for a single tick:
+> natural-language continuous-drain requests (`"drain it"`, `"work ready items"`, `"work the ready
+> queue"`) route here, while explicit single-tick requests (`"run one dispatch-ready tick"`, `"tick
+> the ready queue once"`) route to `sassy-dog:dispatch-ready-tick` with `context: manual`.
 
 ## 1. Repo config
 
@@ -57,8 +58,9 @@ otherwise `create`).
 
 ## 2. Detect harness and pick the loop tier
 
-Identify the active harness using `skills/take-it/references/isolation-confirmation.md` §0 ("Which
-harness"). Every supported harness maps to one of three loop tiers — **no looping harness falls
+Identify the active harness using `${CLAUDE_PLUGIN_ROOT}/skills/take-it/references/isolation-confirmation.md` §0 ("Which
+harness"); if the plugin-root placeholder in that path reaches you unexpanded, resolve the root first
+as §4's **Plugin root.** paragraph describes and never search for the file. Every supported harness maps to one of three loop tiers — **no looping harness falls
 through to `Manual invocation`**:
 
 | Tier | Harnesses | Loop mechanism | Stop / cancel path |
@@ -143,10 +145,8 @@ loop mode, so the stop path is the recorded signal written by `dispatch-ready-ti
   requires) and `--pace <0..25>` (default `20` seconds, inside `omp`'s 30 s condition deadline).
 - **When already executing inside an `omp` `/loop` tick** (for example `/loop ... /skill:work-ready`
   instead of `/skill:dispatch-ready-tick`): immediately run `dispatch-ready-tick` with
-  `context: looped`. If `dispatch-ready-tick` confirms a terminal state and runs
-  `loop-stop-signal.sh record <STATE>`, append to the terminal output:
-  `Stop signal recorded: <STATE>. A loop started with --until '<check>' ends now. A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and the next prompt you type becomes the loop body.`
-  plus `loop command:` printed from `loop-stop-signal.sh command`.
+  `context: looped` and preserve its `Stop signal recorded: <STATE>` / `--until` / `Esc` warning
+  and `loop command:` diagnostic from `loop-stop-signal.sh command` on confirmed terminal states.
 
 ## 5. Tier 3 — Headless / external CLI runner (`drain-loop.sh`)
 

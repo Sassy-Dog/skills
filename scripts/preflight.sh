@@ -2915,7 +2915,7 @@ else
 fi
 
 # --- 40. site filter tests -----------------------------------------------------
-# The two consumers of the execution-site declaration: dispatch-ready §4's Site
+# The two consumers of the execution-site declaration: dispatch-ready-tick §4's Site
 # filter and take-it's refusal before the claim. Rows cover the folded array
 # match in every subject that spells it, the discrimination half (an unlabelled
 # issue still proceeds, and membership proceeds however many members `sites`

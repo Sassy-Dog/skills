@@ -1241,7 +1241,10 @@ check --pace 20' /skill:dispatch-ready-tick`, optionally with a duration or coun
 sleeps that long before answering "continue" and stays under the 30 s deadline; `check` refuses a
 value above 25, and nothing here raises `loop.conditionTimeoutMs`. Without `--pace` a drain
 waiting on CI re-ticks back to back, each tick a full model turn. A `/loop` typed without `--until`
-cannot be stopped by the tick, and the terminal report says so. When driven by `work-ready` or `/loop`
+cannot be stopped by the tick, and the `dispatch-ready-tick` §7 terminal report says so (`Stop
+signal recorded: <STATE>. A loop started with --until '<check>' ends now. A loop started without
+it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and the next prompt you
+type becomes the loop body.` plus `loop command:` from `loop-stop-signal.sh command`). When driven by `work-ready` or `/loop`
 (`context: looped`), a first stalled tick reports `stall: suspected` and `Terminal: STALLED` is
 announced only on the confirming tick, because the loop is still ticking and an immediate
 announcement would read as final (#769); a one-off `context: manual` invocation announces
@@ -1414,8 +1417,8 @@ Resolve the two mechanisms that block everything first, then decide per family.
 3. Rows 1 and 2 are lower risk. omp documents a dispatch tool and an agent format, and the
    remaining questions are about call shape.
 4. Row 4 is medium risk, not low. omp documents `/skill:<name>` invocation but nothing about a skill
-   body invoking another skill or about plugin namespacing, and ten files, `dispatch-ready` among
-   them, depend on it. If the namespaced name does not resolve, every workflow skill loses its
+   body invoking another skill or about plugin namespacing, and ten files, `dispatch-ready-tick` and
+   `work-ready` among them, depend on it. If the namespaced name does not resolve, every workflow skill loses its
    capability skills. The spike tested it: the namespaced name does not resolve, the bare name does.
 
 ## Recommendation
@@ -1507,7 +1510,7 @@ concurrent workers (#451 dispatched two in one `task` call; their overlap was no
 | --- | --- | --- |
 | 1 and 2 | `task.isolation.enabled: true` (default `false`, which shares one checkout silently) | Q4 (18.5.1, functions called directly), D1 and D2 (18.6.0, model-driven): private checkout at `~/.omp/wt/<id>/m`, own branch, commit, verified push |
 | 3 | `task.isolation.apply: false` (default `true`) and `task.isolation.merge: patch` (the default) | D1 and P1 (`merge: patch`): parent `main` at the same `HEAD`, clean `git status`. E1 (`merge: branch`): the same, plus a new local branch `omp/task/<Name>` in the parent. D2 (defaults `apply: true`, `merge: patch`): parent `f.txt` modified. Check C2 (`apply: true`, `merge: branch`): a different commit on the parent's branch |
-| 4 | none; omp removes the checkout. With `apply: false` it still leaves `<tmp>/omp-task-<id>/` (the patch plus a `.json`, `.jsonl` and `.md`) in the system temp directory, which the coordinator must remove, but only after the worker's push is verified with a fresh `git ls-remote` in the same step, because that directory holds the only remaining copy of a change from a worker that did not push; under a `dispatch-ready` loop that is one leftover temp directory per worker | D1, D2, E1 and P1: `ls ~/.omp/wt` held 0 entries after each run. With `apply: false` the temp directory existed after D1, E1 and P1 and I removed each by hand. E1 (`merge: branch`) left a `.patch` there too, and a local `omp/task/<Name>` ref in the parent that nothing removes (see below) |
+| 4 | none; omp removes the checkout. With `apply: false` it still leaves `<tmp>/omp-task-<id>/` (the patch plus a `.json`, `.jsonl` and `.md`) in the system temp directory, which the coordinator must remove, but only after the worker's push is verified with a fresh `git ls-remote` in the same step, because that directory holds the only remaining copy of a change from a worker that did not push; under a `dispatch-ready-tick` / `work-ready` loop that is one leftover temp directory per worker | D1, D2, E1 and P1: `ls ~/.omp/wt` held 0 entries after each run. With `apply: false` the temp directory existed after D1, E1 and P1 and I removed each by hand. E1 (`merge: branch`) left a `.patch` there too, and a local `omp/task/<Name>` ref in the parent that nothing removes (see below) |
 
 `merge` is consulted when `apply` is false (E1, [#453](#isolation-settings-sources-453)), but only to pick the artifact:
 `merge: patch` leaves a patch file (D1, P1) and `merge: branch` leaves the worker's commits on a new local branch

@@ -221,7 +221,7 @@ derived_set_problem() {
     local want got
     want="$(printf '%s\n' $CARRIERS $STOPPERS | sort | tr '\n' ' ')"
     got="$(printf '%s\n' $1 | sort | tr '\n' ' ')"
-    [ "$want" = "$got" ] || echo "skills with an injected config line are [${got% }], expected exactly the eight pinned [${want% }]"
+    [ "$want" = "$got" ] || echo "skills with an injected config line are [${got% }], expected exactly the nine pinned [${want% }]"
     return 0
 }
 

@@ -12,8 +12,8 @@
 # Exit codes:
 #   0   terminal state confirmed by loop-stop-signal.sh check (or --dry-run succeeded)
 #   2   --max-iterations reached without a confirmed terminal state
-#   3   fail-closed stop: missing/unresolvable repo, git, signal script, or runner CLI; clear
-#       failure; non-zero runner exit; or damaged/unreadable stop signal (check exit >= 2)
+#   3   fail-closed stop: missing/unresolvable repo, git, signal script, SKILL.md, or runner CLI;
+#       clear failure; non-zero runner exit; or damaged/unreadable stop signal (check exit >= 2)
 #   64  usage error (missing/unknown --harness, bad integer range, unknown flag)
 #
 # Shipped script: runs on macOS bash 3.2 (no mapfile, no associative arrays, no empty-array
@@ -26,7 +26,11 @@ MAX_PACE=3600
 MAX_ITERATIONS_CAP=10000
 MAX_MAX_AGE=86400
 
-say() { printf '%s\n' "drain-loop: $*"; }
+say() {
+    local ts
+    ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown-time')
+    printf '%s drain-loop: %s\n' "$ts" "$*"
+}
 
 usage() {
     cat <<'USAGE'
@@ -152,6 +156,13 @@ if [ -z "$signal_script" ] || [ ! -f "$signal_script/loop-stop-signal.sh" ]; the
 fi
 signal_script="$signal_script/loop-stop-signal.sh"
 
+tick_skill=$(cd "$dir/../../dispatch-ready-tick" 2>/dev/null && pwd -P) || tick_skill=""
+if [ -z "$tick_skill" ] || [ ! -f "$tick_skill/SKILL.md" ] || [ ! -r "$tick_skill/SKILL.md" ]; then
+    say "cannot locate readable dispatch-ready-tick/SKILL.md relative to $dir"
+    exit 3
+fi
+tick_skill="$tick_skill/SKILL.md"
+
 command -v git >/dev/null 2>&1 || {
     say "git is required but not on PATH"
     exit 3
@@ -168,10 +179,17 @@ if [ -z "$top" ]; then
     exit 3
 fi
 
+git_dir=$(cd "$top" && git rev-parse --absolute-git-dir 2>/dev/null) || git_dir=""
+common_dir=$(cd "$top" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common_dir=""
+if [ -z "$git_dir" ] || [ -z "$common_dir" ]; then
+    say "cannot resolve git directories for checkout: $top"
+    exit 3
+fi
+
 if [ -n "$custom_prompt" ]; then
     tick_prompt="$custom_prompt"
 else
-    tick_prompt="Execute one tick of the sassy-dog:dispatch-ready-tick skill (skills/dispatch-ready-tick/SKILL.md) with context: looped in repository $top. Follow every rule including Tick start (loop-stop-signal.sh clear) and §7 (loop-stop-signal.sh record STATE on a confirmed terminal state)."
+    tick_prompt="Execute one tick of dispatch-ready-tick (read instructions at $tick_skill; skill names /skill:dispatch-ready-tick or sassy-dog:dispatch-ready-tick) with context: looped in repository $top. Follow every rule including Tick start (bash $signal_script clear) and §7 (bash $signal_script record STATE on a confirmed terminal state)."
 fi
 
 describe_command() {
@@ -192,9 +210,9 @@ describe_command() {
             ;;
         codex)
             if [ -n "$model" ]; then
-                printf 'codex exec -m %s <prompt>' "$model"
+                printf 'codex -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir %s --add-dir %s -m %s <prompt>' "$git_dir" "$common_dir" "$model"
             else
-                printf 'codex exec <prompt>'
+                printf 'codex -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir %s --add-dir %s <prompt>' "$git_dir" "$common_dir"
             fi
             ;;
         agy)
@@ -213,9 +231,9 @@ describe_command() {
             ;;
         openclaw)
             if [ -n "$model" ]; then
-                printf 'openclaw agent exec --cwd %s --model %s --message-file <prompt-file>' "$top" "$model"
+                printf 'openclaw agent exec --cwd %s --model %s --timeout 14400 --message-file <prompt-file>' "$top" "$model"
             else
-                printf 'openclaw agent exec --cwd %s --message-file <prompt-file>' "$top"
+                printf 'openclaw agent exec --cwd %s --timeout 14400 --message-file <prompt-file>' "$top"
             fi
             ;;
         hermes)
@@ -287,9 +305,9 @@ run_tick() {
             ;;
         codex)
             if [ -n "$model" ]; then
-                (cd "$top" && "$runner_bin" exec -m "$model" "$tick_prompt")
+                (cd "$top" && "$runner_bin" -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir "$git_dir" --add-dir "$common_dir" -m "$model" "$tick_prompt")
             else
-                (cd "$top" && "$runner_bin" exec "$tick_prompt")
+                (cd "$top" && "$runner_bin" -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir "$git_dir" --add-dir "$common_dir" "$tick_prompt")
             fi
             ;;
         agy)
@@ -308,9 +326,9 @@ run_tick() {
             ;;
         openclaw)
             if [ -n "$model" ]; then
-                (cd "$top" && "$runner_bin" agent exec --cwd "$top" --model "$model" --message-file "$prompt_file")
+                (cd "$top" && "$runner_bin" agent exec --cwd "$top" --model "$model" --timeout 14400 --message-file "$prompt_file")
             else
-                (cd "$top" && "$runner_bin" agent exec --cwd "$top" --message-file "$prompt_file")
+                (cd "$top" && "$runner_bin" agent exec --cwd "$top" --timeout 14400 --message-file "$prompt_file")
             fi
             ;;
         hermes)
@@ -326,13 +344,20 @@ run_tick() {
 iter=0
 while :; do
     iter=$((iter + 1))
+    tick_start=$(date +%s 2>/dev/null || printf '0')
     say "tick $iter starting (harness=$harness, repo=$top)"
-    run_tick
+    run_tick </dev/null
     runner_rc=$?
+    tick_end=$(date +%s 2>/dev/null || printf '0')
+    case "$tick_start:$tick_end" in
+        *[!0-9:]*) elapsed="?" ;;
+        *) elapsed=$((tick_end - tick_start)) ;;
+    esac
     if [ "$runner_rc" -ne 0 ]; then
-        say "tick $iter failed: runner '$runner_bin' exited $runner_rc; stopping fail-closed"
+        say "tick $iter failed after ${elapsed}s: runner '$runner_bin' exited $runner_rc; stopping fail-closed"
         exit 3
     fi
+    say "tick $iter finished in ${elapsed}s (runner exited 0)"
 
     if [ -n "$max_age" ]; then
         check_out=$(cd "$top" && bash "$signal_script" check --pace 0 --max-age "$max_age" 2>&1)
@@ -352,6 +377,7 @@ while :; do
                 exit 2
             fi
             if [ "$pace" -gt 0 ]; then
+                say "tick $iter continuing; sleeping ${pace}s before tick $((iter + 1))"
                 sleep "$pace"
             fi
             ;;

@@ -561,12 +561,15 @@ lacks() {
 }
 has "$skill_flat" 'loop-stop-signal.sh clear' "dispatch-ready-tick SKILL.md carries the clear step"
 has "$skill_flat" 'loop-stop-signal.sh record STATE' "dispatch-ready-tick SKILL.md carries the record step"
+has "$skill_flat" 'loop-stop-signal.sh command' "dispatch-ready-tick SKILL.md carries the command step"
 has "$skill_flat" '`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`' "dispatch-ready-tick SKILL.md names all four terminal states beside record"
+has "$skill_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "dispatch-ready-tick SKILL.md warns that a condition-less omp loop cannot be stopped by the tick"
+has "$skill_flat" 'loop command:' "dispatch-ready-tick SKILL.md carries the loop command diagnostic label"
 has "$skill_flat" '**Tick start.**' "dispatch-ready-tick SKILL.md has a Tick start paragraph that runs clear first"
 has "$skill_flat" '### Stop signal — every terminal state' "dispatch-ready-tick SKILL.md has the Stop signal section"
 lacks "$skill_flat" 'Designed to run under "/loop 5m /dispatch-ready"' "dispatch-ready-tick no longer claims /loop 5m"
 has "$work_ready_flat" 'loop-stop-signal.sh command' "work-ready SKILL.md carries the command step"
-has "$work_ready_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "work-ready says a condition-less omp loop cannot be stopped by the tick"
+has "$work_ready_flat" 'Stop signal recorded: <STATE>' "work-ready SKILL.md aligns with dispatch-ready-tick's omp diagnostic"
 has "$work_ready_flat" 'loop command' "work-ready documents the loop command trigger"
 
 harness_row="$(awk '/^### 11\. `\/loop`/{f=1;next} /^### 12\./{f=0} f' "$HARNESS" | tr '\n' ' ' | tr -s ' ')"

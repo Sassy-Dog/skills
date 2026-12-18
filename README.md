@@ -490,7 +490,7 @@ through one of three tiers:
 |-------|--------|-------------|-----|----------------|
 | `take-it` | Dispatch | expected | not supported | 1, 3, 4, 5, 6, 7, 13 |
 | `dispatch-ready-tick` | Dispatch | expected | untested | 1, 3, 4, 5, 6, 7, 11 |
-| `work-ready` | Dispatch | expected | untested | 4, 5, 6, 11 |
+| `work-ready` | Dispatch | expected | untested | 4, 5, 6, 7, 11 |
 | `send-it` | Dispatch | expected | not supported | 1, 4, 5, 6, 7, 13 |
 | `assess-it` | Dispatch | expected | not supported | 1, 2, 5 |
 | `work-recommendations` | Dispatch | expected | not supported | 4, 5, 6, 7, 13 |

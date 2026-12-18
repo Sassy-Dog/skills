@@ -9,16 +9,21 @@
 #      out-of-range/non-numeric --pace / --max-iterations / --max-age, empty --model /
 #      --prompt, unknown flags, and -h/--help (exit 0).
 #   2. Every fail-closed exit-3 branch: nonexistent repo, outside a git repo, missing git,
-#      unresolvable script dir, missing sibling loop-stop-signal.sh, missing runner CLI,
-#      unwritable git dir before tick-1 clear, mktemp failure on file-prompt harnesses,
-#      non-zero runner exit, and damaged stop signal (check exit >= 2).
+#      unresolvable script dir, missing sibling loop-stop-signal.sh, missing or unreadable
+#      dispatch-ready-tick/SKILL.md, missing runner CLI, unwritable git dir before tick-1
+#      clear, mktemp failure on file-prompt harnesses, non-zero runner exit, and damaged
+#      stop signal (check exit >= 2).
 #   3. --dry-run across all 7 supported harnesses (codex, pi, openclaw, hermes, claude,
-#      omp, agy), with and without --model.
+#      omp, agy), with and without --model, verifying exact flags (including codex
+#      --sandbox workspace-write / --add-dir / network_access and openclaw --timeout 14400).
 #   4. Loop semantics: immediate terminal (COMPLETE on tick 1 -> exit 0, 0 sleeps), 2-tick
 #      progression (continue on tick 1 -> 1 sleep -> terminal on tick 2 -> exit 0, 0 extra
 #      sleeps), --max-iterations reached (N ticks, N-1 sleeps -> exit 2), prompt-file
-#      delivery and cleanup for pi/openclaw/hermes, and --max-age forwarding.
-#   5. Mutation proof: scratch mutants disable key fail-closed branches and must be caught.
+#      delivery and cleanup for pi/openclaw/hermes, executed argv + stdin-closed + --model
+#      + --prompt override checks across harnesses, resolved absolute SKILL.md path in
+#      default prompt, --max-age forwarding, and ISO-8601 UTC / timing observability logs.
+#   5. Mutation proof: verifies unmutated copy passes case_fail_closed & case_loop first,
+#      then disables key fail-closed branches in isolated copies and proves each is caught.
 #   6. Cross-harness decomposition prose: work-ready/SKILL.md maps every harness from
 #      isolation-confirmation.md §0 to Tier 1/2/3 (including agy schedule/TimerCondition/
 #      manage_task and /goal compatibility), dispatch-ready-tick/SKILL.md contains zero
@@ -63,8 +68,8 @@ expect_lacks() {
 }
 
 mk_repo() {
-    local r
-    r="$(mktemp -d "$WORK/repo.XXXXXX")" || return 1
+    local base="${1:-$WORK}" r
+    r="$(mktemp -d "$base/repo.XXXXXX")" || return 1
     git -C "$r" init -q >/dev/null 2>&1
     echo x >"$r/README.md"
     git -C "$r" add README.md >/dev/null 2>&1
@@ -73,8 +78,8 @@ mk_repo() {
 }
 
 mk_bin() {
-    local name="$1"
-    local d="$WORK/bin-$name"
+    local name="$1" base="${2:-$WORK}"
+    local d="$base/bin-$name"
     mkdir -p "$d"
     printf '%s\n' "$d"
 }
@@ -84,6 +89,7 @@ make_tree_copy() {
     mkdir -p "$dst/skills/work-ready/scripts" "$dst/skills/dispatch-ready-tick/scripts"
     cp "$SCRIPT" "$dst/skills/work-ready/scripts/drain-loop.sh"
     cp "$REPO_ROOT/$SIG_REL" "$dst/$SIG_REL"
+    cp "$TICK_SKILL" "$dst/skills/dispatch-ready-tick/SKILL.md"
     chmod +x "$dst/skills/work-ready/scripts/drain-loop.sh" "$dst/$SIG_REL"
     printf '%s/skills/work-ready/scripts/drain-loop.sh\n' "$dst"
 }
@@ -159,36 +165,77 @@ case_usage() {
 
 # ---- 2. Dry-run across all 7 harnesses ---------------------------------------
 case_dry_run() {
-    local s="$1" r h
+    local s="$1" r r_top r_git r_common h want_plain want_model
     r=$(mk_repo)
+    r_top=$(cd "$r" && git rev-parse --show-toplevel)
+    r_git=$(cd "$r_top" && git rev-parse --absolute-git-dir)
+    r_common=$(cd "$r_top" && git rev-parse --path-format=absolute --git-common-dir)
     for h in codex pi openclaw hermes claude omp agy; do
+        case "$h" in
+            claude)
+                want_plain='claude -p <prompt>'
+                want_model='claude -p --model test-model <prompt>'
+                ;;
+            omp)
+                want_plain='omp -p --no-session <prompt>'
+                want_model='omp -p --no-session --model test-model <prompt>'
+                ;;
+            codex)
+                want_plain="codex -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir $r_git --add-dir $r_common <prompt>"
+                want_model="codex -a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir $r_git --add-dir $r_common -m test-model <prompt>"
+                ;;
+            agy)
+                want_plain='agy --print --mode accept-edits -p <prompt>'
+                want_model='agy --print --mode accept-edits --model test-model -p <prompt>'
+                ;;
+            pi)
+                want_plain='pi --print --no-session @<prompt-file> "Execute the attached tick instructions."'
+                want_model='pi --print --no-session --model test-model @<prompt-file> "Execute the attached tick instructions."'
+                ;;
+            openclaw)
+                want_plain="openclaw agent exec --cwd $r_top --timeout 14400 --message-file <prompt-file>"
+                want_model="openclaw agent exec --cwd $r_top --model test-model --timeout 14400 --message-file <prompt-file>"
+                ;;
+            hermes)
+                want_plain="hermes chat --oneshot -Q --in $r_top --query-file <prompt-file>"
+                want_model="hermes chat --oneshot -Q --in $r_top -m test-model --query-file <prompt-file>"
+                ;;
+        esac
         run_dl "$s" "" --harness "$h" --repo "$r" --dry-run
         expect_eq "$rc" 0 "dry-run $h exits 0 without runner on PATH"
         expect_has "$out" "dry-run harness=$h" "dry-run prints harness=$h"
+        expect_has "$out" "command: $want_plain" "dry-run $h renders exact plain command"
+        if grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z drain-loop:' <<<"$out"; then
+            ok "dry-run $h logs ISO-8601 UTC timestamp prefix"
+        else
+            bad "dry-run $h missing ISO-8601 UTC timestamp prefix in: $out"
+        fi
+
+        run_dl "$s" "" --harness "$h" --repo "$r" --model "test-model" --dry-run
+        expect_eq "$rc" 0 "dry-run $h with --model exits 0"
+        expect_has "$out" "command: $want_model" "dry-run $h renders exact --model command"
     done
-    run_dl "$s" "" --harness codex --repo "$r" --model "gpt-5" --dry-run
-    expect_eq "$rc" 0 "dry-run with --model exits 0"
-    expect_has "$out" "codex exec -m gpt-5" "dry-run codex shows -m model"
 }
 
 # ---- 3. Fail-closed exit 3 paths ---------------------------------------------
 case_fail_closed() {
-    local s="$1" r b alone nogit bad_dir bad_mktemp tmp_b
-    r=$(mk_repo)
+    local s="$1" case_dir r b alone no_skill nogit bad_dir bad_mktemp tmp_b
+    case_dir="$(mktemp -d "$WORK/fc.XXXXXX")" || return 1
+    r=$(mk_repo "$case_dir")
 
     # Nonexistent --repo
-    run_dl "$s" "" --harness codex --repo "$WORK/does-not-exist"
+    run_dl "$s" "" --harness codex --repo "$case_dir/does-not-exist"
     expect_eq "$rc" 3 "missing --repo exits 3"
 
     # Outside git checkout
-    mkdir -p "$WORK/not-git"
-    run_dl "$s" "" --harness codex --repo "$WORK/not-git"
+    mkdir -p "$case_dir/not-git"
+    run_dl "$s" "" --harness codex --repo "$case_dir/not-git"
     expect_eq "$rc" 3 "non-git --repo exits 3"
 
     # Missing git binary (symlinks only needed tools excluding git)
-    nogit="$WORK/nogit-bin"
+    nogit="$case_dir/nogit-bin"
     mkdir -p "$nogit"
-    for tool in bash dirname pwd cd cat printf grep rm sleep mktemp; do
+    for tool in bash dirname pwd cd cat printf grep rm sleep mktemp date; do
         if command -v "$tool" >/dev/null 2>&1; then
             ln -sf "$(command -v "$tool")" "$nogit/$tool" 2>/dev/null || true
         fi
@@ -197,7 +244,7 @@ case_fail_closed() {
     expect_eq "$rc" 3 "missing git on PATH exits 3"
 
     # Unresolvable script directory (dirname stub fails)
-    bad_dir=$(mk_bin bad-dir)
+    bad_dir=$(mk_bin bad-dir "$case_dir")
     cat >"$bad_dir/dirname" <<'EOF'
 #!/usr/bin/env bash
 exit 1
@@ -207,11 +254,18 @@ EOF
     expect_eq "$rc" 3 "unresolvable script dir exits 3"
 
     # Missing sibling loop-stop-signal.sh
-    alone="$WORK/alone/drain-loop.sh"
-    mkdir -p "$WORK/alone"
+    alone="$case_dir/alone/drain-loop.sh"
+    mkdir -p "$case_dir/alone"
     cp "$s" "$alone"
     run_dl "$alone" "" --harness codex --repo "$r"
     expect_eq "$rc" 3 "missing sibling loop-stop-signal.sh exits 3"
+
+    # Missing sibling dispatch-ready-tick/SKILL.md (fail closed before runner or dry-run)
+    no_skill=$(make_tree_copy "$case_dir/no-skill")
+    rm -f "$case_dir/no-skill/skills/dispatch-ready-tick/SKILL.md"
+    run_dl "$no_skill" "" --harness codex --repo "$r" --dry-run
+    expect_eq "$rc" 3 "missing dispatch-ready-tick/SKILL.md exits 3"
+    expect_has "$out" "cannot locate readable dispatch-ready-tick/SKILL.md" "missing SKILL.md reports clear error"
 
     # Missing runner binary on PATH (does not reach clear or loop)
     run_dl "$s" "" --harness codex --repo "$r" --pace 0 --max-iterations 1
@@ -219,8 +273,8 @@ EOF
     expect_has "$out" "is not installed or not on PATH" "missing runner explains why"
 
     # Clear failure before tick 1 (signal path blocked by directory)
-    b=$(mk_bin clear-fail)
-    local clear_ran="$WORK/clear-fail-tick1-ran"
+    b=$(mk_bin clear-fail "$case_dir")
+    local clear_ran="$case_dir/clear-fail-tick1-ran"
     rm -f "$clear_ran"
     cat >"$b/codex" <<EOF
 #!/usr/bin/env bash
@@ -229,7 +283,7 @@ exit 0
 EOF
     chmod +x "$b/codex"
     local r_ro sig_key git_dir_r top_r
-    r_ro=$(mk_repo)
+    r_ro=$(mk_repo "$case_dir")
     git_dir_r="$(cd "$r_ro" && git rev-parse --git-dir)"
     top_r="$(cd "$r_ro" && git rev-parse --show-toplevel)"
     sig_key="$(printf '%s' "$top_r" | cksum | cut -d' ' -f1)"
@@ -239,7 +293,7 @@ EOF
     if [ ! -f "$clear_ran" ]; then ok "clear failure aborts before invoking runner"; else bad "runner ran even though clear failed"; fi
 
     # mktemp failure for file-prompt harness (pi)
-    bad_mktemp=$(mk_bin bad-mktemp)
+    bad_mktemp=$(mk_bin bad-mktemp "$case_dir")
     cat >"$bad_mktemp/pi" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -253,7 +307,7 @@ EOF
     expect_eq "$rc" 3 "mktemp failure on file-prompt harness exits 3"
 
     # Runner exits non-zero -> fail-closed exit 3
-    tmp_b=$(mk_bin fail-runner)
+    tmp_b=$(mk_bin fail-runner "$case_dir")
     cat >"$tmp_b/codex" <<'EOF'
 #!/usr/bin/env bash
 exit 17
@@ -265,11 +319,11 @@ EOF
 
     # Runner leaves damaged stop-signal marker -> check exits 3 -> drain-loop exits 3
     local r_dmg dmg_b dmg_top dmg_key dmg_marker
-    r_dmg=$(mk_repo)
+    r_dmg=$(mk_repo "$case_dir")
     dmg_top="$(cd "$r_dmg" && git rev-parse --show-toplevel)"
     dmg_key="$(printf '%s' "$dmg_top" | cksum | cut -d' ' -f1)"
     dmg_marker="$dmg_top/.git/dispatch-ready-loop-stop-$dmg_key"
-    dmg_b=$(mk_bin dmg-runner)
+    dmg_b=$(mk_bin dmg-runner "$case_dir")
     cat >"$dmg_b/codex" <<EOF
 #!/usr/bin/env bash
 printf 'GARBAGE\n' >'$dmg_marker'
@@ -280,15 +334,17 @@ EOF
     expect_eq "$rc" 3 "damaged marker after tick exits 3 instead of looping or stopping clean"
 }
 
-# ---- 4. Loop behavior (immediate, 2-tick, max-iter, file-prompt, max-age) ---
+# ---- 4. Loop behavior (immediate, 2-tick, max-iter, file-prompt, argv, max-age) ---
 case_loop() {
-    local s="$1" r b sig
+    local s="$1" case_dir r b sig tick_skill
+    case_dir="$(mktemp -d "$WORK/loop.XXXXXX")" || return 1
     sig="$(cd "$(dirname "$s")/../../dispatch-ready-tick/scripts" && pwd -P)/loop-stop-signal.sh"
+    tick_skill="$(cd "$(dirname "$s")/../../dispatch-ready-tick" && pwd -P)/SKILL.md"
 
     # 4a. Immediate COMPLETE on tick 1 -> exit 0, 0 sleeps
-    r=$(mk_repo)
-    b=$(mk_bin loop-imm)
-    local sleep_log="$WORK/sleep-imm.log"
+    r=$(mk_repo "$case_dir")
+    b=$(mk_bin loop-imm "$case_dir")
+    local sleep_log="$case_dir/sleep-imm.log"
     cat >"$b/sleep" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$1" >>'$sleep_log'
@@ -301,11 +357,12 @@ EOF
     run_dl "$s" "$b" --harness codex --repo "$r" --pace 15 --max-iterations 5
     expect_eq "$rc" 0 "tick-1 COMPLETE exits 0"
     expect_eq "$([ -f "$sleep_log" ] && wc -l <"$sleep_log" | tr -d ' ' || echo 0)" "0" "terminal tick 1 never sleeps"
+    expect_has "$out" "tick 1 finished in " "logs tick completion and elapsed time"
 
     # 4b. Two-tick confirmation: tick 1 leaves no signal (sleeps 15 once), tick 2 records STALLED (exits 0, no second sleep)
-    r=$(mk_repo)
-    b=$(mk_bin loop-2tick)
-    local count_f="$WORK/count-2tick" sleep_2="$WORK/sleep-2tick.log"
+    r=$(mk_repo "$case_dir")
+    b=$(mk_bin loop-2tick "$case_dir")
+    local count_f="$case_dir/count-2tick" sleep_2="$case_dir/sleep-2tick.log"
     echo 0 >"$count_f"
     cat >"$b/sleep" <<EOF
 #!/usr/bin/env bash
@@ -327,11 +384,12 @@ EOF
     expect_eq "$(cat "$count_f")" "2" "ran exactly 2 ticks"
     expect_eq "$(wc -l <"$sleep_2" | tr -d ' ')" "1" "slept once between tick 1 and tick 2, never after tick 2"
     expect_eq "$(cat "$sleep_2")" "15" "passed --pace seconds to sleep"
+    expect_has "$out" "tick 1 continuing; sleeping 15s before tick 2" "logs pacing sleep on check_rc=1"
 
     # 4c. --max-iterations reached without terminal -> exit 2, N ticks, N-1 sleeps
-    r=$(mk_repo)
-    b=$(mk_bin loop-max)
-    local count_max="$WORK/count-max" sleep_max="$WORK/sleep-max.log"
+    r=$(mk_repo "$case_dir")
+    b=$(mk_bin loop-max "$case_dir")
+    local count_max="$case_dir/count-max" sleep_max="$case_dir/sleep-max.log"
     echo 0 >"$count_max"
     cat >"$b/sleep" <<EOF
 #!/usr/bin/env bash
@@ -350,13 +408,14 @@ EOF
     expect_eq "$(cat "$count_max")" "3" "ran all 3 iterations"
     expect_eq "$(wc -l <"$sleep_max" | tr -d ' ')" "2" "slept twice (never after final tick)"
 
-    # 4d. File-prompt delivery (pi, openclaw, hermes) + temp file cleanup
+    # 4d. File-prompt delivery (pi, openclaw, hermes) + argv + temp file cleanup
     for fh in pi openclaw hermes; do
-        r=$(mk_repo)
-        b=$(mk_bin "fh-$fh")
-        local pf_seen="$WORK/pf-seen-$fh"
+        r=$(mk_repo "$case_dir")
+        b=$(mk_bin "fh-$fh" "$case_dir")
+        local pf_seen="$case_dir/pf-seen-$fh" argv_seen="$case_dir/argv-seen-$fh"
         cat >"$b/$fh" <<EOF
 #!/usr/bin/env bash
+printf '%s\n' "\$@" >'$argv_seen'
 prev=""
 for arg in "\$@"; do
     case "\$arg" in
@@ -373,7 +432,12 @@ EOF
         chmod +x "$b/$fh"
         run_dl "$s" "$b" --harness "$fh" --repo "$r" --pace 0 --max-iterations 1
         expect_eq "$rc" 0 "file-prompt harness $fh completes tick 1 cleanly"
-        expect_has "$(cat "$pf_seen" 2>/dev/null || true)" "dispatch-ready-tick" "$fh receives tick prompt via file"
+        expect_has "$(cat "$pf_seen" 2>/dev/null || true)" "$tick_skill" "$fh default prompt carries resolved SKILL.md path"
+        expect_has "$(cat "$pf_seen" 2>/dev/null || true)" "$sig" "$fh default prompt carries resolved signal script path"
+        if [ "$fh" = "openclaw" ]; then
+            expect_has "$(cat "$argv_seen" 2>/dev/null || true)" "--timeout" "openclaw receives --timeout"
+            expect_has "$(cat "$argv_seen" 2>/dev/null || true)" "14400" "openclaw receives --timeout 14400"
+        fi
         local recorded_pf
         recorded_pf=$(cat "${pf_seen}.path" 2>/dev/null || true)
         if [ -n "$recorded_pf" ] && [ ! -e "$recorded_pf" ]; then
@@ -383,9 +447,63 @@ EOF
         fi
     done
 
-    # 4e. --max-age causes an expired marker to read as continue (exit 2 at max-iterations 1)
-    r=$(mk_repo)
-    b=$(mk_bin loop-age)
+    # 4e. Executed run_tick argv checks across inline harnesses + codex flags + --model + --prompt + closed stdin
+    local ih argv_ih stdin_ih prompt_ih r_ih_top r_ih_git r_ih_common
+    for ih in claude omp agy codex; do
+        r=$(mk_repo "$case_dir")
+        r_ih_top=$(cd "$r" && git rev-parse --show-toplevel)
+        r_ih_git=$(cd "$r_ih_top" && git rev-parse --absolute-git-dir)
+        r_ih_common=$(cd "$r_ih_top" && git rev-parse --path-format=absolute --git-common-dir)
+        b=$(mk_bin "ih-$ih" "$case_dir")
+        argv_ih="$case_dir/argv-$ih"
+        stdin_ih="$case_dir/stdin-$ih"
+        cat >"$b/$ih" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >'$argv_ih'
+cat >'$stdin_ih'
+bash '$sig' record COMPLETE
+EOF
+        chmod +x "$b/$ih"
+        out=$(printf 'UNEXPECTED_CALLER_STDIN\n' | PATH="$b:$BASE_PATH" bash "$s" --harness "$ih" --repo "$r" --model "m-test" --pace 0 --max-iterations 1 2>&1); rc=$?
+        expect_eq "$rc" 0 "$ih run_tick with --model exits 0"
+        expect_eq "$(cat "$stdin_ih" 2>/dev/null || true)" "" "$ih run_tick closes stdin (never forwards caller stdin)"
+        prompt_ih=$(tail -n 1 "$argv_ih")
+        expect_has "$prompt_ih" "at $tick_skill;" "$ih receives resolved SKILL.md path"
+        expect_has "$prompt_ih" "bash $sig " "$ih receives resolved signal script path"
+        expect_lacks "$prompt_ih" "(skills/dispatch-ready-tick/SKILL.md)" "$ih prompt uses resolved path, not repo-relative SKILL.md"
+        case "$ih" in
+            claude)
+                expect_eq "$(sed -n '1,3p' "$argv_ih" | tr '\n' ' ')" "-p --model m-test " "$ih passes -p --model"
+                ;;
+            omp)
+                expect_eq "$(sed -n '1,4p' "$argv_ih" | tr '\n' ' ')" "-p --no-session --model m-test " "$ih passes -p --no-session --model"
+                ;;
+            agy)
+                expect_eq "$(sed -n '1,6p' "$argv_ih" | tr '\n' ' ')" "--print --mode accept-edits --model m-test -p " "$ih passes --print --mode accept-edits --model -p"
+                ;;
+            codex)
+                expect_eq "$(sed -n '1,18p' "$argv_ih" | tr '\n' ' ')" "-a never exec --ephemeral --sandbox workspace-write --disable multi_agent --disable multi_agent_v2 -c sandbox_workspace_write.network_access=true --add-dir $r_ih_git --add-dir $r_ih_common -m m-test " "$ih passes codex-worker sandbox/git-dir/network flags and -m"
+                ;;
+        esac
+    done
+
+    # Custom --prompt override forwarded verbatim
+    r=$(mk_repo "$case_dir")
+    b=$(mk_bin prompt-ovr "$case_dir")
+    local ovr_argv="$case_dir/argv-ovr"
+    cat >"$b/claude" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >'$ovr_argv'
+bash '$sig' record COMPLETE
+EOF
+    chmod +x "$b/claude"
+    run_dl "$s" "$b" --harness claude --repo "$r" --prompt "CUSTOM_TICK_PROMPT_775" --pace 0 --max-iterations 1
+    expect_eq "$rc" 0 "--prompt override completes cleanly"
+    expect_eq "$(cat "$ovr_argv" | tail -n 1)" "CUSTOM_TICK_PROMPT_775" "--prompt override is passed verbatim"
+
+    # 4f. --max-age causes an expired marker to read as continue (exit 2 at max-iterations 1)
+    r=$(mk_repo "$case_dir")
+    b=$(mk_bin loop-age "$case_dir")
     local r_top r_key r_marker
     r_top="$(cd "$r" && git rev-parse --show-toplevel)"
     r_key="$(printf '%s' "$r_top" | cksum | cut -d' ' -f1)"
@@ -402,9 +520,26 @@ EOF
 
 # ---- 5. Mutation proofs on fail-closed guards --------------------------------
 case_mutants() {
-    local mut_n=0 m_root m_s
+    local mut_n=0 ctrl_s ctrl_fc ctrl_lp saved_f saved_a m_root m_s
+
+    # Self-check: unmutated copy must pass case_fail_closed & case_loop cleanly so
+    # mutants can never appear caught due to stale or shared scratch files.
+    ctrl_s=$(make_tree_copy "$WORK/ctrl-copy")
+    saved_f=$fails
+    saved_a=$asserts
+    case_fails=0
+    case_fail_closed "$ctrl_s" >/dev/null 2>&1
+    ctrl_fc=$case_fails
+    case_fails=0
+    case_loop "$ctrl_s" >/dev/null 2>&1
+    ctrl_lp=$case_fails
+    fails=$saved_f
+    asserts=$saved_a
+    expect_eq "$ctrl_fc" 0 "unmutated copy passes case_fail_closed (0 failures)"
+    expect_eq "$ctrl_lp" 0 "unmutated copy passes case_loop (0 failures)"
+
     run_mut() { # <name> <sed> <case>
-        local name="$1" expr="$2" cs="$3" saved_f saved_a
+        local name="$1" expr="$2" cs="$3" sf sa
         mut_n=$((mut_n + 1))
         m_root="$WORK/mut-$mut_n"
         m_s=$(make_tree_copy "$m_root")
@@ -415,13 +550,13 @@ case_mutants() {
         fi
         mv "${m_s}.new" "$m_s"
         chmod +x "$m_s"
-        saved_f=$fails
-        saved_a=$asserts
+        sf=$fails
+        sa=$asserts
         case_fails=0
         "case_$cs" "$m_s" >/dev/null 2>&1
         local caught=$case_fails
-        fails=$saved_f
-        asserts=$saved_a
+        fails=$sf
+        asserts=$sa
         if [ "$caught" -gt 0 ]; then
             ok "mutant '$name' is caught by case_$cs ($caught assertions)"
         else
@@ -429,6 +564,7 @@ case_mutants() {
         fi
     }
 
+    run_mut "missing SKILL.md guard bypassed" 's/\[ ! -f "\$tick_skill\/SKILL.md" \] || \[ ! -r "\$tick_skill\/SKILL.md" \]/false \&\&/' fail_closed
     run_mut "missing runner guard bypassed" 's/command -v "\$runner_bin" >\/dev\/null 2>&1 ||/false \&\&/' fail_closed
     run_mut "runner non-zero exit ignored" 's/if \[ "\$runner_rc" -ne 0 \]; then/if false; then/' fail_closed
     run_mut "damaged stop-signal loops instead of exiting 3" '/stop signal check failed after tick/{n;s/exit 3/exit 2/;}' fail_closed
