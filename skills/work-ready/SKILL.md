@@ -18,9 +18,10 @@ description: >
 Continuous cross-harness loop wrapper around `sassy-dog:dispatch-ready-tick`.
 
 Each tick of work — checkout ownership, in-flight PR reconciliation, review gates, Ready filtering,
-worker dispatch, 2-tick `STALLED`/`DEGRADED` state, and `loop-stop-signal.sh` recording — lives in
-`dispatch-ready-tick`. This skill owns **harness detection, loop pacing, and loop termination** so
-every harness drains uniformly without a single-tick engine carrying harness-specific loop code.
+worker dispatch, 2-tick `STALLED`/`DEGRADED` state, `loop-stop-signal.sh` recording, and `omp`'s
+terminal `loop command:` diagnostic — lives in `dispatch-ready-tick`. This skill owns **harness
+detection, interactive loop-command generation, loop pacing, and loop termination** so every
+harness drains uniformly without a single-tick engine carrying loop-driver code.
 
 > **Compatibility routing.** Consumer repos keep their shared config at
 > `.claude/sassy-dog/dispatch-ready.md` (formerly `drain-it`). The old `/dispatch-ready` skill was

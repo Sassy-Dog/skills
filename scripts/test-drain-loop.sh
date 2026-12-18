@@ -85,9 +85,9 @@ mk_bin() {
 }
 
 make_tree_copy() {
-    local dst="$1"
+    local dst="$1" src="${2:-$SCRIPT}"
     mkdir -p "$dst/skills/work-ready/scripts" "$dst/skills/dispatch-ready-tick/scripts"
-    cp "$SCRIPT" "$dst/skills/work-ready/scripts/drain-loop.sh"
+    cp "$src" "$dst/skills/work-ready/scripts/drain-loop.sh"
     cp "$REPO_ROOT/$SIG_REL" "$dst/$SIG_REL"
     cp "$TICK_SKILL" "$dst/skills/dispatch-ready-tick/SKILL.md"
     chmod +x "$dst/skills/work-ready/scripts/drain-loop.sh" "$dst/$SIG_REL"
@@ -261,7 +261,7 @@ EOF
     expect_eq "$rc" 3 "missing sibling loop-stop-signal.sh exits 3"
 
     # Missing sibling dispatch-ready-tick/SKILL.md (fail closed before runner or dry-run)
-    no_skill=$(make_tree_copy "$case_dir/no-skill")
+    no_skill=$(make_tree_copy "$case_dir/no-skill" "$s")
     rm -f "$case_dir/no-skill/skills/dispatch-ready-tick/SKILL.md"
     run_dl "$no_skill" "" --harness codex --repo "$r" --dry-run
     expect_eq "$rc" 3 "missing dispatch-ready-tick/SKILL.md exits 3"
@@ -550,6 +550,10 @@ case_mutants() {
         fi
         mv "${m_s}.new" "$m_s"
         chmod +x "$m_s"
+        if ! bash -n "$m_s" >/dev/null 2>&1; then
+            bad "mutant '$name' produced invalid bash syntax"
+            return
+        fi
         sf=$fails
         sa=$asserts
         case_fails=0
@@ -564,7 +568,7 @@ case_mutants() {
         fi
     }
 
-    run_mut "missing SKILL.md guard bypassed" 's/\[ ! -f "\$tick_skill\/SKILL.md" \] || \[ ! -r "\$tick_skill\/SKILL.md" \]/false \&\&/' fail_closed
+    run_mut "missing SKILL.md guard bypassed" 's/\[ ! -f "\$tick_skill\/SKILL.md" \] || \[ ! -r "\$tick_skill\/SKILL.md" \]/false/' fail_closed
     run_mut "missing runner guard bypassed" 's/command -v "\$runner_bin" >\/dev\/null 2>&1 ||/false \&\&/' fail_closed
     run_mut "runner non-zero exit ignored" 's/if \[ "\$runner_rc" -ne 0 \]; then/if false; then/' fail_closed
     run_mut "damaged stop-signal loops instead of exiting 3" '/stop signal check failed after tick/{n;s/exit 3/exit 2/;}' fail_closed

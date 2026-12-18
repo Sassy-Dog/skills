@@ -562,6 +562,7 @@ lacks() {
 has "$skill_flat" 'loop-stop-signal.sh clear' "dispatch-ready-tick SKILL.md carries the clear step"
 has "$skill_flat" 'loop-stop-signal.sh record STATE' "dispatch-ready-tick SKILL.md carries the record step"
 has "$skill_flat" 'loop-stop-signal.sh command' "dispatch-ready-tick SKILL.md carries the command step"
+has "$skill_flat" 'when `record` exited `0`, `Stop signal recorded: <STATE>. A loop started with --until' "dispatch-ready-tick SKILL.md qualifies Stop signal recorded on record exit 0"
 has "$skill_flat" '`record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`' "dispatch-ready-tick SKILL.md names all four terminal states beside record"
 has "$skill_flat" 'A loop started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it' "dispatch-ready-tick SKILL.md warns that a condition-less omp loop cannot be stopped by the tick"
 has "$skill_flat" 'loop command:' "dispatch-ready-tick SKILL.md carries the loop command diagnostic label"

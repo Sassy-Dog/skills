@@ -32,7 +32,8 @@ uniformly across every loop tier while a manual single tick reports `STALLED` im
 **Tick start.** Run §7's `loop-stop-signal.sh clear` step before anything else, so a tick that dies
 early never leaves a previous drain's stop signal behind. A `clear` that exits non-zero is reported
 on the tick report as `stop signal: not cleared — <its line>`, and the tick continues. This skill
-runs one tick and returns; `work-ready` owns loop driving and `loop-stop-signal.sh command`.
+runs one tick and returns; `work-ready` owns loop driving and interactive loop-command generation,
+while §7 owns `omp`'s terminal `loop command:` diagnostic.
 
 ## 1. Repo config
 
@@ -1409,7 +1410,6 @@ then:
 ```bash
 bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh clear
 bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh record STATE
-bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh command
 ```
 
 `record` takes exactly `COMPLETE`, `DEFERRED`, `STALLED` or `DEGRADED`. A `record` that exits
@@ -1419,12 +1419,17 @@ that checkout. Return the terminal report cleanly so the caller (`work-ready`, `
 the operator) acts on it; this tick owns zero loop-driver logic and never schedules or cancels loops
 itself.
 
-On `omp`, also append to the terminal report: `Stop signal recorded: <STATE>. A loop started with
---until '<check>' ends now. A loop started without it cannot be stopped by this tick: type /loop
-to end it; Esc only pauses it, and the next prompt you type becomes the loop body.` and the one
-line `command` prints above, labelled `loop command:` (never assemble a path by hand). `command`
-prints the form with `--pace 20` so an `omp` condition waits under the 30 s default deadline
-without back-to-back ticks.
+On `omp`, run `command` and append to the terminal report: when `record` exited `0`, `Stop signal
+recorded: <STATE>. A loop started with --until '<check>' ends now.`; when `record` exited
+non-zero, keep `stop signal: NOT RECORDED — <its line>` instead; in both cases append `A loop
+started without it cannot be stopped by this tick: type /loop to end it; Esc only pauses it, and
+the next prompt you type becomes the loop body.` and the one line `command` prints, labelled `loop
+command:` (never assemble a path by hand). `command` prints the form with `--pace 20` so an `omp`
+condition waits under the 30 s default deadline without back-to-back ticks:
+
+```bash
+bash ${CLAUDE_PLUGIN_ROOT}/skills/dispatch-ready-tick/scripts/loop-stop-signal.sh command
+```
 
 Safety rails: confirm and record a terminal state ONLY on a terminal state confirmed above. For DEGRADED, a single
 degraded tick, a `healthy` verdict, an `unknown` verdict, a `no verdict` run, a red check, a
