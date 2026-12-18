@@ -1,7 +1,7 @@
 # Isolation confirmation before a parallel dispatch
 
-Both `take-it` and `dispatch-ready` read this file before claims and local mutations on a
-non-Claude harness. dispatch-ready re-derives isolation each tick; unavailable parallel isolation
+Both `take-it` and `dispatch-ready-tick` read this file before claims and local mutations on a
+non-Claude harness. dispatch-ready-tick re-derives isolation each tick; unavailable parallel isolation
 can use the same supervised serial contract as take-it. Parallel workers still require separate
 branches and trees, commit/push capability, no coordinator checkout changes and removable artifacts.
 The underlying parallel contract is in `docs/HARNESS-PORTABILITY.md`.
@@ -202,7 +202,7 @@ first outcome that applies, before claiming anything:
   or worker requiring a private parent. Checkout ownership, a clean/pushed starting checkout,
   and a real supervised foreground runner must be available. Say **serial and not isolated**.
   Apply the synchronous contract below. take-it can complete an independent list one by one;
-  dispatch-ready launches at most one issue total per tick, including §2 recovery and a §2 review round.
+  dispatch-ready-tick launches at most one issue total per tick, including §2 recovery and a §2 review round.
 - **Stop dispatch.** Name the failed isolation setting/probe AND the specific unsafe serial
   prerequisite. No new claim, no invented launch, no dirty-work cleanup and no profile changes.
   A resumed invocation preserves existing claims and work; do not unwind a launched worker's
@@ -263,7 +263,7 @@ worker runs on the operator's configured model whatever tier the dispatch site n
 Pi cannot dispatch any reviewer and does not load `agents/*.md`, so a Pi coordinator can run no
 configured review at either site. Unless `review_agent: skip` is configured, stop before claiming
 with `review unavailable on Pi`: otherwise it would claim, open a PR and always land in the
-`SKIPPED` hold. `dispatch-ready` never runs on Pi: it stops before claiming with
+`SKIPPED` hold. `dispatch-ready-tick` never runs on Pi: it stops before claiming with
 `unattended serial unverified on Pi`, because Pi's bash-tool deadline has not been verified, and an
 unknown deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
 Pi stays attended `take-it` only, until a real run on a configured provider verifies that deadline.
@@ -288,7 +288,7 @@ so the binding always passes `--timeout`. OpenClaw does not load `agents/*.md` (
 repository as a plugin there exposed no `pr-review-orchestrator` or reviewer), so an OpenClaw
 coordinator can run no configured review at either site. Unless `review_agent: skip` is
 configured, stop before claiming with `review unavailable on OpenClaw`: otherwise it would claim,
-open a PR and always land in the `SKIPPED` hold. `dispatch-ready` never runs on OpenClaw: it
+open a PR and always land in the `SKIPPED` hold. `dispatch-ready-tick` never runs on OpenClaw: it
 stops before claiming with `unattended serial unverified on OpenClaw`, because the coordinator's
 `exec` tool deadline has not been observed (the documented `timeoutSeconds: 0` was never run),
 and a deadline that kills the supervisor mid-run leaves the worker unsupervised under `/loop`.
@@ -323,7 +323,7 @@ the guard's longer `--timeout` is the only hard bound. Hermes does not load `age
 has no loader for them and skips a `.claude-plugin` directory as another harness's manifest), so a
 Hermes coordinator can run no configured review at either site. Unless `review_agent: skip` is
 configured, stop before claiming with `review unavailable on Hermes`: otherwise it would claim, open
-a PR and always land in the `SKIPPED` hold. `dispatch-ready` never runs on Hermes: it stops before
+a PR and always land in the `SKIPPED` hold. `dispatch-ready-tick` never runs on Hermes: it stops before
 claiming with `unattended serial unverified on Hermes`, because the coordinator's `terminal` tool
 deadline and background handling were read in its source and never run, and a deadline that kills the
 supervisor mid-run leaves the worker unsupervised under `/loop`. Hermes stays attended `take-it`
@@ -344,7 +344,7 @@ checked), so the "never launch subagents" prompt rule is its only containment.
 
 1. Hold the acquired token. Before each launch confirm `git status --porcelain` is empty;
    never stash, reset or discard work. For a later worker in take-it's list, first verify the
-   previous launch and push as below. dispatch-ready never launches a second issue this tick.
+   previous launch and push as below. dispatch-ready-tick never launches a second issue this tick.
 2. Write a complete self-contained worker prompt to an absolute file in the Git metadata
    directory, outside tracked files. Build it from take-it §5's template: actual repo slug and
    checkout path, default/assigned branch, `{scratch_dir}` (take-it §5's per-agent scratch directory, outside the checkout), issue number/title/body/comments needed for scope,
@@ -432,7 +432,7 @@ checked), so the "never launch subagents" prompt rule is its only containment.
    exit and keep the guard held throughout.
 
    `run` may take `--timeout <seconds>` before `--`; timeout is a retained safety hold, not
-   successful worker completion. dispatch-ready always passes `--timeout 3600`, because an
+   successful worker completion. dispatch-ready-tick always passes `--timeout 3600`, because an
    unattended tick must end; take-it may omit it while an operator attends the run. If the harness returns a running tool handle, await that same
    foreground supervisor's completion, launch nothing else and keep ownership. If it cannot be
    awaited, report unresolved ownership; never substitute a task dispatch.
@@ -503,7 +503,7 @@ checked), so the "never launch subagents" prompt rule is its only containment.
    remote ref and make the next acquisition unverifiable. Preserve every run branch locally
    and remotely until its ownership epoch has been released and archived.
 
-   dispatch-ready defers this tick's new/recovered PR's merge to a later tick. For take-it's
+   dispatch-ready-tick defers this tick's new/recovered PR's merge to a later tick. For take-it's
    existing reviewed-PR merge path, first finish the worker epoch with the release below, then
    immediately acquire a fresh guard before ANY further local mutation or merge. Acquisition
    contention stops this coordinator; never act using the released token. The fresh epoch has
@@ -536,7 +536,7 @@ clone) and tears them down through `manage_subagents(Action: "kill", Conversatio
 
 ### Confirm isolation (`agy`)
 
-Before the first parallel batch of the invocation (and on every `dispatch-ready` tick about to
+Before the first parallel batch of the invocation (and on every `dispatch-ready-tick` tick about to
 dispatch), record the coordinator's baseline values from §2 above (`pwd -P`,
 `git rev-parse --show-toplevel`, `git branch --show-current`, `git rev-parse HEAD`,
 `git status --porcelain`). Then dispatch **one** read-only `self` probe via `invoke_subagent` with
@@ -580,7 +580,7 @@ bash "$PLUGIN_ROOT/skills/pr-shepherd/scripts/checkout-guard.sh" run \
     -p "Read and execute the complete worker instructions in $WORKER_PROMPT."
 ```
 
-Pass `--timeout 3600` before `--` in `dispatch-ready`. Apply the same `verify`, default-branch
+Pass `--timeout 3600` before `--` in `dispatch-ready-tick`. Apply the same `verify`, default-branch
 return, and `release` steps from "Synchronous serial execution" above.
 
 ### Plugin agents and review (`agy`)

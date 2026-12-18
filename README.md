@@ -34,7 +34,7 @@ and ran the bundled read-only `repo-health` tech debt scan. A second run
 loaded `survey-work`, read the fixture's config, and applied its scan scope
 through `repo-health`. A Codex worker started in a separate Git worktree changed
 the fixture in that worktree and left the coordinator checkout clean.
-`take-it` and `dispatch-ready` still need end-to-end Codex orchestration checks.
+`take-it` and `dispatch-ready-tick` still need end-to-end Codex orchestration checks.
 Run the installer's local tests with `python3 scripts/test-codex-skills.py`.
 
 ### Supervised Codex worker
@@ -130,7 +130,7 @@ selected file paths when skills share a name.
 
 ### Antigravity app and CLI
 
-For **full support** (all 23 skills, all 10 PR-review agents (`pr-review-orchestrator` and the 9
+For **full support** (all 24 skills, all 10 PR-review agents (`pr-review-orchestrator` and the 9
 `*-reviewer` agents), and the `PreToolUse` secret guard (`hooks.json`)), load this repository as an
 Antigravity plugin (backed by `.antigravity-plugin/plugin.json`). Antigravity discovers plugin
 agents as real files under their **bare** names (`pr-review-orchestrator`, `security-reviewer`,
@@ -215,7 +215,7 @@ and no model call) and checks each skill's reported path. Pi needs `node` on `PA
 subagent tool, does not load `agents/*.md` and does not run either `hooks.json`, so it runs the
 skills but not the review fan-out or the secret guard. Only attended `take-it` uses Pi's supervised
 serial binding, and it stops before claiming with `review unavailable on Pi` unless `review_agent: skip`
-is configured. `dispatch-ready` stops before claiming with `unattended serial unverified on Pi`.
+is configured. `dispatch-ready-tick` stops before claiming with `unattended serial unverified on Pi` (while `work-ready` maps Pi to Tier 3 `drain-loop.sh`).
 Use the Pi binding only for a trusted checkout and worker prompt: the worker runs unsandboxed `bash` with
 your full environment and no secret guard, against text taken from the issue.
 `send-it` records `review: SKIPPED` and can merge unreviewed. See
@@ -240,8 +240,8 @@ catalog skill to read its path (no login and no model call; about 25 seconds). D
 `hooks.json` is not run. OpenClaw does not load `agents/*.md` or either `hooks.json`, so it runs the
 skills but not the review fan-out or the secret guard. Only attended `take-it` uses OpenClaw's
 supervised serial binding (`openclaw agent exec`), and it stops before claiming with
-`review unavailable on OpenClaw` unless `review_agent: skip` is configured. `dispatch-ready` stops
-before claiming with `unattended serial unverified on OpenClaw`. `send-it` records `review: SKIPPED`
+`review unavailable on OpenClaw` unless `review_agent: skip` is configured. `dispatch-ready-tick` stops
+before claiming with `unattended serial unverified on OpenClaw` (while `work-ready` maps OpenClaw to Tier 3 `drain-loop.sh`). `send-it` records `review: SKIPPED`
 and can merge unreviewed. Use the OpenClaw binding only for a trusted checkout and worker prompt: the
 worker runs with your OpenClaw credentials, the default tool profile, no secret guard and an unobserved
 approval posture, against text taken from the issue, and nothing stops it launching sub-agents. No model call was made in testing, so the worker run itself is
@@ -276,7 +276,7 @@ and fetch Hermes's plugin catalog over HTTPS. Hermes does not load `agents/*.md`
 `hooks.json`, so it runs the skills but not the review fan-out or the secret guard. Only attended
 `take-it` uses Hermes's supervised serial binding (`hermes chat --oneshot`), and it stops before
 claiming with `review unavailable on Hermes` unless `review_agent: skip` is configured.
-`dispatch-ready` stops before claiming with `unattended serial unverified on Hermes`. `send-it`
+`dispatch-ready-tick` stops before claiming with `unattended serial unverified on Hermes` (while `work-ready` maps Hermes to Tier 3 `drain-loop.sh`). `send-it`
 records `review: SKIPPED` and can merge unreviewed. Use the Hermes binding only for a trusted checkout
 and worker prompt: the worker runs with your Hermes profile (its credentials, memory, plugins, MCP
 servers and shell hooks), the default toolsets on the terminal backend you configured (the default,
@@ -325,7 +325,8 @@ checks do not certify live dispatch, merge, or reviewer orchestration.
 | `sassy-dog` | `survey-work` | Prioritized work plate — customer pain, backlog, tech debt, security exposure, dev experience, synthesized next bets (formerly `plate-it`) |
 | `sassy-dog` | `groom-backlog` | Backlog grooming — refine issues until dispatchable, then promote to Ready (formerly `groom-it`, originally `fill-it`) |
 | `sassy-dog` | `take-it` | Parallel issue-shipping — "take #341, #432", one worktree sub-agent per issue |
-| `sassy-dog` | `dispatch-ready` | Loop-driven Ready dispatcher — one idempotent tick per invocation, under `/loop`, with a recorded stop signal for omp (formerly `drain-it`) |
+| `sassy-dog` | `dispatch-ready-tick` | Single-tick Ready dispatcher — one idempotent tick of the drain state machine (`context: looped` or `manual`) + `loop-stop-signal.sh` (split from `dispatch-ready`, formerly `drain-it`) |
+| `sassy-dog` | `work-ready` | Cross-harness continuous backlog drain driver — detects harness and drives `dispatch-ready-tick` across Tier 1 (Claude Code `ScheduleWakeup`/`CronCreate`, `agy` `schedule` + `manage_task`), Tier 2 (`omp` `/loop --until`), and Tier 3 (`drain-loop.sh` for Codex, Pi, OpenClaw, Hermes, or fresh-context drains) |
 | `sassy-dog` | `send-it` | Single-PR end-to-end — worktree audit, freshness gates, pre-flight, doc reconciliation, PR body, watch, merge |
 | `sassy-dog` | `tidy-repo` | Post-shipping git reconciliation — stale branches, worktrees, stashes, untracked noise (formerly `clean-it`) |
 | `sassy-dog` | `github-secrets` | GitHub Actions secrets & variables — scope hierarchy, CLI usage, common mistakes |
@@ -349,16 +350,18 @@ checks do not certify live dispatch, merge, or reviewer orchestration.
 ### Workflow skills + capability skills
 
 The six workflow skills — `survey-work` (prioritized work plate), `groom-backlog` (backlog grooming to
-Ready), `take-it` (parallel issue-shipping: "take #341, #432"), `dispatch-ready` (loop-driven Ready
-dispatcher), `send-it` (single-PR end-to-end), and `tidy-repo` (post-shipping git reconciliation) —
-each have **one** generic implementation, shipped in the plugin. There is no per-repo copy.
+Ready), `take-it` (parallel issue-shipping: "take #341, #432"), `dispatch-ready-tick` (single-tick
+Ready dispatcher, driven in a loop by `work-ready`), `send-it` (single-PR end-to-end), and
+`tidy-repo` (post-shipping git reconciliation) — each have **one** generic implementation,
+shipped in the plugin. There is no per-repo copy.
 
 Per-repo behavior lives in that repo's `.claude/sassy-dog/<skill>.md`: YAML frontmatter for facts
 and toggles, `##` sections for freeform prose that survives refreshes. Each skill inlines its config
 at load time, and treats a missing config as a first-class `NO_CONFIG` state — degrading to a
-conservative mode rather than erroring. `take-it` and `dispatch-ready` are the two exceptions that stop
-instead, because both act unattended and outward-facing (the two dispatch front-ends below stop
-with them).
+conservative mode rather than erroring. `take-it` and `dispatch-ready-tick` are the two workflow
+exceptions that stop instead, because both act unattended and outward-facing (`work-ready` and the
+two `take-it` dispatch front-ends below stop with them, reading shared `dispatch-ready.md` and
+`take-it.md` configs).
 
 Facts that can be derived are never configured: repo slug, default branch, and
 `delete_branch_on_merge` all come from `gh repo view` at runtime, so they cannot drift.
@@ -445,9 +448,10 @@ root with no search in 3 of 3 runs, and a reference-doc command did too in 2 of 
 the `PLUGIN_ROOT` preamble (see [A‴ in the doc](docs/HARNESS-PORTABILITY.md#token-free-paragraph-at-the-shipping-placement-454)).
 It is inert in Claude Code, which was checked once. Row 6 has shipped too
 ([#455](https://github.com/Sassy-Dog/skills/issues/455)): `send-it`, `survey-work`, `groom-backlog`
-and `tidy-repo` explicitly read unexpanded config context. The four `NO_CONFIG` stoppers do not
+and `tidy-repo` explicitly read unexpanded config context. The five `NO_CONFIG` stoppers do not
 carry that paragraph: unchanged `take-it` and `dispatch-ready` read config correctly in 12 omp
-runs, while the two dispatch front-ends were included by inference, not exercised. Those
+runs, while `work-ready` (sharing `dispatch-ready.md`) and the two `take-it` front-ends were
+included by inference, not exercised. Those
 config-only probes did not change support status; they stopped before workflow execution.
 
 The dispatch family's parallel/review/merge flow is not certified on omp: it concentrates
@@ -457,7 +461,7 @@ Parallel dispatch still requires `task.isolation.enabled: true`,
 an isolated probe and an after-batch check. The plugin does not write operator profiles; `setup-config` can offer the three settings in the repo's own `.omp/config.yml`, and it says for every other harness why nothing is configured
 ([per-harness table](skills/setup-config/references/isolation-settings.md#the-per-harness-table)). A configured setting is not runtime-confirmed.
 
-**Disabled isolation no longer means a stalled Ready queue.** `dispatch-ready` can run one
+**Disabled isolation no longer means a stalled Ready queue.** `dispatch-ready-tick` can run one
 eligible independent issue synchronously per tick, including an eligible recovery before its
 capacity stop. It reuses take-it's serial contract and a durable checkout guard acquired
 **before reconciliation**. Actual worker exit and an independently verified pushed tip are
@@ -474,22 +478,19 @@ This is cooperative exclusion, not a sandbox. See [runtime evidence and limits](
 The matrix leaves the full workflow untested rather than treating a serial smoke as proof of
 parallel dispatch, live review or merge behavior.
 
-**A `dispatch-ready` drain on omp ends through a recorded stop signal, not a stop the tick performs.**
-omp's `/loop` re-submits after every yield, so `/loop 5m /dispatch-ready` only bounds the loop's
-duration and nothing in a tick can end it. Every tick records what §7 decided in an untracked
-marker under the checkout's git dir (`skills/dispatch-ready/scripts/loop-stop-signal.sh`), and omp
-stops when its own `--until` condition reads it: `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh"
-check --pace 20' /skill:dispatch-ready`. Ask `/skill:dispatch-ready loop command` for the line with
-the real path; `--pace 20` is the only pacing omp allows, inside its 30 s condition deadline. A
-`/loop` typed without `--until` cannot be stopped by the tick (type `/loop` to end it; Esc only pauses it). Claude
-Code keeps `ScheduleWakeup` and cron; Codex, agy and Pi have no loop driver evidenced, and Pi, OpenClaw
-and Hermes Agent refuse unattended drains before claiming. The per-harness rows are
-[row 11](docs/HARNESS-PORTABILITY.md#11-loop).
+**Cross-harness drain loops (`work-ready` + `dispatch-ready-tick`).** `work-ready` detects the
+active harness (`isolation-confirmation.md` §0) and drives `dispatch-ready-tick` (`context: looped`)
+through one of three tiers:
+
+- **Tier 1 (in-session wakeup / timer):** Claude Code (`ScheduleWakeup` / `CronCreate` / `CronDelete`) and Antigravity CLI (`agy`: `schedule` with `DurationSeconds=300`, `TimerCondition="any"` + `manage_task`, standalone or under `/goal`).
+- **Tier 2 (`omp` `/loop --until`):** `omp`'s `/loop` re-submits after every yield, so every `dispatch-ready-tick` records a confirmed terminal state in an untracked marker under the checkout's git dir (`skills/dispatch-ready-tick/scripts/loop-stop-signal.sh`), and `omp` stops when its `--until` condition reads it: `/loop --until 'bash "<skill dir>/scripts/loop-stop-signal.sh" check --pace 20' /skill:dispatch-ready-tick`. Ask `/skill:work-ready loop command` for the line with the real path; `--pace 20` keeps `check` inside `omp`'s 30 s condition deadline.
+- **Tier 3 (external CLI runner):** `skills/work-ready/scripts/drain-loop.sh` drives one fresh headless `dispatch-ready-tick` per iteration for Codex, Pi, OpenClaw, Hermes (or optional fresh-context drains on Claude Code, `omp`, or `agy`), polling `loop-stop-signal.sh check` until terminal exit 0 (Pi, OpenClaw, and Hermes remain gated inside `dispatch-ready-tick` §5 by `unattended serial unverified` until their coordinator tool deadlines are runtime-verified). Per-harness rows are in [row 11](docs/HARNESS-PORTABILITY.md#11-loop).
 
 | Skill | Family | Claude Code | omp | Inventory rows |
 |-------|--------|-------------|-----|----------------|
 | `take-it` | Dispatch | expected | not supported | 1, 3, 4, 5, 6, 7, 13 |
-| `dispatch-ready` | Dispatch | expected | untested | 1, 3, 4, 5, 6, 7, 11 |
+| `dispatch-ready-tick` | Dispatch | expected | untested | 1, 3, 4, 5, 6, 7, 11 |
+| `work-ready` | Dispatch | expected | untested | 4, 5, 6, 7, 11 |
 | `send-it` | Dispatch | expected | not supported | 1, 4, 5, 6, 7, 13 |
 | `assess-it` | Dispatch | expected | not supported | 1, 2, 5 |
 | `work-recommendations` | Dispatch | expected | not supported | 4, 5, 6, 7, 13 |
@@ -621,7 +622,7 @@ and an absent PR or spent reservation alone never labels a still-working agent t
 **However the gate is sited, the report is *returned*** — it is the reviewing agent's final text,
 never a message sent to a session it would first have to address, because an address is the thing a
 reviewer cannot reliably resolve. The dispatching side of that rule is carried by all three shipping
-paths — `send-it`, `take-it` and `dispatch-ready` — since one living only in `send-it` never runs
+paths — `send-it`, `take-it` and `dispatch-ready-tick` — since one living only in `send-it` never runs
 for the two that carry most of the PR volume: read the returned report yourself, never block while a
 review you dispatched is outstanding, and treat a dispatch that came back with nothing as its own
 outcome —
@@ -631,7 +632,7 @@ review: NO REPORT — <agent> dispatched, no report returned (lint/type/test onl
 ```
 
 — never as the SKIPPED line above, which says no agent ran at all. In the two **dispatching** paths
-(`take-it`, `dispatch-ready`) a PR whose review reached nobody is additionally **held** rather than
+(`take-it`, `dispatch-ready-tick`) a PR whose review reached nobody is additionally **held** rather than
 merged, on either `review_site:`. The discriminator is **unattended merging**, not whether a PR
 exists yet: those two go on to merge with nobody reading along, so a lost report there becomes an
 unreviewed merge. `send-it` hands its run back to the person who started it, who is reading the
@@ -650,7 +651,7 @@ specialists during aggregation. This does not change audit mode, custom reviewer
 That batch plus aggregation consumes the same single recovery allowance, not one per surface.
 A control object alone, failed aggregation or still-missing required surface is **NO REPORT**,
 with causes and any partial report retained — never SKIPPED or clean. `take-it` and
-`dispatch-ready` hold the PR and use their existing second-failure path once recovery is spent
+`dispatch-ready-tick` hold the PR and use their existing second-failure path once recovery is spent
 (review findings do not draw on this allowance).
 `send-it` records the degraded outcome and continues its operator-facing flow; its one automatic
 recovery does not limit an explicit operator-directed repair.
@@ -746,7 +747,7 @@ jq -r --arg p "$PWD" '
 ' ~/.claude/plugins/installed_plugins.json
 ```
 
-A `project` row wins for sessions in that project; the `user` row is the answer when there is no project row. Do not assume a worktree has no project row — most do, written when a session first runs there, which is where `take-it` and `dispatch-ready` do nearly all of this repo's work. That row cannot be fixed with `plugin update` (run inside a linked worktree it resolves to the main checkout's row): delete it, or let `update-plugin-everywhere.sh --apply` prune it, and the next open re-takes a current snapshot. Read the filter's output rather than predicting it. **Keep both the `installPath` and the `scope`** — the path is what you compare in step 3, and the scope is what you must pass when you fix it. The two are routinely at *different* versions — `2026.8.100` user against `2026.8.94` project on the machine measured — so picking the wrong one silently checks a copy you are not running. Ignore `gitCommitSha` in that file: it records the commit the *marketplace* was added at, is not refreshed by a plugin update, and was 101 commits behind on the machine measured.
+A `project` row wins for sessions in that project; the `user` row is the answer when there is no project row. Do not assume a worktree has no project row — most do, written when a session first runs there, which is where `take-it` and `dispatch-ready-tick` do nearly all of this repo's work. That row cannot be fixed with `plugin update` (run inside a linked worktree it resolves to the main checkout's row): delete it, or let `update-plugin-everywhere.sh --apply` prune it, and the next open re-takes a current snapshot. Read the filter's output rather than predicting it. **Keep both the `installPath` and the `scope`** — the path is what you compare in step 3, and the scope is what you must pass when you fix it. The two are routinely at *different* versions — `2026.8.100` user against `2026.8.94` project on the machine measured — so picking the wrong one silently checks a copy you are not running. Ignore `gitCommitSha` in that file: it records the commit the *marketplace* was added at, is not refreshed by a plugin update, and was 101 commits behind on the machine measured.
 
 **2. Refresh the marketplace clone**, so that what you compare against is current:
 

@@ -31,7 +31,7 @@
 #     -> skills (issue #71), and the GitHub repo ai-agent-skills -> skills
 #     (issue #72).
 #   The collection-scope naming sweep dropped -it: plate-it -> survey-work,
-#     groom-it -> groom-backlog (nee fill-it), drain-it -> dispatch-ready,
+#     groom-it -> groom-backlog (nee fill-it), drain-it -> dispatch-ready (now dispatch-ready-tick + work-ready),
 #     clean-it -> tidy-repo.
 #   The model tiers (issue #668): astra -> S-Tier, sol -> A-Tier, terra ->
 #     B-Tier, luna -> C-Tier. These four are ordinary words (sol is a prefix of
@@ -207,7 +207,8 @@ legacy_allow() {
         drain-it)
             ALLOW=(
                 'README.md'
-                'skills/dispatch-ready/SKILL.md'
+                'skills/dispatch-ready-tick/SKILL.md'
+                'skills/work-ready/SKILL.md'
                 'skills/setup-config/SKILL.md'
                 'skills/setup-config/references/migrate-mode.md'
                 'skills/setup-config/references/update-mode.md'

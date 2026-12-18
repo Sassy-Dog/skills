@@ -116,7 +116,7 @@ filter and the claim, and a hold it reports is carried into §6 as HOLD.
 
 **The held-PR check runs on every `pr:#N` before it is SHEPHERD.** `pr-shepherd` merges on
 green + `MERGEABLE` + `CLEAN` and has no review-outcome gate; the hold that `take-it` and
-`dispatch-ready` place on a PR with a Blocking finding (which they work in uncapped review rounds,
+`dispatch-ready-tick` place on a PR with a Blocking finding (which they work in uncapped review rounds,
 settled by an arbitration verdict) or `review: NO REPORT` lives only in their coordinator never
 handing it over. So read
 `gh api repos/<owner>/<name>/pulls/<N> --jq '{title, author: .user.login, author_association, fork: ((.head.repo.full_name // "") != .base.repo.full_name)}'`

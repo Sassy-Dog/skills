@@ -19,9 +19,9 @@ also label the options in decision prompts and in take-it attempt records.
 
 | Tier | Rank | Used for |
 | --- | --- | --- |
-| `S-Tier` | 1 | review-finding arbitration (`take-it` §6, `dispatch-ready` §2): `deep` for a disputed or persistent finding, `light` for the scheduled check-in every third round |
+| `S-Tier` | 1 | review-finding arbitration (`take-it` §6, `dispatch-ready-tick` §2): `deep` for a disputed or persistent finding, `light` for the scheduled check-in every third round |
 | `A-Tier` | 2 | the resolved review agent (`review_agent:`, by default `pr-review-orchestrator`): the integration pass and the Blocking-vs-Nits judgement |
-| `B-Tier` | 3 | implementation workers (`take-it`, `dispatch-ready`); the nine `*-reviewer` agents in both review modes; `assess-it`'s refute-pass skeptics; `whats-on-fire`'s org-sweep subagents |
+| `B-Tier` | 3 | implementation workers (`take-it`, `dispatch-ready-tick`); the nine `*-reviewer` agents in both review modes; `assess-it`'s refute-pass skeptics; `whats-on-fire`'s org-sweep subagents |
 | `C-Tier` | 4 | reserved — nothing dispatches here today |
 
 Rank 1 is the strongest. History: these were named `astra`, `sol`, `terra` and `luna` until
@@ -201,7 +201,7 @@ Agent tool, `isolation: "worktree"`, the Skill tool, and `${CLAUDE_PLUGIN_ROOT}`
 runs these skills still has to supply those mechanics. [`HARNESS-PORTABILITY.md`](HARNESS-PORTABILITY.md)
 inventories them, records omp's documented equivalent for each, and sets out the options.
 
-The coordinator itself is not tiered. `take-it` and `dispatch-ready` coordinate from whatever session
+The coordinator itself is not tiered. `take-it` and `dispatch-ready-tick` coordinate from whatever session
 invoked them, and only the agents they dispatch carry a tier.
 
 ## Adding a harness

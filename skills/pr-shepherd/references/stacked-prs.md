@@ -2,7 +2,7 @@
 
 GitHub shipped stacked PRs to public preview on 2026-07-30. A stack is a chain of PRs where the bottom targets the trunk and each layer above targets the branch of the layer below. Layers merge **bottom-up**; when a lower one lands, GitHub keeps the upper ones open and retargets them.
 
-Everything here is **read-and-gate only**. This skill never creates, extends, or dissolves a stack — the dispatchers (`take-it`, `dispatch-ready`) own creation, gated behind their `stacked_prs:` config.
+Everything here is **read-and-gate only**. This skill never creates, extends, or dissolves a stack — the dispatchers (`take-it`, `dispatch-ready-tick`) own creation, gated behind their `stacked_prs:` config.
 
 > **Path resolution.** `${CLAUDE_PLUGIN_ROOT}` is substituted into `SKILL.md` at load time only — **not** into this file (reference docs are read raw), and it is **not** an environment variable in the shell. Before running anything below, set `PLUGIN_ROOT` to the plugin root's absolute path: where it comes from depends on the harness. On Claude Code the invoking `SKILL.md`'s command lines carry the root already substituted; on a harness that leaves the plugin-root placeholder unexpanded (omp), use the root that `SKILL.md`'s **Plugin root.** paragraph resolves, which is the `[Skill file: ...]` or `[Skill directory: ...]` path cut at `/skills/<skill-name>`. Do not search for it. Every command below quotes `"$PLUGIN_ROOT/..."`, so an unset value fails loudly with a 127 rather than resolving against `/`.
 

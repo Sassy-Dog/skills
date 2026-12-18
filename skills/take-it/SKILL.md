@@ -180,9 +180,9 @@ unlabelled issue produces and proceeds. **Read the exit status, not the output.*
 output, while the alternative is claiming an issue for a checkout that may not be able to do
 it — #322's originating bug, reached through a failure instead of a parse. Never read a non-zero exit as `[]`.
 
-Where a `queue-snapshot.sh` bucket read already covers the issue — `dispatch-ready` §5 dispatches
+Where a `queue-snapshot.sh` bucket read already covers the issue — `dispatch-ready-tick` §5 dispatches
 through these mechanics, and its own Site filter has run first — reuse that `sites` instead. **Do
-not make the bucket read the only source here**, the way `dispatch-ready` §4 can: the buckets are
+not make the bucket read the only source here**, the way `dispatch-ready-tick` §4 can: the buckets are
 label-scoped (`ready`, `in-progress`, `blocked`), §3 above already skips the latter two, and
 `take #N` on an issue nobody promoted to Ready is the ordinary invocation of this skill — so a
 bucket-only read would leave the commonest path through take-it unfiltered, which is the hole this
@@ -354,7 +354,7 @@ fails, return `terminal_record=unconfirmed` with the write error; never claim th
 
 Both coordinators consume this handoff **by claimed issue, before filtering to open PRs**.
 `take-it` consumes the actual returned failure immediately, and reconciles durable records for
-its resumed batch; `dispatch-ready` reads them on every tick. Authenticate the API authors of
+its resumed batch; `dispatch-ready-tick` reads them on every tick. Authenticate the API authors of
 the attempt, reservation and terminal records using the rules above, parse whole JSON bodies
 (not matching text inside prose), and require repo/issue/branch/active `attempt_id` to agree.
 An older attempt's terminal record cannot demote a newer active attempt. Missing PR, spent
@@ -376,7 +376,7 @@ also fails, report the storage failure and retain the issue as unresolved/in-fli
 Embed this subsection verbatim in each cold worker prompt; do not leave its producer contract
 behind in coordinator-only context.
 
-**Per-agent scratch directory (the one home of this rule; `dispatch-ready`, `send-it` §5 and every variant below point here).**
+**Per-agent scratch directory (the one home of this rule; `dispatch-ready-tick`, `send-it` §5 and every variant below point here).**
 Workers in one batch share one scratch space (on Claude Code, the session scratchpad), and a worker
 left to choose its own file names chooses the same generic ones (`pr-body.md`, `commit-msg.txt`) as
 its siblings. One then overwrites another's file, and a PR body written for one issue is posted on
@@ -551,12 +551,12 @@ passes absolute paths to `gh pr create --body-file` and `git commit -F`.
 
 ### Serial variant (ONLY when §5's isolation confirmation chose serial mode)
 
-Shared by take-it and dispatch-ready; never sent on Claude Code or the confirmed parallel path.
+Shared by take-it and dispatch-ready-tick; never sent on Claude Code or the confirmed parallel path.
 It substitutes step 1 of the template only in serial mode. A serial worker shares the
 coordinator's checkout, so it must not assume a private worktree. Use the isolation reference's
 **Synchronous serial execution** contract, not a background Agent or task call. Record
 `{issue, pr, branch}` for each in the batch manifest (there is no `worktreePath`). take-it may
-continue its independent list only after verified completion and push checks; dispatch-ready
+continue its independent list only after verified completion and push checks; dispatch-ready-tick
 launches at most one issue total per tick, including recovery.
 
 > **Serial-variant step 1.** You share the coordinator's checkout; there is no private worktree.
@@ -664,7 +664,7 @@ same shared allowance: if the implementing agent already spent it, take the exis
 `blocked` path immediately, not another retry. Review findings are not among them: they run the
 uncapped rounds of **Review rounds and arbitration** below. Persist any coordinator recovery before
 dispatch and update the PR body plus issue comment with its outcome and `recovery_used`; a later
-dispatch-ready tick must read the same decision.
+dispatch-ready-tick must read the same decision.
 
 **Closing-line check, before any PR is handed to `sassy-dog:pr-shepherd`, on EITHER site (#760).** A
 sub-agent that wrote its PR body to a scratch file another agent also wrote can open or edit a PR
@@ -679,7 +679,7 @@ unknown is not verified.
 **Before handing anything onward, on EITHER site: a sub-agent whose RESULT line reported
 `review=no-report` OR `review=skipped` is held, never merged.** Both, and for one reason — each
 PR lacks a complete reported review — so they are held identically; the sibling rule in
-`dispatch-ready` §2 withholds the same two (and splits `deferred` by site exactly as below), and a path that held only one of them would reach the
+`dispatch-ready-tick` §2 withholds the same two (and splits `deferred` by site exactly as below), and a path that held only one of them would reach the
 opposite conclusion about the very same sub-agent's output. This sits ABOVE the coordinator-only
 subsection deliberately: under `review_site: agent` that subsection does not run at
 all, so a rule stated inside it would leave the agent site merging PRs whose review reached
@@ -695,7 +695,7 @@ the ONLY configuration whose every run legitimately reports `review=skipped`, so
 redispatched, then `blocked`. §1 already resolves the agent once per invocation, so it knows which
 case this is: when the repo configured the explicit opt-out, `skipped` is the expected outcome and
 holds nothing. **Every OTHER `skipped`** — the agent did not exist, the plugin did not load, the
-dispatch errored — is a review nobody ran, and is held. `dispatch-ready` §2 draws the same line for
+dispatch errored — is a review nobody ran, and is held. `dispatch-ready-tick` §2 draws the same line for
 the same reason.
 
 **`review=deferred` is legitimate on exactly one site.** Under `review_site: coordinator` it is the
@@ -728,7 +728,7 @@ re-review.
 **An exit `27` whose stdout carries `EJECTED — <cause>` is a hold, not a failure to fix, on EITHER site (#718).** What a coordinator does and does not do is
 `pr-shepherd`'s `EJECTED` paragraph, the one home.
 
-### Review rounds and arbitration (the one definition; `dispatch-ready` and `send-it` point here)
+### Review rounds and arbitration (the one definition; `dispatch-ready-tick` and `send-it` point here)
 
 **A Blocking review finding has no retry cap, on either `review_site`.** The coordinator keeps going
 — a fix round, then a delta review of the new head — until the review of the current head returns
@@ -766,7 +766,7 @@ refreshes it.
    update first (a new comment of the same kind and `round`, with `disputed` set to its reason),
    then returns `RESULT: issue=<N> pr=<N|none> branch=<name> status=dispute attempt_id=<id>
    round=<n> note=<file and claim — why>`. A coordinator holding that return writes the same update
-   itself when the worker did not. A `dispatch-ready` tick reads no RESULT lines: it reads the
+   itself when the worker did not. A `dispatch-ready-tick` reads no RESULT lines: it reads the
    record's `disputed`, and a dispute is the trigger it acts on. Before a PR exists the dispute
    arbitrates on the worker's branch: the issue stays in flight and claimed, and an arbitration
    record or a hold record is what a later tick finds, so no dispute is an issue claimed with
@@ -954,7 +954,7 @@ Then:
   (review_agent: skip)` on the next line, and record that as the PR's outcome. Say once in the §7
   report that review was opted out. Without this carve-out the bullet below holds every PR under the
   documented opt-out, the blanket merge freeze the either-site carve-out above exists to prevent.
-  `dispatch-ready` §2 draws the same line.
+  `dispatch-ready-tick` §2 draws the same line.
 - **No agent resolved, or the dispatch failed** (anything other than that explicit opt-out) → print
   `review: SKIPPED — no review_agent resolved (lint/type/test only)` and name which of the two it
   was (the cause, never the opt-out). Never merge on a review that was never reported.
@@ -962,7 +962,7 @@ Then:
 **Nit roll-in (this site only; at most ONE per PR; outside the recovery budget).** It runs once the
 review of the current head returned no Blocking finding and at least one nit, before the PR goes to
 `sassy-dog:pr-shepherd`. It never runs under `review_agent: skip` or `review_site: agent`, and
-`send-it` is unchanged: on both of those, nits already roll in before the PR opens. `dispatch-ready` §2
+`send-it` is unchanged: on both of those, nits already roll in before the PR opens. `dispatch-ready-tick` §2
 runs this same step and points here for its definition.
 
 1. **Rank every nit by impact and probability, then sort it into exactly one bin**, and record each
@@ -1058,10 +1058,10 @@ runs this same step and points here for its definition.
    known, or (c) 30 minutes have passed since `sent_at`. Record `roll-in skipped: <cause>` in the PR
    body and hand the PR off on the main review's result, bound to `reviewed_head` as the next
    paragraph says. The cap stays spent. This coordinator reads the worker's return, so (a) or (b)
-   fires at once; (c) is the bound a `dispatch-ready` tick uses. The resumed worker is not stopped by
+   fires at once; (c) is the bound a `dispatch-ready-tick` uses. The resumed worker is not stopped by
    this release, which is why the hand-off is bound to the commit.
 
-**Bind the merge to the reviewed head (the one definition; `dispatch-ready` points here).** When a
+**Bind the merge to the reviewed head (the one definition; `dispatch-ready-tick` points here).** When a
 review actually ran on this site, pass the commit it covered to `merge-shepherd.sh` as
 `--expected-head <full commit id>`, so a push that lands after the review is refused instead of
 merged unreviewed. That commit is the head the main review covered; after a roll-in, the head the
@@ -1083,15 +1083,15 @@ bound hand-off once (exit `11` already means re-run). When a human is needed, an
 is `pr-shepherd`'s `--expected-head` paragraph, the one home of that rule. Then report it by name
 and hold the PR; do not demote and do not count it as a re-review.
 
-**Cap on head-moved re-reviews (the one definition; `dispatch-ready` points here).** At most **two**
+**Cap on head-moved re-reviews (the one definition; `dispatch-ready-tick` points here).** At most **two**
 re-reviews per attempt are spent on exit `25`: a busy default branch can otherwise keep a `--direct`
 PR behind forever (each pass updates the branch, the update is a merge commit so the Delta base rule
 sends it to a full `A-Tier` review, and the base moves again). Count each exit `25` that sends a PR
 back to review as `head_moved_reviews`, kept beside that PR's reviewed head; where that record is
-durable (`dispatch-ready`'s verified per-attempt record) it is read back author-checked and bound to
+durable (`dispatch-ready-tick`'s verified per-attempt record) it is read back author-checked and bound to
 the active `attempt_id`. A third exit `25` holds the PR with **no further review**, and the report names the
 cause: `head kept moving after review`. The hold spends no recovery and writes no reservation. It
-splits by coordinator: `take-it` only holds the PR, and the hold ends with the batch; `dispatch-ready`
+splits by coordinator: `take-it` only holds the PR, and the hold ends with the batch; `dispatch-ready-tick`
 demotes the issue and later resumes it as its **Open PRs from those branches** bullet and
 not-yet-reviewed bullet define (demotion, confirmation, resume and the durable count's reset all
 live there). The operator updates or rebases the branch by hand and re-runs, and a head the operator

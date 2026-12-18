@@ -198,7 +198,7 @@ name:
 A middle-vintage repo (config era, pre-rename) is update mode's case, not migrate mode's: the
 rename step in `update-mode.md` performs the `git mv`, prose carried verbatim. A repo with no
 legacy artifact for a skill gets no config file for it, which is correct — the generic skills run
-fine on `NO_CONFIG` (dispatch-ready and take-it stop, by design).
+fine on `NO_CONFIG` (`dispatch-ready-tick`, `work-ready`, and `take-it` stop, by design).
 
 Mention every rename in the preview. `/plate-it`, `/fill-it`, `/drain-it`, and `/clean-it` will
 stop appearing as such, and that surprises people — the legacy trigger *phrases* still resolve to

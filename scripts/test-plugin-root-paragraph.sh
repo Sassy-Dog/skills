@@ -48,12 +48,12 @@
 #
 # Accepted limit: placement is keyed on the first FENCED command that uses the token
 # (or, for a file with no fenced use, the block holding the first use). A prose
-# load of a token path that precedes that fence is not covered. `dispatch-ready`
+# load of a token path that precedes that fence is not covered. `dispatch-ready-tick`
 # section 2 is the known case; `send-it` is the prose-anchored exception the
 # gate does handle.
 #
 # Neighbouring pins: the paragraph is a new block in `skills/assess-it/SKILL.md`
-# and in `skills/dispatch-ready/SKILL.md` §4, whose paragraph inventories
+# and in `skills/dispatch-ready-tick/SKILL.md` §4, whose paragraph inventories
 # `test-audit-lost-reviewer.sh` and `test-drain-terminal-states.sh` pin on
 # purpose. Both canon tables carry it (as `skill#b22` and in `sec4_openers`);
 # a new paragraph in either file is a deliberate edit to those tables too.

@@ -211,7 +211,7 @@ plus `sassy-dog:github-issues` stale-issue detection.
 **Run the resolver rather than re-deriving its rules** — a paraphrase forks them, which is the
 failure [#341](https://github.com/Sassy-Dog/skills/issues/341) measured when one dropped
 the `strip()`. This backlog read is not a `queue-snapshot.sh` bucket (those are label-scoped to
-`ready`/`in-progress`/`blocked`), so it takes the same emitter `take-it` and `dispatch-ready`'s
+`ready`/`in-progress`/`blocked`), so it takes the same emitter `take-it` and `dispatch-ready-tick`'s
 `board:` path do, which runs no `gh` and touches no network. **Feed it the labels this step's own
 pull already returned** — both forms above carry them, and a re-fetch would cost one API call per
 issue and read a tree that has moved since the pull:

@@ -4,7 +4,7 @@
 #
 # Why this exists: `skills/github-issues/scripts/board-snapshot.sh` reads ONLY
 # the environment variables PROJECT_NUMBER and OWNER. It parses no flags. Three
-# SKILL.md snippets (dispatch-ready, groom-backlog, survey-work) were written as
+# SKILL.md snippets (dispatch-ready-tick, groom-backlog, survey-work) were written as
 # `board-snapshot.sh --number <n> --owner <o>`; with the variables unset the
 # script prints its usage line and exits 64, ignoring the flags. Each snippet
 # captures that output in `BOARD_SNAPSHOT=$(…)`, so the snapshot was empty,

@@ -1,7 +1,7 @@
 <!--
 CONFIG TEMPLATE: dispatch-ready — see survey-work.config.md header for render rules.
-dispatch-ready STOPS on NO_CONFIG (it dispatches and merges unattended), so this file
-is required for any repo that runs it.
+Both dispatch-ready-tick and work-ready read this file and STOP on NO_CONFIG (unattended dispatch and merge), so it
+is required for any repo that runs them.
 review_site uses the resolved Phase 1 choice (including an override), never an optional omission;
 on refresh carry the chosen value forward. Site/stack slots below require the existing interview
 consent; claim_label renders only when applicable (config-contract.md inventory).
