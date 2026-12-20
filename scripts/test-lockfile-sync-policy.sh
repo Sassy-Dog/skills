@@ -1277,7 +1277,7 @@ mutate "pod: upload tolerates a missing patch" "if-no-files-found: error" 'if-no
 mutate_perl "pod: pod install in the token job" "job 2 (the token job) runs a package manager" 's/(      - name: Require the app credentials\n)/      - name: Interloper\n        run: pod install --repo-update\n\n$1/'
 mutate_perl "pod: flutter pub get in the token job" "job 2 (the token job) runs a package manager" 's/(      - name: Require the app credentials\n)/      - name: Interloper\n        run: cd x \&\& flutter pub get\n\n$1/'
 mutate_perl "pod: bundler in the token job" "job 2 (the token job) runs a package manager" 's/(      - name: Require the app credentials\n)/      - name: Interloper\n        run: bundle exec pod install\n\n$1/'
-mutate_perl "pod: the Flutter action in the token job" "job 2 (the token job) runs a package manager" "s/(${J2})(      - uses: actions\\/download-artifact)/\$1      - uses: subosito\\/flutter-action\\\@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0\n\n\$2/s"
+mutate_perl "pod: the Flutter action in the token job" "job 2 (the token job) runs a package manager" "s{(      - uses: subosito/flutter-action@[^\n]+)(.*?${J2})(      - uses: actions/download-artifact)}{\$1\$2\$1\n\n\$3}s"
 
 # 6. validate before the mint
 VALIDATE_BLOCK='(      \# Every rule here is about the patch.*?\n\n)'
@@ -1346,7 +1346,7 @@ mutate "pod: push forced outright" "the push is not leased to the head SHA" '--f
 
 # Flutter
 mutate "pod: Flutter action removed" "expected exactly one flutter-action use" 'subosito/flutter-action@' 'subosito/setup-flutter@'
-mutate "pod: Flutter action unpinned" "the flutter-action use is not pinned to a 40-hex SHA" 'subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0' 'subosito/flutter-action@v2'
+mutate_perl "pod: Flutter action unpinned" "the flutter-action use is not pinned to a 40-hex SHA" 's{(subosito/flutter-action\@)[0-9a-f]{40}}{${1}v2}'
 mutate "pod: Flutter taken from the image" "flutter-action does not take the repo's pin" 'flutter-version: ${{ env.FLUTTER_VERSION }}' 'flutter-version: stable'
 mutate "pod: Flutter pin not a render fact" "FLUTTER_VERSION is not bound to the {{FLUTTER_VERSION}} fact" "FLUTTER_VERSION: '{{FLUTTER_VERSION}}'" "FLUTTER_VERSION: '3.35.1'"
 
