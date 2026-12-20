@@ -176,7 +176,7 @@ mutate() {
 }
 
 mutate "workflow SHA bumped alone" "pin differs from the workflow" wf 's/(create-github-app-token@)[0-9a-f]{40}/${1}0000000000000000000000000000000000000000/'
-mutate "workflow comment lags" "pin differs from the workflow" wf 's/# v2\.23\.0/# v2.21.0/'
+mutate "workflow comment lags" "pin differs from the workflow" wf 's{(subosito/flutter-action\@[0-9a-f]{40} # )v[0-9.]+}{${1}v0.0.0}'
 mutate "template downgraded" "pin differs from the workflow" tpl 's/(oven-sh\/setup-bun@)[0-9a-f]{40} # v2\.2\.0/${1}1111111111111111111111111111111111111111 # v2.1.0/'
 mutate "template action missing from workflow" "is missing from the workflow" wf 's/[^\n]*dependabot\/fetch-metadata[^\n]*\n//'
 mutate "stale workflow entry" "is used by no template" wf 's/(      - uses: actions\/checkout[^\n]*\n)/$1      - uses: example\/unused\@2222222222222222222222222222222222222222 # v1.0.0\n/'
