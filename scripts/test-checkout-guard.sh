@@ -41,6 +41,12 @@
 #                worker; a verified normal completion releases rather than
 #                deadlocking the drain.
 #
+# The sibling live-agents.py fixture (#780) runs the read-only inventory against
+# scratch Git and synthetic local listings. It checks path scope, verified self,
+# ambiguous hints and sleeping agents, privacy, missing/broken/partial inputs and
+# timeouts. It cannot verify a real multiplexer's version, a peer's intentions,
+# a model's turn-taking, or the absence of agents outside the observed sources.
+#
 # WHAT THIS GATE IS NOT. It reads no SKILL.md and no prose, so it cannot notice a
 # dispatcher that stops calling the guard, a Serial variant that regained
 # `git stash`, or §7 wording that re-licenses a forever-tick. Those are pinned by
@@ -67,4 +73,5 @@ command -v python3 >/dev/null 2>&1 || {
     exit 1
 }
 export PYTHONDONTWRITEBYTECODE=1
+python3 -B "$ROOT/scripts/fixtures/live-agents.py" -v
 exec python3 -B "$ROOT/scripts/fixtures/checkout-guard.py" -v

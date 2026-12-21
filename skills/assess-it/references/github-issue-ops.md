@@ -25,7 +25,7 @@ gh issue comment <N> --repo "$REPO" \
 
 ## 2. Labels — delegated to the taxonomy's owner (this file defines none)
 
-The engineering-dimension + severity taxonomy has exactly **one** home: `scripts/align-labels.sh` at the plugin root. Run it against the target repo; never transcribe its table here.
+The engineering-dimension + severity taxonomy has exactly **one** home: `scripts/align-labels.sh` at the plugin root. Use Phase 4's coordinated pass against the target repo, not a second write. A pending turn pauses filing; it is not an alignment failure. Never transcribe the table here.
 
 This file used to carry its own `ensure_label` copy. It froze at the pre-#158 colours, so four labels drifted (`epic`, `security`, `tech-debt`, `infra`) and `infra` ended up wearing `tech-debt`'s colour — a collision **created by a change to the canonical table, in a copy that table did not know existed** (issue #167). The copy was the defect; a re-transcription with today's hexes would simply restart the clock.
 

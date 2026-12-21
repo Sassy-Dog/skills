@@ -118,6 +118,14 @@ Untracked files (`??`) are the highest-risk class: invisible to `git diff`, easy
 proceed until `git status --short` is empty OR every entry has a confirmed disposition. "I'll just
 stage the file I changed" is the failure mode this step exists to prevent.
 
+**Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/send-it`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
+
+**Shared writes.** Check project instructions and configured commands before running them. At
+each shared or human-applied Terraform apply, shared lock change or bulk label/board write,
+first follow `${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md`: run the probe,
+name peers and hold the action and dependent shipping steps for agreement. This applies through
+post-merge work too. Never skip a required gate or run a human-only step yourself.
+
 ## 3. Freshness gates
 
 Run each gate **only if** the matching config block is present. That covers exactly two gates —
@@ -208,8 +216,6 @@ that are not this skill, and a check written in two places drifts into a check i
 On harnesses that expose plugin agents under bare names (`omp`, `agy`), resolve
 `sassy-dog:pr-review-orchestrator` as `pr-review-orchestrator` (and on `agy`, load this repo as
 a plugin (`plugins.json` registration or `agy plugin install`) so `agents/*.md` load as real files).
-
-**Plugin root.** If the plugin-root placeholder in the command below reaches you unexpanded, do not run it and do not search for the script. Take the path in the `[Skill file: ...]` or `[Skill directory: ...]` line at the top of this skill and cut it at `/skills/send-it`: what comes before the cut is the plugin root. Write that absolute root into the command in place of the placeholder, then run it.
 
 **Shipped orchestrator only — load the Parent recovery protocol** from
 `${CLAUDE_PLUGIN_ROOT}/agents/pr-review-orchestrator.md` (Step 3) before dispatch, and pass that

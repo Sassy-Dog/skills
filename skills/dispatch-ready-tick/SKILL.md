@@ -131,7 +131,12 @@ Initialize this tick's serial-worker count to zero; §2 recovery and §5 initial
 that same one-worker quota. Release ownership by that contract on every normal exit, including
 §3's capacity exit and a §7 unverified tick, only after all local work; failed release retains a visible safety hold.
 
-Find work this loop already started.
+Find work this loop already started. **Shared writes (§§2, 5):** after checkout ownership, before
+any bulk label/board reconciliation, shared lock change or shared or human-applied Terraform
+apply (including project steps), follow `${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md`.
+Run the probe, name peers and hold affected actions and dependent hand-offs for agreement. Report
+in §6 without waiting, demoting or spending recovery. Keep reconciling independent work; the
+roster alone neither establishes ownership nor proves a §7 terminal state.
 
 **Reconcile the shared recovery allowance before any review or redispatch.** Read each PR body
 and its issue's durable attempt comments, carrying `recovery_used=0|1` from take-it's handoff.
@@ -867,6 +872,11 @@ chain, unavailable runner) is a named execution-safety hold. A live worker is se
 proves no terminal state; a held or unresolved guard with no live worker is an ownership hold, which
 §7 escalates rather than waiting on.
 No safety hold authorizes cleanup, a fresh claim, a changed recovery allowance or a profile write.
+
+After isolation checks and before the first claim of a label or board batch (including stacks),
+run §2's **Shared writes** protocol afresh. An unresolved turn is a named execution-safety hold:
+leave the batch Ready, claim and launch none of it, and apply §7's existing confirmation and
+stop-signal rules. Never split a batch into single writes to bypass the hold.
 
 For Claude Code and the confirmed parallel path, use take-it's mechanics verbatim after the
 checks above: claim → fast-forward the local default branch → one sub-agent per issue,

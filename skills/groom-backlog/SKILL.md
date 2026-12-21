@@ -76,6 +76,11 @@ that is `gh label delete` — the operation this repo puts behind a structural g
 every issue carrying it, unrecoverably. So create one deliberately, on an issue that needs it, and
 never as tidying. Do not assume a board exists — a board with no config block is OFF.
 
+**Shared writes.** Before each bulk label or board change, including batches of individual edits,
+follow `${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md` (resolve the root as in
+§2). Run the probe, name peers and hold the batch for agreement. Report held items as parked;
+coordination never replaces the approvals below.
+
 ## 2. Collect candidates
 
 **With `board:` configured** — the board is authoritative. Snapshot via
@@ -212,7 +217,7 @@ nothing. Then:
 
 Partial approval is the normal case: apply exactly what was confirmed, leave everything else
 untouched, and carry each declined item into the §6 report so the drift stays named rather than
-quietly dropped.
+quietly dropped. Apply **Shared writes** to the confirmed batch before the first move or add.
 
 **Mutations go through `sassy-dog:github-issues`** (`references/board-graphql.md`) — card moves via
 its `## Moving cards` recipe, board adds via `## Adding an issue to a board`. For classes 1-3 the
@@ -529,6 +534,8 @@ someone to create is doing its job. Read them, don't gate on them.
 
 Exit `10` is a skip (no `python3`, no checkout to point `--tree` at), not a pass.
 Say so in the report rather than recording a clean run.
+
+Apply **Shared writes** afresh before either kind of Ready batch.
 
 **With `board:`** — move qualifying cards to **Ready** per `sassy-dog:github-issues`
 (`references/board-graphql.md`), using the board IDs from config. Note this path never calls
