@@ -2,11 +2,13 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PROBE = Path(__file__).resolve().parents[2] / 'skills/pr-shepherd/scripts/live-agents.py'
 ORCA = 'orca-ide' if sys.platform.startswith('linux') else 'orca'
@@ -107,6 +109,30 @@ print(json.dumps({{'ok': True, 'result': result}}))
         self.assertEqual({t['path']: t['state'] for t in report['worktrees']},
                          {str(self.main): 'live', str(self.linked): 'live', str(self.stale): 'stale'})
 
+    def test_only_the_local_orca_terminal_matches_self(self):
+        self.env['ORCA_PANE_KEY'] = 'tab:a'
+        self.orca({self.main: {'agents': [
+            conversation(self.main, 'tab:a'),
+            conversation(self.main, 'tab:b', hostId='local', orcaSessionId='tab:a'),
+            conversation(self.main, 'tab:a', kind='chat', orcaSessionId='chat'),
+            conversation(self.main, 'tab:a', hostId='ssh:host', orcaSessionId='PRIVATE'),
+            conversation(self.home, 'tab:a', orcaSessionId='PRIVATE'),
+        ], 'truncated': False}})
+        report = self.probe()
+        self.assertEqual(report['unknown']['orca'], 'malformed')
+        self.assertCountEqual([(p['pane'], p['kind'], p['self']) for p in report['agents']],
+                              [('tab:a', 'terminal', True), ('tab:b', 'terminal', False),
+                               ('tab:a', 'chat', False)])
+
+    def test_bare_repository_is_not_a_checkout(self):
+        bare = self.home / 'PRIVATE.git'
+        self.git(self.main, tail=os.fsencode(f'worktree {bare}\0bare\0\0'))
+        self.herdr(terminal('t1', bare))
+        report = self.probe()
+        self.assertEqual(report['sources']['git'], 'ok')
+        self.assertEqual(report['agents'], [])
+        self.assertEqual(report['worktrees'], [{'path': str(self.main), 'state': 'stale'}])
+
     def test_missing_tools_and_unsupplied_are_not_empty_rosters(self):
         (self.home / 'git').unlink()
         (self.home / 'git').symlink_to(shutil.which('git'))
@@ -161,11 +187,13 @@ print(json.dumps({{'ok': True, 'result': result}}))
         self.assertEqual(self.probe('null')['sources']['herdr'], 'unknown')
 
     def test_incomplete_orca_coverage_and_invalid_envelopes(self):
+        self.env['ORCA_PANE_KEY'] = 'a'
         self.orca({self.main: {'agents': [conversation(self.main, 'a')], 'truncated': False,
                                'hostScope': {'hostIds': [], 'omittedHostIds': ['local']}}})
         report = self.probe()
         self.assertEqual(report['unknown']['orca'], 'incomplete')
         self.assertEqual(report['agents'][0]['pane'], 'a')
+        self.assertFalse(report['agents'][0]['self'])
         self.orca({self.main: {'agents': [conversation(self.main, 'b', kind='invalid')]}})
         self.assertEqual(self.probe()['sources']['orca'], 'unknown')
         self.tool(ORCA, """print('{"ok":false,"error":"PRIVATE"}')""")
@@ -191,6 +219,29 @@ print(json.dumps({{'ok': True, 'result': result}}))
         self.tool('herdr-core', '')
         (self.home / 'herdr-core').chmod(0o600)
         self.assertEqual(self.probe()['unknown']['herdr'], 'failed')
+
+    def test_linux_never_selects_the_screen_reader(self):
+        # Exercise resolution only: never launch a candidate, even on regression.
+        select_cli = runpy.run_path(str(PROBE))['orca_cli']
+        with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, self.env, clear=True):
+            self.tool('orca', '')
+            self.assertIsNone(select_cli())
+            self.tool('orca-ide', '')
+            self.assertEqual(select_cli(), str(self.home / 'orca-ide'))
+            with patch('os.path.realpath', return_value='/usr/bin/orca'):
+                self.assertIsNone(select_cli())  # orca-ide symlinked to the screen reader
+
+    def test_git_and_herdr_timeouts_keep_flushed_evidence(self):
+        self.git(self.linked)
+        self.herdr(terminal('t1', self.linked))
+        for name in ('git', 'herdr-core'):
+            with (self.home / name).open('a') as tool:
+                tool.write('\nsys.stdout.flush()\ntime.sleep(30)\n')
+        report = self.probe([{'id': 'known', 'cwd': str(self.main)}])
+        self.assertEqual(report['unknown']['git'], 'timeout')
+        self.assertEqual(report['unknown']['herdr'], 'timeout')
+        self.assertCountEqual([p['id'] for p in report['agents']], ['known', 't1'])
+        self.assertEqual(report['worktrees'], [{'path': str(self.linked), 'state': 'live'}])
 
     def test_timeouts_are_bounded_across_worktrees(self):
         self.herdr(terminal('t2', self.main))

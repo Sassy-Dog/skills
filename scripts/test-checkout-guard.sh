@@ -42,10 +42,12 @@
 #                deadlocking the drain.
 #
 # The sibling live-agents.py fixture (#780) runs the read-only inventory against
-# scratch Git and synthetic local listings. It checks path scope, verified self,
-# ambiguous hints and sleeping agents, privacy, missing/broken/partial inputs and
-# timeouts. It cannot verify a real multiplexer's version, a peer's intentions,
-# a model's turn-taking, or the absence of agents outside the observed sources.
+# scratch Git and synthetic local listings. It checks path scope (including bare
+# records), verified self vs peers and chats, ambiguous hints and sleeping agents,
+# privacy, Linux CLI selection without launching the screen reader, missing/broken
+# inputs and partial evidence on timeout. It cannot verify a real multiplexer's
+# version, a peer's intentions, a model's turn-taking, or the absence of agents
+# outside the observed sources.
 #
 # WHAT THIS GATE IS NOT. It reads no SKILL.md and no prose, so it cannot notice a
 # dispatcher that stops calling the guard, a Serial variant that regained

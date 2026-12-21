@@ -108,6 +108,7 @@ class Inventory:
                     self.unknown[source] = 'failed'
                     return
                 page = page['result']
+                self_pane = os.getenv('ORCA_PANE_KEY')
             if source == 'claude' and isinstance(page, list):
                 page = {'agents': page, 'truncated': False}
             if not isinstance(page, dict):
@@ -117,6 +118,7 @@ class Inventory:
                 if (not isinstance(hosts, dict) or not isinstance(hosts.get('hostIds'), list)
                         or 'local' not in hosts['hostIds']):
                     self.unknown[source] = 'incomplete'
+                    self_pane = None  # Keep the rows, but local coverage is in doubt.
             truncated = page.get('truncated', False if source == 'herdr' else None)
             if truncated is not False:
                 self.unknown[source] = 'truncated' if truncated is True else 'malformed'
@@ -133,7 +135,7 @@ class Inventory:
                 if source == 'herdr':
                     self.herdr(row)
                 elif source == 'orca':
-                    self.orca(row, worktree)
+                    self.orca(row, worktree, self_pane)
                 else:
                     identity = text(row['id'])
                     root = self.match(row['cwd'])
@@ -179,7 +181,7 @@ class Inventory:
             self.uncertain.append(dict(peer, reason='unknown agent status'))
             raise ValueError
 
-    def orca(self, row, root):
+    def orca(self, row, root, self_pane):
         repo_id, _, path = text(row['worktreeId']).partition('::')
         if not repo_id or row.get('hostId', 'local') != 'local' or directory(path) != root:
             raise ValueError
@@ -189,7 +191,7 @@ class Inventory:
         session = row['orcaSessionId']
         peer = dict(source='orca', id=text(session) if session is not None else None,
                     pane=pane, kind=row['kind'], agent='unknown' if row['agent'] is None else text(row['agent']),
-                    worktree=root, self=False)
+                    worktree=root, self=row['kind'] == 'terminal' and pane == self_pane)
         state = row['state']
         if state in ('working', 'waiting', 'blocked'):
             self.agents.append(dict(peer, status=state))
