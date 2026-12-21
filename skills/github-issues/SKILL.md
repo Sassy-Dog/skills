@@ -15,6 +15,11 @@ description: >
 
 Issue and ProjectV2 board operations for any GitHub repo: board snapshots, backlog reads, stale-issue detection, idempotent dedupe-then-file issue creation, and the fill/drain label-state transitions. Reads are free; **this skill bundles exactly two write paths — `scripts/file-or-link-issue.sh` (issue creation, preview-then-confirm) and `scripts/issue-claim.sh` (label-state transitions plus `promote`'s shape-gated assignee clear, dry-runnable)** — plus one it points at, `${CLAUDE_PLUGIN_ROOT}/scripts/align-labels.sh`, which owns the engineering-dimension and severity half of the label taxonomy.
 
+**Shared writes.** Before a bulk label or board write (even a loop over single issues), follow
+`${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md` using the plugin root below.
+Run the probe, name peers and hold the batch for agreement. Best-effort retries apply only after
+that check. Reads, previews and ordinary single-issue transitions need no probe.
+
 ## Reads
 
 ### Board snapshot (grouped by status column)
@@ -245,6 +250,8 @@ Output actions: `filed` / `already-linked` / `filed-no-board` / `would-file`. An
 
 ## Writes: label-state transitions (fill/drain claims), and one assignee clear
 
+Apply **Shared writes** before multi-issue transitions and `sync-labels`, not their dry runs.
+
 The org label taxonomy has **two canonical homes, disjoint by design.** Neither script defines the other's labels — two homes for one label is precisely the drift both exist to prevent:
 
 | Subset | Canonical home | Written |
@@ -286,6 +293,9 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/github-issues/scripts/issue-claim.sh taxonomy
 - Mutations route through pr-shepherd's `gh-retry.sh`; one JSON line per issue on stdout (`sync-labels` emits one per label); batch continues past per-issue failures (exit 2 if any hard-failed). A label reconcile that fails is always announced on stderr, and since [#288](https://github.com/Sassy-Dog/skills/issues/288) it is no longer harmless: if the reconcile leaves the label **absent**, the edit naming it fails, and only that subcommand's own **removal** token is tolerated — so a failed `--add-label` makes `claim`/`block` report `failed` and exit 2 rather than `ok`. That is deliberate. An `ok` on an edit that wrote nothing left the issue unassigned, unlabelled and still `ready`, which is how the same issue reached two cold agents. A tolerated removal still reports `ok` and names the swallowed token in its `detail` and on stderr — and since [#323](https://github.com/Sassy-Dog/skills/issues/323) it also **repairs** the edit rather than abandoning it. `gh` applies adds and removes as *independent* operations, so one unresolvable removal token used to take every **other** removal in that edit down with it while the adds landed: `block` on a repo lacking `in-progress` added `blocked`, left `ready` standing, and reported `ok`, so a demoted issue stayed in every `--label ready` queue. The script now re-issues the edit without the named token — a label absent from the repo is on no issue, so dropping it is a no-op by construction — and a retry that fails is a hard failure, which keeps #288's wholly-failed-add case reporting `failed`.
 
 ## Writes: canonical dimension + severity labels
+
+Apply **Shared writes** before the writing align pass or `--migrate`, after the preview.
+Keep the migration's independent deletion gate.
 
 `${CLAUDE_PLUGIN_ROOT}/scripts/align-labels.sh` — plugin root, **not** this skill's `scripts/` — is the canonical home of the other half: the 10 engineering dimensions (`architecture` `assessment` `ci-cd` `dx` `infra` `observability` `security` `tech-debt` `testing` `epic`) and the 4 severities (`sev:critical` `sev:high` `sev:medium` `sev:low`). Colors and descriptions live in that script's table and are deliberately **not** mirrored here — a second copy is the drift the table exists to prevent. Read them with `--check`.
 

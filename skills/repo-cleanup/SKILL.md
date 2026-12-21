@@ -74,6 +74,9 @@ the operator's `abandon` route). This skill never holds a guard, never passes
 (exit `7`) without the holder's token, so step 5 would stop there anyway. Read-only inventory
 (step 2's listings, `gh` reads) may still run and be reported.
 
+**A free checkout does not clear worktree locks.** Treat a locked worktree as potentially in use.
+Even after a crash, leave it alone unless step 5's shared-lock check and removal approvals pass.
+
 ## 1. Sync the default branch and prune
 
 ```bash
@@ -134,8 +137,8 @@ default branch — `git merge-base` reports it unmerged (false negative). Verify
 
 **Detached agent worktrees:** the Agent runtime's `isolation: "worktree"` checkouts (under
 `.claude/worktrees/agent-*`) and Warp's agent worktrees are detached-HEAD (no branch) — they never
-appear in `git branch -v` and never get `[gone]`. Remove them by path from `git worktree list`. (A
-take-it run normally tears down its own; this catches crashed-coordinator orphans.)
+appear in `git branch -v` and never get `[gone]`. Identify them by path from `git worktree list`;
+step 5 owns removal, including any lock left by a crashed coordinator.
 
 **Orphan isolation branches:** newer Agent runtimes check each agent worktree out on a
 `worktree-agent-<id>` **isolation branch** instead of detached HEAD. The agent's PR merges from its
@@ -147,7 +150,7 @@ marked `[gone]` (no upstream to lose), and one orphan accumulates per merge (a 3
 alone is NOT enough: a tip at the pre-squash feature commit, or an orphan salvage commit superseded
 by the PR that actually merged, is shipped yet not an ancestor — confirm via the lookup of PRs merged
 into `<default-branch>` (the row above) before `-D`, exactly like the squash-merge gotcha. Never delete one a present worktree has
-checked out: that is a live agent, and "no upstream" is its normal state, not a merged signal. One
+checked out: a worker may still be using it, and "no upstream" is normal, not a merged signal. One
 whose worktree is present but on another branch, or detached, is judged like any orphan.
 
 ## 3. Triage stashes
@@ -314,12 +317,19 @@ idle, unlocked state **and** its HEAD is reachable from a branch, tag or remote 
 reports, never infers: a branch with no upstream (never pushed: a live worker's normal state), a
 worktree with uncommitted or untracked files (even where `status.showUntrackedFiles=no`), one
 mid any in-progress git operation (rebase, merge, cherry-pick, revert, bisect), a locked worktree
-(a lock is treated as a live agent; a lock left behind by a crashed agent needs an explicit path),
-a detached HEAD no ref other than an isolation branch contains (its commits would be lost), and
-one whose HEAD, status, git dir or worktree list cannot be read;
-pass such a path to `teardown.sh` explicitly to force it. The sweep
-deletes their local branches but NOT their `worktree-agent-*` isolation branches (a swept worktree's
-HEAD is vetted, not that branch's own tip, which may hold the only copy of unmerged commits — #557),
+(even after a crash), a detached HEAD no ref other than an isolation branch contains (its commits
+would be lost), and one whose HEAD, status, git dir or worktree list cannot be read.
+
+**Explicit teardown is a force override, not approval.** Before passing a locked path to
+`teardown.sh`, treat breaking the lock as a shared write. Follow
+`${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md`: run the probe, name peers
+and hold removal until turns are agreed. Independently verify the lock is abandoned and get
+operator approval for that removal. Neither a stale observation nor a merged commit clears it.
+Keep step 0's checkout guard and the SHA confirmation below in force.
+
+The sweep deletes reclaimed worktrees' local branches but NOT their `worktree-agent-*` isolation
+branches (it vets the worktree's HEAD, not the isolation branch's tip, which may hold the only
+copy of unmerged commits — #557),
 and judges every isolation branch in its orphan phase (ancestor-of-default OR a PR merged into the
 default branch; the unproven are surfaced, never deleted), **and deletes ordinary `[gone]` local branches** — regular feature branches
 with no checkout whose upstream was deleted on merge. That last phase used to be a hand-run
@@ -439,7 +449,7 @@ got missed — re-run from step 2.
 
 - **Never delete a branch with an OPEN PR.** Check `gh pr list --repo "$REPO" --state all --search "head:<branch>"` when in doubt.
 - **Never delete a branch that is the BASE of an open PR** — distinct from the rule above, and not covered by it. Deleting a base branch makes GitHub close the PR pointing at it, and a merged branch can still be a live base (a stack mid-landing, or any hand-based PR). Subtract the open-PR `baseRefName` set before deleting, and report what the guard held back.
-- **Never delete a `worktree-agent-*` isolation branch that a present worktree has checked out** — that's a live agent checkout, not debris. One whose worktree is present but on another branch, or detached, is judged by ancestry or merged PR like any orphan, and the unproven (not an ancestor, no PR merged into the default branch) are surfaced, not deleted.
+- **Never delete a `worktree-agent-*` isolation branch that a present worktree has checked out** — it may still be in use. One whose worktree is present but on another branch, or detached, is judged by ancestry or merged PR like any orphan, and the unproven (not an ancestor, no PR merged into the default branch) are surfaced, not deleted.
 - **Never `git worktree remove --force` a worktree at a SHA that isn't in the default branch** without confirming — potentially in-flight work.
 - **Never auto-drop a stash referencing an OPEN issue.** Auto-drop is for confidently-shipped or confidently-abandoned work only.
 - **Never auto-discard untracked or gitignored files outside the allowlist, and never anything in the never-discard list.** Neither has git history; asking too often costs a few prompts, auto-discarding wrong is unrecoverable. Enumerate with `git clean -ndx` and remove with specific-path `rm` — never `git clean -fdx -e <pattern>`, whose gitignore-style unanchored patterns match at every depth and silently spare on-list parents.

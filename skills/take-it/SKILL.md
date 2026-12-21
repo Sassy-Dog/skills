@@ -15,6 +15,11 @@ Parallel issue-shipping: the user hands you GitHub issue numbers; this skill shi
 concurrently. It is the *executor* — it assumes the user already knows what they want shipped and
 does not re-prioritize.
 
+**Shared writes (§§4, 6).** Before bulk label/board changes, shared lock changes or shared or
+human-applied Terraform applies, follow `${CLAUDE_PLUGIN_ROOT}/skills/pr-shepherd/references/live-agents.md`
+(resolve the root as in §2). Run the probe, name peers and hold for agreement. Check project
+instructions too; keep these actions with the coordinator or designated human, not parallel workers.
+
 ## 1. Repo config
 
 !`printf 'CONFIG_CWD: '; pwd -P; printf 'CONFIG_SOURCE: '; git rev-parse --show-toplevel 2>/dev/null || echo "<not a git repo>"; cat .claude/sassy-dog/take-it.md 2>/dev/null || echo "NO_CONFIG"`
@@ -217,6 +222,10 @@ hold, and for a guard with no live worker name the reference's operator-only `ab
 next action without running it. In serial mode claim only the next eligible independent issue immediately before its
 foreground launch, not the whole list. Keep ownership through all local coordinator work, and
 release by the shared contract on every normal exit; never remove a guard by hand.
+
+After the ownership and isolation checks, apply **Shared writes** before the first claim in a
+label or board batch, including a stack. A coordination hold is **not** a best-effort claim
+failure: leave the batch unclaimed and do not dispatch it.
 
 **With `board:` configured** — set the assignee and move the card to In progress per
 `sassy-dog:github-issues` (`references/board-graphql.md`), using the board IDs from config.
@@ -458,6 +467,8 @@ passes absolute paths to `gh pr create --body-file` and `git commit -F`.
 >    STOP and report back — do not guess.
 > 3. Implement the change following the repo's `AGENTS.md` (or `CLAUDE.md` where the repo has no `AGENTS.md`).
 > 4. Follow the repo-specific implementation rules from the config's `## subagent-rules` section.
+>    Do not perform shared applies, shared lock changes or bulk label/board writes yourself.
+>    Report any such required step to the coordinator before it runs; never claim it passed.
 > 5. Run the pre-flight locally and fix anything red: {preflight_commands from config}
 > 6. **Run the review gate before you commit** — lint, type and test cannot catch a design
 >    regression. Dispatch **{resolved review agent}** at `A-Tier` (Claude Code: `model: "opus"` ·
@@ -652,6 +663,10 @@ While holding the guard, pass `SASSY_DOG_CHECKOUT_TOKEN=<token>` to each pr-shep
 prefix (`SASSY_DOG_CHECKOUT_TOKEN=<token> bash …/teardown.sh`, likewise `merge-shepherd.sh`), never exported
 for the session and never on argv: without it their checkout-guard `check` refuses (teardown exit 7) and no
 local mutation happens (the reference's ownership section).
+
+Re-run **Shared writes** at each applicable reconciliation or project action, including batch
+releases and board moves. Hold dependent hand-offs and report unresolved turns in §7; a peer
+hold neither spends recovery nor relaxes the process, push or review checks.
 
 Before the PR-only reconciliation below, apply §5's **Issue-only terminal handoff** to each
 claimed issue in this batch, including returned failures with `pr=none` and resumed attempts.

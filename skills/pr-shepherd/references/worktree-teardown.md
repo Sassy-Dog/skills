@@ -23,6 +23,10 @@ Prefix override: `ISOLATION_BRANCH_PREFIX` env (default `worktree-agent-`), hono
 
 ## Batch manifest
 
+Before an explicit removal that would override a worktree lock, follow the
+[shared-write protocol](live-agents.md). Hold that path until resolved; a manifest entry or an
+unmatched worktree in the inventory does not clear a lock.
+
 As each sub-agent returns, record `{issue, pr, worktreePath, worktreeBranch}`. Teardown consumes the `worktreePath`s to clean up *exactly* this batch instead of guessing. Write it somewhere durable (e.g. `.git/<batch-name>.json`) so a crashed coordinator can re-run `teardown.sh <wt_path...>` with those explicit paths. `--sweep` is not a substitute: it reclaims only worktrees with positive evidence that they are finished, so a crashed batch's worktrees are mostly KEPT by it.
 
 ```bash
