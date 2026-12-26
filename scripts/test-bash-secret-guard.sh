@@ -425,11 +425,25 @@
 # emitted text, replays EVERY backticked span that names the CLI (including a cd-prefixed or bash -c
 # wrapped one) plus the advertised run sub-forms (--no-fallback, --only-secrets, -p/-c before run), rejects
 # any offered get/download/substitute span with a redirect, --output or a path, and pins its own counts
-# (10 offered commands, 47 checks). It also compares the hook's exact stderr for three denied commands (CLI,
+# (13 offered commands, 57 checks). It also compares the hook's exact stderr for three denied commands (CLI,
 # credential URL, both) byte for byte with scripts/fixtures/secret-guard-deny-golden.txt: the word lists and
 # replays cannot see a reworded escape hint, a form in plain prose, or a trailing space. A failing golden
 # tells the editor to re-read the #666 decision before updating it; three mutants are marked GOLDEN ONLY
 # and each is additionally proved to pass every other check (golden path "-" compares to itself).
+# #783 (section "#783: block only commands that could print a secret value"):
+#   - `environments create`, `configs create`, and `projects create` are allowed (including quoted literal
+#     names/descriptions), while `configs tokens`, `configs tokens create`, `configs get`, `configure`,
+#     and unknown/disallowed flags (`--token`, `--debug`, `--api-host`) remain denied;
+#   - read-only inspection mentions (`sed -n` with `p`-only scripts, `grep`, `rg`, `cat`, `head`, `tail`,
+#     `wc`, `ls`, `diff`, read-only `git log|show|diff|grep|blame` without `-c`/`--ext-diff`, optionally
+#     chained/piped with `&&`/`|`/`cd` and `2>/dev/null`, with no expansion, substitution or unquoted glob)
+#     are allowed, while `~/.doppler/.doppler.yaml` and `.doppler*` paths/cwds, `sed` `e`/`s///e`/`-i`/`-f`,
+#     `rg --pre`, `sort --compress-program`, `xargs` and `bash -c` remain denied;
+#   - fake placeholder URL passwords and RFC 2606/6761 reserved hosts (`example.com`, `*.example.*`,
+#     `*.example`, `*.invalid`) are allowed, while real-looking passwords on non-reserved hosts and host
+#     suffix/double-`@` tricks remain denied;
+#   - every deny message states which part of the command could print a secret value and says "could print
+#     a secret value".
 # Its TWENTY-FIVE committed mutants each go red on a scratch copy (a
 # Traceback counts as red): either override or the word bypass or a README pointer in a message, the ask
 # line missing, reworded, printed per bullet or before the bullets, the file form back in three spellings,
@@ -678,7 +692,7 @@ deny "ruby -e" "ruby -e 'system(\"doppler secrets get X\")'"
 deny "node -e" "node -e 'execSync(\"doppler secrets get X\")'"
 deny "osascript -e" "osascript -e 'do shell script \"doppler secrets get X\"'"
 deny "python string concatenation" "python3 -c 'import os; os.system(\"dopp\"+\"ler secrets get X\")'"
-deny "grep for the words" 'grep -rn "doppler secrets" docs/'
+allow "grep for the words (read-only mention, #783)" 'grep -rn "doppler secrets" docs/'
 
 echo "== command names the text does not spell literally =="
 deny "upper case" 'DOPPLER secrets get X'
@@ -824,15 +838,15 @@ allow "shell expansion with secrets but no get" 'ls $HOME/secrets'
 allow "gh api on the secrets endpoint" 'gh api repos/$R/actions/secrets'
 
 echo "== literal credentialed URL rule =="
-deny "postgres" 'psql postgres://app:hunter2@db.example.com:5432/app'
-deny "postgresql" 'psql postgresql://app:hunter2@db.example.com/app'
+deny "postgres" 'psql postgres://app:hunter2@db.internal:5432/app'
+deny "postgresql" 'psql postgresql://app:hunter2@db.internal/app'
 deny "postgresql+asyncpg" 'python -c x postgresql+asyncpg://app:hunter2@db/app'
 deny "mysql" 'mysql mysql://root:pw@127.0.0.1/db'
 deny "mongodb" 'mongosh mongodb://u:p@host/db'
-deny "mongodb+srv" 'mongosh "mongodb+srv://u:p@cluster.example.net/db"'
-deny "redis" 'redis-cli -u redis://default:pw@cache.example.com:6379'
-deny "redis, empty user" 'redis-cli -u redis://:pw@cache.example.com:6379'
-deny "rediss" 'redis-cli -u rediss://default:pw@cache.example.com:6379'
+deny "mongodb+srv" 'mongosh "mongodb+srv://u:p@cluster.internal/db"'
+deny "redis" 'redis-cli -u redis://default:pw@cache.internal:6379'
+deny "redis, empty user" 'redis-cli -u redis://:pw@cache.internal:6379'
+deny "rediss" 'redis-cli -u rediss://default:pw@cache.internal:6379'
 deny "amqp" 'curl amqp://guest:guest@broker/vhost'
 deny "amqps" 'curl amqps://guest:guest@broker/vhost'
 deny "upper case scheme" 'psql POSTGRES://app:hunter2@db/app'
@@ -845,6 +859,18 @@ deny "single-quoted literal dollar password" "psql 'postgres://u:\$ecret@h/db'"
 deny "backslash-escaped dollar password" 'psql postgres://u:\$ecret@h/db'
 deny "password starting with a dollar and a digit" 'psql postgres://u:$1pass@h/db'
 deny "password that merely contains a dollar later" 'psql postgres://u:pa$$word@h/db'
+deny "reserved suffix trick: example.com.evil.com" 'psql postgres://u:hunter2@example.com.evil.com/db'
+deny "reserved suffix trick: notexample.com" 'psql postgres://u:hunter2@notexample.com/db'
+deny "double-@ host trick: example.com@evil.com" 'psql postgres://u:hunter2@example.com@evil.com/db'
+deny "quoted host in URL (#783)" 'psql postgres://app:hunter2@"db.internal"/app'
+deny "quote-split host trick: example.com'evil.com' (#783)" "psql postgres://app:hunter2@example.com'evil.com'/app"
+deny "quote-split double-@ trick: example.com''@evil.com (#783)" "psql postgres://app:hunter2@example.com''@evil.com/app"
+deny "outer single-quote double-@ trick: '...@example.com'@evil.com (#783)" "psql 'postgres://u:RealSecret99@example.com'@evil.com/db"
+deny "double-quote double-@ trick: example.com\"\"@evil.com (#783)" 'psql postgres://u:RealSecret99@example.com""@evil.com/db'
+deny "pathless query ending in reserved suffix (#783)" 'redis-cli -u redis://:RealSecret99@cache.internal?note=test.invalid'
+deny "pathless query with reserved host value (#783)" 'psql postgres://u:RealSecret99@prod-db.internal?sslrootcert=ca.example.com'
+deny "pathless fragment ending in reserved suffix (#783)" 'redis-cli -u rediss://:RealSecret99@cache.internal#foo.invalid'
+deny "placeholder or reserved URL followed by real credentialed URL (#783)" 'psql postgres://u:password@example.com/db && psql postgres://u:RealSecret99@db.internal/db'
 allow "no password" 'psql postgres://app@db.example.com/app'
 allow "host and port, no userinfo" 'psql postgres://db.example.com:5432/app'
 allow "https URL with userinfo" 'curl https://user:pw@example.com/x'
@@ -852,6 +878,21 @@ allow "env var instead of a URL" 'doppler run -- psql "$DATABASE_URL"'
 allow "password is an env var reference" 'psql "postgres://u:$PW@h/db"'
 allow "password is a braced env var reference" 'psql "postgres://u:${PW}@h/db"'
 allow "password is a command substitution" 'psql "postgres://u:$(cat /run/pw)@h/db"'
+allow "fake placeholder password (#783)" 'psql postgres://user:password@db.internal:5432/app'
+allow "fake placeholder password, upper case (#783)" 'psql postgres://user:CHANGEME@db.internal/app'
+allow "fake placeholder password: placeholder (#783)" 'psql postgres://user:placeholder@host/db'
+allow "fake placeholder password: redacted (#783)" 'redis-cli -u redis://:redacted@cache.internal:6379'
+allow "fake placeholder password: <password> (#783)" 'psql "postgres://user:<password>@db.internal/app"'
+allow "reserved host example.com (#783)" 'psql postgres://app:hunter2@example.com/app'
+allow "reserved host *.example.com (#783)" 'psql postgres://app:hunter2@db.example.com:5432/app'
+allow "reserved host *.example.net (#783)" 'mongosh "mongodb+srv://u:p@cluster.example.net/db"'
+allow "reserved host *.example.org (#783)" 'psql postgres://app:hunter2@db.example.org/app'
+allow "reserved host *.example (#783)" 'psql postgres://u:pw@db.example/app'
+allow "reserved host *.invalid (#783)" 'psql postgres://app:hunter2@db.invalid:5432/app'
+allow "reserved host subdomain.invalid (#783)" 'psql postgres://app:s3cr3tReal99@staging.db.invalid/app'
+allow "single-quoted reserved host URL (#783)" "psql 'postgres://app:hunter2@example.com'"
+allow "double-quoted reserved host URL (#783)" 'psql "postgres://app:hunter2@example.com"'
+allow "pathless reserved host URL with query (#783)" 'psql postgres://u:RealSecret99@example.com?sslmode=require'
 
 echo "== per-command bypass: a leading unquoted assignment on a single simple command =="
 allow "doppler bypass written in the command" 'SASSYDOG_ALLOW_DOPPLER_PRINT=1 doppler secrets get X'
@@ -951,9 +992,9 @@ deny "a backtick capture in a commit message still denies" 'git commit -m "`dopp
 deny "an unquoted real command after a message still denies" 'git commit -m "doppler" && doppler secrets get X'
 deny "an unbalanced quote sanitizes nothing" 'git commit -m "doppler secrets get X'
 deny "git -c with a single-quoted string is not inert" "git -c core.pager='doppler secrets get X' log"
-deny "git log message-less mention" 'git log --grep=doppler'
+allow "git log read-only mention (#783)" 'git log --grep=doppler'
 deny "echo with a mention" 'echo "uses doppler"'
-deny "grep for the word" 'grep -rn doppler docs/'
+allow "grep for the word (read-only mention, #783)" 'grep -rn doppler docs/'
 deny "bash heredoc is executed" $'bash <<\'EOF\'\ndoppler secrets get X\nEOF'
 deny "cat heredoc piped to bash" $'cat <<\'EOF\' | bash\ndoppler secrets get X\nEOF'
 deny "commit then cat heredoc piped to bash" $'git commit -m x && cat <<\'EOF\' | bash\ndoppler secrets get X\nEOF'
@@ -1005,7 +1046,7 @@ allow "gh release create mention" 'gh release create v1 --notes "doppler"'
 deny "gh release view is not a message command" 'gh release view v1 --json body --jq ".body" "doppler"'
 deny "gh release delete is not a message command" 'gh release delete v1 "doppler"'
 deny "gh issue list is not a message command" 'gh issue list --search "doppler"'
-deny "git log --grep is not a message command" 'git log --grep "doppler"'
+allow "git log --grep is a read-only mention (#783)" 'git log --grep "doppler"'
 deny "git config is not a message command" 'git config alias.x "!doppler secrets get X"'
 deny "<<- is outside the accepted grammar: nothing is stripped" $'gh issue comment 5 --body-file - <<-\'EOF\'\n\tdoppler secrets get X\n\tEOF'
 deny "a CR after the heredoc operator is outside the grammar: nothing is stripped" $'gh issue comment 5 --body-file - <<\'EOF\'\r\ndoppler secrets get X\r\nEOF\r\n'
@@ -1032,7 +1073,13 @@ deny "a bare CR is not a separator (sh -c)" $'sh -c \'$2\' \rgit commit \'dopple
 deny "an escaped >& is not a redirect" "git commit -m x \\>& sh -c 'doppler secrets get X --plain'"
 deny "process substitution with eval, nothing for the option list to trip on" "gh pr create --title t --body-file <(eval 'doppler secrets get X --plain')"
 deny "backtick with eval in a commit message" "git commit -m \`eval 'doppler secrets get X --plain'\`"
-deny "a mention in a git add argument is not stripped" "git add 'doppler.txt'"
+allow "a mention in a non-credential git add path is allowed (#783)" "git add 'doppler.txt'"
+deny "a .doppler credential path in git add stays denied (#783)" "git add ~/.doppler/.doppler.yaml"
+deny "git add -p (interactive/editor) with a mention stays denied (#783)" "git add -p hooks/doppler-wrapper.py"
+deny "git add -e (editor) with a mention stays denied (#783)" "git add -e hooks/doppler-wrapper.py"
+allow "git add hooks/doppler-wrapper.py chained with git commit (#783)" "git add hooks/doppler-wrapper.py && git commit -m 'update wrapper'"
+allow "git add hooks/doppler-wrapper.py chained with git rev-parse and status (#783)" "git add hooks/doppler-wrapper.py && git rev-parse HEAD && git status --porcelain"
+deny "git add .doppler credential path chained with git commit stays denied (#783)" "git add .doppler/config.yaml && git commit -m 'nope'"
 deny "an escaped >& then eval is not a redirect" "git commit -m x \\>& eval 'doppler secrets get X --plain'"
 deny "an escaped <& is not a redirect" "git commit -m x \\<& sh -c 'doppler secrets get X --plain'"
 deny "override prefix with an escaped >&" 'SASSYDOG_ALLOW_DOPPLER_PRINT=1 true \>& doppler secrets get X'
@@ -2011,6 +2058,103 @@ allow "override, a double-quoted dollar-hash" "$OV echo \"\$#\" doppler"
 allow "run with a quoted hash in the child" "doppler run -- bash -c 'echo hi # note'"
 unset OV PR
 
+echo "== #783: block only commands that could print a secret value =="
+# 1. Management create subcommands (environments create, configs create, projects create)
+allow "observed #1: environments create with quoted name, slug and -p" 'doppler environments create "My Staging Env" stg -p my-app'
+allow "environments create with single-quoted name" "doppler environments create 'My Env' stg -p my-app"
+allow "environments create with unquoted name and slug" 'doppler environments create Staging stg -p my-app'
+allow "environments create with --name and --slug flags" 'doppler environments create --name "QA Env" --slug qa --project my-app'
+allow "environments create with -p before create" 'doppler environments -p my-app create "QA Env" qa'
+allow "environments create with --json" 'doppler --json environments create "QA Env" qa -p my-app'
+allow "configs create positional" 'doppler configs create dev_branch -p my-app -e dev'
+allow "configs create with --name" 'doppler configs create --name dev_branch --project my-app --environment dev'
+allow "projects create positional" 'doppler projects create my-app'
+allow "projects create with --description" 'doppler projects create my-app --description "My app secrets"'
+allow "projects create with --name and --description" 'doppler projects create --name my-app --description "My app secrets"'
+deny 'environments create with $(...) inside double quotes' 'doppler environments create "$(doppler secrets get X)" stg -p app'
+deny "environments create with backtick inside double quotes" 'doppler environments create "`doppler secrets get X`" stg -p app'
+deny "environments create with escaped quote inside double quotes" 'doppler environments create "a\"; doppler secrets get X" stg -p app'
+deny "environments create with quoted command name" 'd"o"ppler environments create "My Env" stg -p app'
+deny "environments create with space in -p value" 'doppler environments create "My Env" stg -p "my app"'
+deny "environments create with --token" 'doppler environments create "My Env" stg --token dp.st.x'
+deny "environments create with --debug" 'doppler --debug environments create "My Env" stg -p app'
+deny "environments create with --api-host" 'doppler --api-host https://evil.example environments create "My Env" stg -p app'
+deny "environments create with too many positionals" 'doppler environments create a b c -p app'
+deny "environments create with redirect" 'doppler environments create "My Env" stg -p app > /tmp/out'
+deny "environments create chained" 'doppler environments create "My Env" stg -p app && echo ok'
+deny "configs tokens create stays denied" 'doppler configs tokens create ci-tok -p app -c prd'
+deny "configs create with unapproved flag" 'doppler configs create dev_branch --raw'
+deny "projects create with no name" 'doppler projects create'
+deny "projects create with two positionals" 'doppler projects create a b'
+
+# 2. Read-only mentions (file paths, search patterns, git history) vs credential files & hidden invocations
+allow "observed #2: sed -n reading hooks/doppler-wrapper.py" "sed -n '1,100p' hooks/doppler-wrapper.py"
+allow "observed #2: sed -n multi-range reading hooks/doppler-wrapper.py" "sed -n '1,20p;40,60p' hooks/doppler-wrapper.py"
+allow "observed #2: sed -n regex address print" "sed -n '/decide/p' hooks/doppler-wrapper.py"
+allow "observed #2: sed -n with -e" "sed -n -e '1,50p' hooks/doppler-wrapper.py"
+allow "observed #2: grep over hooks/doppler-wrapper.py" "grep -n 'decide' hooks/doppler-wrapper.py"
+allow "cd && sed -n over hooks/doppler-wrapper.py" "cd /tmp/wt && sed -n '1,80p' hooks/doppler-wrapper.py"
+allow "sed -n piped to grep" "sed -n '1,50p' hooks/doppler-wrapper.py | grep -n 'allow'"
+allow "rg over hooks/" "rg -n 'doppler' hooks/ 2>/dev/null"
+allow "cat hooks/doppler-wrapper.py" "cat hooks/doppler-wrapper.py"
+allow "head and tail on hooks/doppler-wrapper.py" "head -n 20 hooks/doppler-wrapper.py && tail -n 20 hooks/doppler-wrapper.py"
+allow "wc -l on hooks/doppler-wrapper.py" "wc -l hooks/doppler-wrapper.py"
+allow "ls hooks/" "ls -la hooks/doppler-wrapper.py"
+allow "diff on hooks/doppler-wrapper.py" "diff -u hooks/doppler-wrapper.py /tmp/other.py"
+allow "git log on hooks/doppler-wrapper.py" "git log -n 10 --oneline -- hooks/doppler-wrapper.py"
+allow "git show HEAD:hooks/doppler-wrapper.py" "git show HEAD:hooks/doppler-wrapper.py"
+allow "git diff on hooks/doppler-wrapper.py" "git diff HEAD -- hooks/doppler-wrapper.py"
+allow "git grep doppler" "git grep -n 'doppler' hooks/"
+allow "git blame on hooks/doppler-wrapper.py" "git blame -L 1,20 hooks/doppler-wrapper.py"
+allow "git branch --list with quoted pattern (#783)" "git branch --list '*doppler*'"
+allow "git branch -a (#783)" "git branch -a"
+deny "must stay denied: git branch creating branch (#783)" "git branch doppler-new"
+deny "must stay denied: git branch -a with positional (#783)" "git branch -a doppler-new"
+deny "must stay denied: git branch -D deleting branch (#783)" "git branch -D doppler-old"
+deny "must stay denied: cat ~/.doppler/.doppler.yaml" 'cat ~/.doppler/.doppler.yaml'
+deny "must stay denied: cat ~/.doppler/fallback.json" 'cat ~/.doppler/fallback.json'
+deny "must stay denied: cat .doppler.yaml" 'cat .doppler.yaml'
+deny "must stay denied: grep inside ~/.doppler/.doppler.yaml" 'grep token ~/.doppler/.doppler.yaml'
+deny "must stay denied: sed -n inside ~/.doppler/.doppler.yaml" "sed -n '1,10p' ~/.doppler/.doppler.yaml"
+deny "must stay denied: head .doppler.yaml" 'head -n 5 .doppler.yaml'
+deny "must stay denied: ls ~/.doppler" 'ls -la ~/.doppler'
+deny "must stay denied: git show HEAD:.doppler.yaml" 'git show HEAD:.doppler.yaml'
+deny "must stay denied: quoted .doppler path" 'cat "~/.doppler/.doppler.yaml"'
+cwd_deny "must stay denied: cwd inside ~/.doppler" /Users/x/.doppler 'grep doppler config.yaml'
+deny "must stay denied: xargs doppler secrets" 'echo X | xargs doppler secrets'
+deny "must stay denied: xargs without pipe" 'xargs doppler secrets'
+deny "must stay denied: bash -c doppler secrets" "bash -c 'doppler secrets'"
+deny "must stay denied: sed e command executes shell" "sed -n '1e doppler secrets get X' hooks/doppler-wrapper.py"
+deny "must stay denied: sed s///e flag executes shell" "sed 's/.*/doppler secrets get X/e' hooks/doppler-wrapper.py"
+deny "must stay denied: sed -i mutates file" "sed -i 's/a/b/' hooks/doppler-wrapper.py"
+deny "must stay denied: sed -f reads external script" "sed -f script.sed hooks/doppler-wrapper.py"
+deny "must stay denied: rg --pre executes preprocessor" "rg --pre sh doppler hooks/"
+deny "must stay denied: sort --compress-program executes program" "sort --compress-program=sh doppler.txt"
+deny "must stay denied: git -c sets config" "git -c core.pager='doppler secrets get X' log"
+deny "must stay denied: git diff --ext-diff" "git diff --ext-diff hooks/doppler-wrapper.py"
+deny "must stay denied: grep with unquoted \$PAT expansion" 'grep -rn "$PAT" hooks/doppler-wrapper.py'
+deny "must stay denied: cat with command substitution" 'cat $(echo hooks/doppler-wrapper.py)'
+deny "must stay denied: unquoted glob could reach ~/.doppler" 'grep doppler ~/.d*/*.yaml'
+deny "must stay denied: read-only piped into sh" 'grep doppler docs/ | sh'
+deny "must stay denied: read-only redirected to file" 'grep doppler docs/ > /tmp/out'
+
+# 3. Specific deny messages state which part could print a secret value
+deny "deny message names secrets get" 'doppler secrets get X' '`secrets get`'
+deny "deny message says could print a secret value" 'doppler secrets get X' 'could print a secret value'
+deny "deny message names secrets set" 'doppler secrets set X val' '`secrets set`'
+deny "deny message names secrets delete" 'doppler secrets delete X' '`secrets delete`'
+deny "deny message names configs tokens" 'doppler configs tokens create x' '`configs tokens`'
+deny "deny message names configure" 'doppler configure get token' '`configure`'
+deny "deny message names unknown flag" 'doppler --debug secrets --only-names' '`--debug`'
+deny "deny message blames run with -p prefix (#783)" 'doppler -p app run' '`run` has an unapproved flag'
+deny "deny message blames run with -p prefix and bad child (#783)" 'doppler -p app run -- doppler secrets get X' '`run` has an unapproved flag'
+deny "deny message for -p run before secrets does not blame run flags (#783)" 'doppler -p run secrets get X' 'flag `-p` before the subcommand'
+deny "deny message for run flag before run still blames run flags (#783)" 'doppler --no-fallback run -- env' 'AFTER the `run` word'
+deny "deny message names credential path" 'cat ~/.doppler/.doppler.yaml' '.doppler.yaml'
+deny "deny message names indirect command" 'xargs doppler secrets' 'xargs'
+deny "deny message names unapproved read-only option" "sed -n '1e id' hooks/doppler-wrapper.py" '`sed`'
+deny "URL deny message says could print a secret value" 'psql postgres://app:hunter2@db.internal/app' 'could print a secret value'
+
 echo "== #666: the deny messages name neither override, ask the user, and stay in step with the allow list and the README =="
 # The checker takes the hook dir, the README and the cwd-free hook wrapper as arguments, so the same code
 # runs on the real files (must be green) and on scratch copies carrying ONE mutation each (must go red).
@@ -2073,9 +2217,11 @@ for c in (f"{D} secrets get X --plain > /literal/path", f"{D} secrets download -
 # SAFE_FORMS vs the allow decisions: EVERY command the message offers (any backticked span that names the
 # CLI, or the eval bootstrap) is allowed by the hook as written, wrapped or not.
 spans = [s for s in all_spans if D in s or s.startswith("eval ")]
-check(len(spans) == 11, f"the message offers exactly 11 commands to replay ({len(spans)} found)")
+check(len(spans) == 14, f"the message offers exactly 14 commands to replay ({len(spans)} found)")
 for s in spans:
-    concrete = s.replace("[flags] ", "").replace("<cmd>", "true").replace("NAME,NAME", "A,B").replace(" [--repo R]", "")
+    concrete = (s.replace("[flags] ", "").replace("<cmd>", "true").replace("NAME,NAME", "A,B")
+                .replace(" [--repo R]", "").replace('"<name>"', '"My Env"').replace("<slug>", "stg")
+                .replace("<project>", "app").replace("<env>", "dev"))
     concrete = re.sub(r"\bNAME\b", "X", concrete)
     check(rc_err(concrete)[0] == 0, f"an offered form is allowed by the hook: {concrete}")
 # The advertised run sub-forms are replayed too.
@@ -2086,9 +2232,12 @@ for c in (f"{D} run --no-fallback -- true", f"{D} run --only-secrets A,B -- true
 
 # SAFE_FORMS vs the README: each offered form is documented there, the file form is documented as allowed
 # but not offered, both overrides are documented with the reason the message omits them.
-for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "gh secret set", "secrets set", "secrets delete", "--no-file --format env",
+for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "environments create", "configs create",
+            "projects create", "gh secret set", "secrets set", "secrets delete", "--no-file --format env",
             "sassydog-secret-set", "sassydog-secret-delete"):
     check(tok in g.SAFE_FORMS and tok in section, f"SAFE_FORMS and the README both carry: {tok}")
+for what, text in (("CLI deny output", cli), ("URL deny output", url), ("README", section), ("hook docstring", open(py).read())):
+    check("could print a secret value" in text, f"{what} describes the rule as 'could print a secret value'")
 check("> /literal/path" in section and "stays ALLOWED but the deny message does not offer it" in section,
       "the README documents the file form as allowed but not offered")
 check(all(o in section for o in OVERRIDES), "the README documents both overrides")
@@ -2124,7 +2273,7 @@ step666() { python3 -I -B "$WORK/step666.py" "$1" "$2" "${3:-$REPO_ROOT/scripts/
 step_out="$(step666 "$REPO_ROOT/hooks" "$REPO_ROOT/README.md")"
 step_pass="$(grep -c '^PASS ' <<<"$step_out")"
 step_fail="$(grep -c '^FAIL \|Traceback' <<<"$step_out")"
-if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 49 ]; then
+if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 59 ]; then
     ok "#666: the messages, SAFE_FORMS, the allow decisions and the README agree ($step_pass checks)"
 else
     bad "#666: the messages, SAFE_FORMS, the allow decisions and the README agree"
@@ -2185,9 +2334,9 @@ mut666 "the file form returns to the message" bash-secret-guard.py '-p/-c before
 mut666 "the file form returns with a different path" bash-secret-guard.py '-p/-c before it); `doppler secrets --only-names`; ' '-p/-c before it); `doppler secrets get NAME --plain > /tmp/NAME.env`; `doppler secrets --only-names`; '
 mut666 "the file form returns as --output" bash-secret-guard.py '-p/-c before it); `doppler secrets --only-names`; ' '-p/-c before it); `doppler secrets substitute T --output /tmp/o`; `doppler secrets --only-names`; '
 mut666 "--only-names is listed before run" bash-secret-guard.py '(the whole command, nothing else): ' '(the whole command, nothing else): `doppler secrets --only-names`; '
-mut666 "the message offers a form the hook denies" bash-secret-guard.py 'or `doppler configs`; ' 'or `doppler configs` or `doppler secrets get X --plain`; '
-mut666 "the message offers a denied form behind a cd prefix" bash-secret-guard.py 'or `doppler configs`; ' 'or `doppler configs` or `cd /tmp && doppler secrets get X`; '
-mut666 "the message offers a denied form wrapped in bash -c" bash-secret-guard.py 'or `doppler configs`; ' 'or `doppler configs` or `bash -c '"'"'doppler secrets get X'"'"'`; '
+mut666 "the message offers a form the hook denies" bash-secret-guard.py 'or `doppler projects create NAME`; ' 'or `doppler projects create NAME` or `doppler secrets get X --plain`; '
+mut666 "the message offers a denied form behind a cd prefix" bash-secret-guard.py 'or `doppler projects create NAME`; ' 'or `doppler projects create NAME` or `cd /tmp && doppler secrets get X`; '
+mut666 "the message offers a denied form wrapped in bash -c" bash-secret-guard.py 'or `doppler projects create NAME`; ' 'or `doppler projects create NAME` or `bash -c '"'"'doppler secrets get X'"'"'`; '
 mut666 "the message stops advertising --no-fallback" bash-secret-guard.py 'mention doppler; `--no-fallback` and `--only-secrets NAME,NAME` (upper' 'mention doppler; `--only-secrets NAME,NAME` (upper'
 mut666 "the README stops documenting the file form as allowed-not-offered" README.md 'stays ALLOWED but the deny message does not offer it' 'is documented'
 mut666 "the README drops the ask-the-user quote" README.md 'If you believe this is a false deny, stop and ask the user; do not look for a way around it.' 'Ask.'
@@ -2237,13 +2386,22 @@ if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; d=json.loads(sys.argv[1
 else
     bad "agy guard denies Doppler printing command (rc=$rc out=$agy_out)"
 fi
-agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'psql postgres://u:pw@db.example/app')" | bash -c "$agy_cmd")"
+agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'psql postgres://u:pw@db.internal/app')" | bash -c "$agy_cmd")"
 rc=$?
 if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny" and "literal password" in d["reason"].lower() and "SASSYDOG_ALLOW_" not in d["reason"]' "$agy_out" 2>/dev/null; then
     ok "agy guard denies credentialed URL"
 else
     bad "agy guard denies credentialed URL (rc=$rc out=$agy_out)"
 fi
+for agy_ok in 'doppler environments create "My Env" stg -p my-app' "sed -n '1,100p' hooks/doppler-wrapper.py" 'psql postgres://user:password@db.internal/app'; do
+    agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command "$agy_ok")" | bash -c "$agy_cmd")"
+    rc=$?
+    if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
+        ok "agy guard allows (#783): $agy_ok"
+    else
+        bad "agy guard allows (#783): $agy_ok (rc=$rc out=$agy_out)"
+    fi
+done
 agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'doppler secrets --only-names')" | bash -c "$agy_cmd")"
 rc=$?
 if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then

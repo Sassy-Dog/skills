@@ -20,7 +20,7 @@ flag tables and parsers. The expansion and glob triggers and the inert-view toke
 guess at those names here are deleted: they were a treadmill (#649 to #654, #659) and they
 false-denied prose (#652, #657). A new expansion form found in review is a Known limit, not a rule.
 
-1. Doppler value-printing guard, deny by construction.
+1. Doppler value-printing guard, deny when a command could print a secret value.
    Trigger: the command mentions `doppler` in any spelling the text can show. The raw text is
    lower-cased, Unicode-folded and ANSI-C escapes are decoded; then `doppler` is looked for
    both as written and with every character that is not a letter, digit or whitespace removed
@@ -28,7 +28,8 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
    all trigger; a backslash-newline is removed first, as the shell joins the lines;
    the ANSI-C escapes x, u, U, octal, c and e are decoded). That is the whole trigger: a name
    the text does not spell is not guessed at.
-   A triggered command is allowed only if the ENTIRE command is exactly one of:
+   A triggered command is allowed only if it is a safe read-only mention (below) or the ENTIRE
+   command is exactly one of:
      1. `doppler [global flags] secrets [flags] --only-names`, optionally followed by one of
         `| wc -l`, `| head -n N`, `| grep [-cqxFiwv] LITERAL` (names only, so nothing to leak)
      2. `doppler [global flags] run [flags] -- <rest>` or `run --command '<string>'`, where
@@ -75,7 +76,9 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
         delete form is a plain simple command
      4. a bare non-printing subcommand: login, logout, setup, configs, projects,
         environments, me, update, activity, changelog, open, settings, flags, help,
-        --version, --help
+        --version, --help, or a non-printing management create subcommand:
+        `environments create`, `configs create`, `projects create` (allowing quoted literal
+        names/descriptions; `configs tokens ...` stays denied because it prints a token)
    where "exactly one" means: a single simple command (no ; & | && || newline, backtick, $(,
    <(, >(, <<, <, >& ...; the one exception is the 3d write/delete forms, which carry `< path`,
    `$(cat <path>)` and `>/dev/null 2>&1`), no environment prefix, no wrapper, the command word is the literal
@@ -85,10 +88,23 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
    [A-Za-z0-9._/~-], no `.`/`..` segment, is not under /dev, /proc or /sys (case-folded), and a relative
    path may not start with a device-like segment (fd, stdout, tty, ...); a relative path is also
    resolved against the event's `cwd` (a previous call may have done `cd /dev`).
+   Read-only mentions (#783): a command that never invokes the CLI is also allowed when EVERY
+   simple command in a `|`/`&&`/`||`/`;` chain (with no expansion, no substitution, no glob in an
+   unquoted word, no redirect except optional `2>/dev/null`) is `cd` or one of a small closed set
+   of read-only inspection commands (`cat`, `head`, `tail`, `nl`, `wc`, `ls`, `stat`, `file`,
+   `basename`, `dirname`, `realpath`, `readlink`, `cmp`, `uniq`, `cut`, `tr`, `sort`, `diff`,
+   `grep`, `egrep`, `fgrep`, `rg`, `sed` with `p`-only scripts, `git status|log|show|diff|grep|blame|ls-files|rev-parse|branch|add`)
+   using only its approved options, and no argument or `cwd` references a Doppler credential/config
+   path (any segment starting with `.doppler`, such as `~/.doppler/.doppler.yaml`). Everything else
+   (e.g., `xargs`, `bash -c`, `sed` `e`/`w`/`r`/`-i`, `rg --pre`, `git -c`) falls back to the deny.
 2. Literal credentialed URL guard. The raw text embeds scheme://[user]:password@host (scheme
    postgres(ql)/mysql/mongodb/redis(s)/amqp(s), optional +driver, case-insensitive). A password
    that starts with an unquoted `$name`, `${` or `$(` is an environment reference and passes;
-   inside single quotes `$` is literal and does not.
+   inside single quotes `$` is literal and does not. Obviously fake credentials are allowed: a
+   fixed list of placeholder passwords (`password`, `passwd`, `pass`, `pwd`, `secret`, `changeme`,
+   `placeholder`, `redacted`, `dummy`, `fake`, `test`, `example`, `xxx`, `***`, `<password>`, ...)
+   or a reserved RFC 2606/6761 host (`example.com`, `example.net`, `example.org`, `*.example.*`,
+   `*.example`, `*.invalid`). A real-looking password on a non-reserved host is still denied.
 
 Per-command bypass: LEADING, unquoted `SASSYDOG_ALLOW_DOPPLER_PRINT=1` /
 `SASSYDOG_ALLOW_CREDENTIAL_URL=1` assignments (the first thing in the command: a `cd x &&` before
@@ -149,8 +165,8 @@ arithmetic-subscript evaluation inside builtins (`let 'a[$(...)]'`, `declare -i 
 'a[$(...)]' x`, `test -v 'a[$(...)]'`; let and declare -i run it on bash 3.2 and 5, printf -v and test -v
 on bash 5 only). Out of scope too:
 on-disk scripts and Makefiles, an encoded payload piped to a shell, a name split inside an interpreter string
-(implicit or spaced concatenation passes, unspaced `"a"+"b"` denies), credential-file reads (.env, the CLI token
-file), tools other than Bash and Monitor (Monitor is covered via the Bash matcher, see Tools above; Read, Grep,
+(implicit or spaced concatenation passes, unspaced `"a"+"b"` denies), credential-file reads that do not
+mention the CLI (`.env`; `.doppler` credential paths such as `~/.doppler/.doppler.yaml` are denied), tools other than Bash and Monitor (Monitor is covered via the Bash matcher, see Tools above; Read, Grep,
 PowerShell and MCP shell tools are not).
 The deny messages do not name either override and do not offer the file form (#666): the overrides are
 for a human or a skill a human wrote, documented in the README, and an agent that is denied is told to stop
@@ -161,7 +177,7 @@ redirect targets, a redirected file that is read back afterwards, `doppler run -
 `printenv` / `doppler run --command 'echo $X'` (a child can print its own environment: the
 child decides), a two-step symlink rename (`ln -s <doppler> /tmp/dp`, then `/tmp/dp secrets`:
 each command text is innocent alone), a relative redirect when the event carries no `cwd`, `password=` / `?password=` URL forms, and false denies for any
-text that mentions doppler outside the sanitized spots above (a `grep doppler docs/`, an `echo`): a human can use the bypass; an agent that is denied stops and asks.
+text that mentions doppler outside the sanitized spots and closed read-only command set above (an `echo`): a human can use the bypass; an agent that is denied stops and asks.
 """
 
 import json
@@ -172,9 +188,19 @@ import unicodedata
 
 URL_RE = re.compile(
     r"(?:postgres(?:ql)?|mysql|mongodb|redis|rediss|amqps?)(?:\+[a-z0-9.+-]+)?"
-    r"://[^:@/\s]*:([^@/\s]+)@[^/\s]+",
+    r"://[^:@/\s]*:([^@/\s]+)@([^/?#\s]+)",
     re.I,
 )
+PLACEHOLDER_PASSWORDS = frozenset((
+    "password", "passwd", "pass", "pwd", "secret", "changeme", "placeholder",
+    "redacted", "dummy", "fake", "test", "example", "xxx", "***",
+    "<password>", "<pass>", "<pwd>", "<secret>",
+    "{password}", "{pass}", "{pwd}", "{secret}",
+    "your-password", "your_password", "fake-password", "fake_password",
+    "test-password", "test_password", "my-password", "my_password",
+))
+RESERVED_EXACT_HOSTS = frozenset(("example.com", "example.net", "example.org"))
+RESERVED_HOST_SUFFIXES = (".example.com", ".example.net", ".example.org", ".example", ".invalid")
 BYPASS_DOPPLER = "SASSYDOG_ALLOW_DOPPLER_PRINT=1"
 BYPASS_URL = "SASSYDOG_ALLOW_CREDENTIAL_URL=1"
 BYPASS_PREFIX_RE = re.compile(
@@ -197,7 +223,9 @@ SAFE_FORMS = (
     "mention doppler; `--no-fallback` and `--only-secrets NAME,NAME` (upper-case names only) are "
     "accepted on `run` and narrow it; run flags go AFTER the `run` word, only global flags and "
     "-p/-c before it); `doppler secrets --only-names`; "
-    "a bare non-printing subcommand such as `doppler setup` or `doppler configs`; "
+    "a bare or create non-printing subcommand such as `doppler setup`, `doppler configs`, "
+    "`doppler environments create \"<name>\" <slug> -p <project>`, `doppler configs create NAME -p <project> -e <env>`, "
+    "or `doppler projects create NAME`; "
     "`doppler sassydog-gh-secret-set NAME [--repo R]` (the plugin's wrapper reads the value and hands it "
     "to `gh secret set`); to WRITE a secret without printing it and with a readable error if it fails: "
     "`doppler sassydog-secret-set NAME < /literal/path` (the wrapper hides the value and shows the CLI's "
@@ -208,18 +236,20 @@ SAFE_FORMS = (
     ">/dev/null 2>&1`; `eval \"$(doppler secrets download "
     "--no-file --format env 2>/dev/null)\"` (alone: nothing may follow it)."
 )
-DOPPLER_MSG = (
-    "this command mentions doppler and is not one of the allowed Doppler forms, so it could "
-    "print secret values to the transcript. " + SAFE_FORMS + " Quoted text in the arguments of "
-    "`git commit|tag`, `gh issue|pr create|edit|comment|close|reopen|review|merge` and `gh release "
-    "create|edit`, and the body of a quoted-delimiter `--body-file - <<'EOF'` / `-F - <<'EOF'` heredoc ending its line, is not scanned when the WHOLE command is plain words, quotes, "
-    "`git add|status`, `cd` and those message commands with plain options (no `$(`, `$`, backtick, backslash, `#`, parentheses, `-e`/`--amend`, no `export` or `git config`); a message "
-    "must be written `-m 'text'` or `-F - <<'EOF'`, not `-m \"$(cat <<'EOF'...)\"`; any other text that mentions the word is denied."
+SANITIZE_NOTE = (
+    "Quoted text in the arguments of `git commit|tag`, `gh issue|pr create|edit|comment|close|reopen|review|merge` "
+    "and `gh release create|edit`, and the body of a quoted-delimiter `--body-file - <<'EOF'` / `-F - <<'EOF'` "
+    "heredoc ending its line, is not scanned when the WHOLE command is plain words, quotes, `git add|status`, "
+    "`cd` and those message commands with plain options (no `$(`, `$`, backtick, backslash, `#`, parentheses, "
+    "`-e`/`--amend`, no `export` or `git config`); a message must be written `-m 'text'` or `-F - <<'EOF'`, "
+    "not `-m \"$(cat <<'EOF'...)\"`; read-only inspection commands (`grep`, `rg`, `sed -n '1,10p'`, `cat`, "
+    "`head`, `tail`, `git log|show|diff`, ...) with approved options and no expansion or .doppler credential "
+    "path are allowed; any other text that mentions the word is denied."
 )
 URL_MSG = (
-    "the command embeds a URL with a literal password (scheme://user:password@host). "
-    "Pass the value through the environment instead (`doppler run -- <cmd>` and read the "
-    "variable in the child)."
+    "the command embeds a URL with a literal password (scheme://user:password@host), which "
+    "could print a secret value to the transcript. Pass the value through the environment instead "
+    "(`doppler run -- <cmd>` and read the variable in the child)."
 )
 
 # ---- trigger -------------------------------------------------------------------------------
@@ -293,8 +323,10 @@ OWNER_ASSIGN_RE = re.compile(
 # (`git add`, `git status`, `cd`). Any other simple command (`export`, `git config`, an assignment
 # alone, `alias`, `eval`, `sh`, ...) makes sanitize() return the raw text for the WHOLE input, so
 # editor state or an alias set in an earlier command cannot turn a blanked message into code.
+GIT_ADD_FLAGS = frozenset(("-A", "--all", "-u", "--update", "-n", "--dry-run", "-v", "--verbose",
+                           "-f", "--force", "-N", "--intent-to-add", "--renormalize"))
 OWNER_NEXT = {
-    "git": {"commit": "git_commit", "tag": "git_tag", "add": "safe", "status": "safe"},
+    "git": {"commit": "git_commit", "tag": "git_tag", "add": "git_add", "status": "safe"},
     "gh": {"issue": "gh_issue", "pr": "gh_pr", "release": "gh_release"},
     "gh_issue": {v: "gh_args" for v in ("create", "edit", "comment", "close", "reopen")},
     "gh_pr": {v: "gh_args" for v in ("create", "edit", "comment", "close", "reopen", "review", "merge")},
@@ -408,7 +440,7 @@ def _sanitize(text):
         # End of a simple command: it must be complete, then the state resets to a new command.
         if state in ("git_commit", "git_tag") and not has_msg:
             raise ValueError("no message: an editor could open")
-        if state not in ARGS and state not in ("start", "safe"):
+        if state not in ARGS and state not in ("start", "safe", "git_add"):
             raise ValueError("incomplete command")
         if state == "start" and assigned:
             raise ValueError("assignment with no command")
@@ -459,6 +491,18 @@ def _sanitize(text):
             if state != "gh_args" and GIT_MSG_RE.match(plain):
                 has_msg = True
             out.append(shown)
+        elif state == "git_add":
+            if (CWD and _has_doppler_credential_path(CWD)) or _has_doppler_credential_path(plain):
+                raise ValueError("doppler credential path in git add")
+            if plain.startswith("-") and plain not in ("-", "--"):
+                ok_short = not plain.startswith("--") and len(plain) > 1 and all(
+                    "-" + ch in GIT_ADD_FLAGS for ch in plain[1:]
+                )
+                if plain not in GIT_ADD_FLAGS and not ok_short:
+                    raise ValueError("git add option not on the allow list")
+                out.append(raw)
+            else:
+                out.append("")
         else:
             out.append(raw)
             if state == "safe":
@@ -679,6 +723,16 @@ BARE_SUBS = {
 }
 INFO_FLAGS = {"--version", "-v", "--help", "-h"}
 
+STRICT_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@:=,+~-")
+TEXT_VAL_RE = re.compile(r"[^-\x00-\x1f\x7f`$\\][^\x00-\x1f\x7f`$\\]*")
+MGMT_CREATE_SPECS = {
+    "environments": ({"-y", "--yes"}, {"-p", "--project", "--name", "--slug"},
+                     {"--name": TEXT_VAL_RE}, 2),
+    "configs": ({"-y", "--yes"}, {"-p", "--project", "-e", "--environment", "-c", "--config", "--name"},
+                {"--name": TEXT_VAL_RE}, 1),
+    "projects": ({"-y", "--yes"}, {"--name", "--description"},
+                 {"--name": TEXT_VAL_RE, "--description": TEXT_VAL_RE}, 1),
+}
 
 CWD = None  # the event's working directory, set per command by analyze()
 
@@ -844,6 +898,56 @@ def check_string(s):
     return bool(s.strip()) and not any(x in s for x in ("$(", "`", "<(", ">(")) and not triggered(s)
 
 
+def tokenize_literal(cmd):
+    """Split a single literal `doppler ...` command into argv words, or None on any expansion/metachar."""
+    n, i = len(cmd), 0
+    toks = []
+    while i < n:
+        while i < n and cmd[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        buf, quoted = [], False
+        while i < n and cmd[i] not in " \t":
+            c = cmd[i]
+            if c in STRICT_WORD_CHARS:
+                buf.append(c)
+                i += 1
+            elif c in "'\"":
+                quoted = True
+                j = cmd.find(c, i + 1)
+                if j < 0:
+                    return None
+                body = cmd[i + 1:j]
+                if any(x in body for x in "\n\r\0") or (c == '"' and any(x in body for x in "$`\\")):
+                    return None
+                buf.append(body)
+                i = j + 1
+            else:
+                return None
+        if not toks and (quoted or "".join(buf) != "doppler"):
+            return None
+        toks.append("".join(buf))
+    return toks if toks and toks[0] == "doppler" else None
+
+
+def allowed_mgmt_create(toks, i, sub):
+    """`environments create`, `configs create`, `projects create` without printing any secret value."""
+    bools, vals, patterns, max_pos = MGMT_CREATE_SPECS[sub]
+    parsed = parse_args(toks, i, GLOBAL_BOOL | bools, GLOBAL_VAL | vals, patterns)
+    if not parsed:
+        return False
+    flags, pos = parsed
+    if not pos or pos[0] != "create":
+        return False
+    rest_pos = pos[1:]
+    if len(rest_pos) > max_pos or not all(TEXT_VAL_RE.fullmatch(p) for p in rest_pos):
+        return False
+    if sub == "environments":
+        return bool(rest_pos) or "--name" in flags or "--slug" in flags
+    return bool(rest_pos) or "--name" in flags
+
+
 def allowed_strict(cmd):
     """True when the whole command is exactly one of the allowed Doppler forms."""
     cmd = cmd.strip()
@@ -861,7 +965,13 @@ def allowed_strict(cmd):
     if cmd.startswith("doppler ") and SECRET_SET_RE.search(cmd):
         return allowed_wrapper_set(cmd)
     if not STRICT_RE.fullmatch(cmd):
-        return False
+        toks = tokenize_literal(cmd)
+        if toks is None:
+            return False
+        g = parse_global(toks)
+        if g is None or g[0] >= len(toks) or toks[g[0]] not in MGMT_CREATE_SPECS:
+            return False
+        return allowed_simple(toks, None, False)
     toks = cmd.split()
     for t in toks:
         if t not in ("|", ">") and ("|" in t or ">" in t):
@@ -916,11 +1026,15 @@ def allowed_simple(toks, redirect, has_tail):
     if sub == "secrets":
         return allowed_secrets(toks, i + 1, redirect, has_tail)
     if sub in BARE_SUBS and not has_tail and redirect is None:
-        bools, vals = BARE_SUBS[sub]
         if sub == "me":
             return i + 1 == len(toks) and not glob
+        bools, vals = BARE_SUBS[sub]
         parsed = parse_args(toks, i + 1, GLOBAL_BOOL | bools, GLOBAL_VAL | vals)
-        return bool(parsed) and not parsed[1]
+        if parsed and not parsed[1]:
+            return True
+        if sub in MGMT_CREATE_SPECS:
+            return allowed_mgmt_create(toks, i + 1, sub)
+        return False
     return False
 
 
@@ -1088,6 +1202,434 @@ def allowed_secrets(toks, i, redirect, has_tail):
     return False
 
 
+# ---- read-only mentions (#783) --------------------------------------------------------------
+
+RO_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=,+@%^-")
+RO_SEPARATORS = ("&&", "||", "|", ";")
+RO_DEVNULL_RE = re.compile(r"2>[ \t]*/dev/null(?=[ \t]*(?:$|&&|\|\||[|;]))")
+RO_SED_LINE_RE = re.compile(r"(?:[0-9]+|\$)(?:,(?:[0-9]+|\$))?p")
+RO_SED_REGEX_RE = re.compile(r"/[^/\n\r\\;]+/(?:,(?:[0-9]+|\$|/[^/\n\r\\;]+/))?p")
+
+RO_SIMPLE_CMDS = {
+    "cat": ({"-A", "-b", "-e", "-E", "-n", "-s", "-t", "-T", "-u", "-v",
+             "--show-all", "--number-nonblank", "--number", "--squeeze-blank",
+             "--show-ends", "--show-tabs", "--show-nonprinting"}, set(), False),
+    "head": ({"-q", "-v", "--quiet", "--silent", "--verbose"},
+             {"-n", "--lines", "-c", "--bytes"}, True),
+    "tail": ({"-q", "-v", "--quiet", "--silent", "--verbose"},
+             {"-n", "--lines", "-c", "--bytes"}, True),
+    "nl": ({"-p", "--no-renumber"},
+           {"-b", "--body-numbering", "-d", "--section-delimiter", "-f", "--footer-numbering",
+            "-h", "--header-numbering", "-i", "--line-increment", "-l", "--join-blank-lines",
+            "-n", "--number-format", "-s", "--number-separator", "-v", "--starting-line-number",
+            "-w", "--number-width"}, False),
+    "wc": ({"-c", "-m", "-l", "-L", "-w", "--bytes", "--chars", "--lines",
+            "--max-line-length", "--words"}, set(), False),
+    "ls": ({"-a", "-A", "-d", "-F", "-G", "-h", "-i", "-l", "-L", "-n", "-r", "-R",
+            "-S", "-t", "-1", "--all", "--almost-all", "--directory", "--classify",
+            "--human-readable", "--reverse", "--recursive", "--size", "--color"},
+           {"--color"}, False),
+    "stat": ({"-L", "-f", "-x", "-t", "--dereference", "--terse"},
+             {"-c", "--format"}, False),
+    "file": ({"-b", "-i", "-I", "-L", "-z", "--brief", "--mime", "--mime-type", "--dereference"},
+             set(), False),
+    "basename": ({"-a", "-z", "--multiple", "--zero"}, {"-s", "--suffix"}, False),
+    "dirname": ({"-z", "--zero"}, set(), False),
+    "realpath": ({"-e", "-m", "-P", "-L", "-q", "-s", "--canonicalize-existing",
+                  "--canonicalize-missing", "--no-symlinks", "--quiet", "--strip"}, set(), False),
+    "readlink": ({"-e", "-m", "-f", "-n", "-q", "-s", "-v", "--canonicalize",
+                  "--canonicalize-existing", "--canonicalize-missing", "--no-newline",
+                  "--quiet", "--silent", "--verbose"}, set(), False),
+    "cmp": ({"-b", "-l", "-s", "--print-bytes", "--verbose", "--quiet", "--silent"},
+            {"-i", "-n", "--ignore-initial", "--bytes"}, False),
+    "uniq": ({"-c", "-d", "-D", "-i", "-u", "--count", "--repeated", "--all-repeated",
+              "--ignore-case", "--unique"},
+             {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"}, False),
+    "cut": ({"-s", "-n", "--only-delimited", "--complement"},
+            {"-b", "-c", "-d", "-f", "--bytes", "--characters", "--delimiter",
+             "--fields", "--output-delimiter"}, False),
+    "tr": ({"-c", "-C", "-d", "-s", "-t", "--complement", "--delete",
+            "--squeeze-repeats", "--truncate-set1"}, set(), False),
+    "sort": ({"-b", "-c", "-C", "-d", "-f", "-g", "-h", "-i", "-M", "-n", "-r", "-R",
+              "-u", "-V", "--ignore-leading-blanks", "--check", "--dictionary-order",
+              "--ignore-case", "--general-numeric-sort", "--human-numeric-sort",
+              "--ignore-nonprinting", "--month-sort", "--numeric-sort", "--reverse",
+              "--random-sort", "--unique", "--version-sort"},
+             {"-k", "-t", "--key", "--field-separator"}, False),
+    "diff": ({"-a", "-b", "-B", "-c", "-i", "-N", "-q", "-r", "-u", "-w", "-y",
+              "--text", "--ignore-space-change", "--ignore-blank-lines", "--context",
+              "--ignore-case", "--new-file", "--brief", "--recursive", "--unified",
+              "--ignore-all-space", "--side-by-side"},
+             {"-U", "-C", "--unified", "--context", "--color"}, False),
+    "grep": ({"-a", "-b", "-c", "-E", "-F", "-G", "-h", "-H", "-i", "-I", "-l", "-L",
+              "-n", "-o", "-P", "-q", "-r", "-R", "-s", "-v", "-w", "-x", "-Z",
+              "--text", "--byte-offset", "--count", "--extended-regexp", "--fixed-strings",
+              "--basic-regexp", "--no-filename", "--with-filename", "--ignore-case",
+              "--files-with-matches", "--files-without-match", "--line-number",
+              "--only-matching", "--perl-regexp", "--quiet", "--silent", "--recursive",
+              "--dereference-recursive", "--no-messages", "--invert-match",
+              "--word-regexp", "--line-regexp", "--color", "--colour"},
+             {"-A", "-B", "-C", "-e", "-m", "--after-context", "--before-context",
+              "--context", "--regexp", "--max-count", "--include", "--exclude",
+              "--exclude-dir", "--color", "--colour"}, False),
+    "rg": ({"-a", "-c", "-E", "-F", "-H", "-h", "-i", "-l", "-L", "-n", "-N", "-o",
+            "-P", "-q", "-s", "-S", "-u", "-U", "-v", "-w", "-x", "-z",
+            "--text", "--count", "--count-matches", "--fixed-strings", "--with-filename",
+            "--no-filename", "--ignore-case", "--files", "--files-with-matches",
+            "--files-without-match", "--line-number", "--no-line-number", "--only-matching",
+            "--pcre2", "--quiet", "--no-messages", "--smart-case", "--case-sensitive",
+            "--unrestricted", "--multiline", "--invert-match", "--word-regexp",
+            "--line-regexp", "--heading", "--no-heading", "--hidden", "--no-ignore",
+            "--vimgrep", "--json"},
+           {"-A", "-B", "-C", "-d", "-e", "-g", "-m", "-M", "-t", "-T",
+            "--after-context", "--before-context", "--context", "--max-depth",
+            "--regexp", "--glob", "--iglob", "--max-count", "--max-columns",
+            "--type", "--type-not", "--sort", "--sortr", "--color"}, False),
+}
+RO_SIMPLE_CMDS["egrep"] = RO_SIMPLE_CMDS["grep"]
+RO_SIMPLE_CMDS["fgrep"] = RO_SIMPLE_CMDS["grep"]
+
+RO_GIT_SUBS = {
+    "status": ({"-s", "--short", "-b", "--branch", "--porcelain", "--ignored"},
+               {"-u", "--untracked-files"}, False),
+    "log": ({"--oneline", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status",
+             "--graph", "--decorate", "--all", "--no-merges", "--merges", "--first-parent",
+             "-p", "--patch", "--reverse", "--abbrev-commit"},
+            {"-n", "--max-count", "--grep", "--author", "--since", "--until", "--after",
+             "--before", "--format", "--pretty", "-S", "-G", "-L"}, True),
+    "show": ({"--stat", "--numstat", "--shortstat", "--name-only", "--name-status",
+              "--oneline", "-p", "--patch", "-s", "--no-patch"},
+             {"--format", "--pretty", "-U", "--unified"}, False),
+    "diff": ({"--cached", "--staged", "--stat", "--numstat", "--shortstat", "--name-only",
+              "--name-status", "--check", "--no-index", "-w", "--ignore-all-space",
+              "-b", "--ignore-space-change", "--unified", "--no-ext-diff"},
+             {"-U", "--unified", "-S", "-G"}, False),
+    "grep": ({"-n", "--line-number", "-i", "--ignore-case", "-F", "--fixed-strings",
+              "-E", "--extended-regexp", "-w", "--word-regexp", "-v", "--invert-match",
+              "-c", "--count", "-l", "--files-with-matches", "-h", "-H", "-q", "--quiet",
+              "--cached"},
+             {"-e", "-A", "-B", "-C"}, False),
+    "blame": ({"-l", "-s", "-n", "-e", "-w", "--line-porcelain", "--porcelain"}, {"-L"}, False),
+    "ls-files": ({"-c", "-d", "-m", "-o", "-i", "-k", "-u", "-z", "--cached", "--others",
+                  "--modified", "--deleted", "--ignored", "--full-name"},
+                 {"-x", "--exclude"}, False),
+    "rev-parse": ({"--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref",
+                   "--short", "--verify", "-q", "--quiet"}, set(), False),
+    "branch": ({"--show-current", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--list"},
+               {"--contains", "--merged", "--no-merged"}, False),
+    "add": (GIT_ADD_FLAGS, set(), False),
+}
+RO_ALL_CMDS = frozenset(RO_SIMPLE_CMDS) | {"cd", "sed", "git"}
+
+
+def _has_doppler_credential_path(s):
+    """True when any path/value segment starts with `.doppler` (e.g. `~/.doppler/.doppler.yaml`)."""
+    for seg in re.split(r"[/\\:=,]", s.lower()):
+        if seg.startswith(".doppler"):
+            return True
+    return False
+
+
+def _sed_script_ok(script):
+    """Accept only address-print scripts (`1,100p`, `/re/p`), never `e`, `s///`, `w`, `r`, `q`, `d`."""
+    parts = [p.strip() for p in script.split(";") if p.strip()]
+    if not parts:
+        return False
+    return all(RO_SED_LINE_RE.fullmatch(p) or RO_SED_REGEX_RE.fullmatch(p) for p in parts)
+
+
+def _ro_parse_args(toks, bools, vals, allow_num_flag=False, multi_vals=()):
+    """Parse read-only command options (supports `--`, `--flag=val`, short clusters, `-n20`)."""
+    short_bools = {f for f in bools if len(f) == 2 and f[0] == "-" and f[1] != "-"}
+    short_vals = {f for f in vals if len(f) == 2 and f[0] == "-" and f[1] != "-"}
+    flags, pos, multi = {}, [], []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "--":
+            pos.extend(toks[i + 1:])
+            break
+        if t.startswith("-") and t != "-":
+            if allow_num_flag and re.fullmatch(r"-[0-9]+", t):
+                flags[t] = True
+                i += 1
+                continue
+            name, eq, val = t.partition("=")
+            if eq:
+                if name not in vals:
+                    return None
+                flags[name] = val
+                if name in multi_vals:
+                    multi.append(val)
+                i += 1
+                continue
+            if name in bools:
+                flags[name] = True
+                i += 1
+                continue
+            if name in vals:
+                if i + 1 >= len(toks):
+                    return None
+                v = toks[i + 1]
+                flags[name] = v
+                if name in multi_vals:
+                    multi.append(v)
+                i += 2
+                continue
+            if not t.startswith("--") and len(t) > 2:
+                j = 1
+                ok = True
+                while j < len(t):
+                    ch = "-" + t[j]
+                    if ch in short_bools:
+                        flags[ch] = True
+                        j += 1
+                    elif ch in short_vals:
+                        if j + 1 < len(t):
+                            v = t[j + 1:]
+                            i += 1
+                        elif i + 1 < len(toks):
+                            v = toks[i + 1]
+                            i += 2
+                        else:
+                            return None
+                        flags[ch] = v
+                        if ch in multi_vals:
+                            multi.append(v)
+                        j = -1
+                        break
+                    else:
+                        ok = False
+                        break
+                if not ok:
+                    return None
+                if j != -1:
+                    i += 1
+                continue
+            return None
+        pos.append(t)
+        i += 1
+    return flags, pos, multi
+
+
+def tokenize_ro(cmd):
+    """Tokenize a read-only command pipeline/chain with NO expansion or substitution; None otherwise."""
+    n, i = len(cmd), 0
+    cmds, cur = [], []
+    while i < n:
+        while i < n and cmd[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        m = RO_DEVNULL_RE.match(cmd, i)
+        if m:
+            if not cur:
+                return None
+            i = m.end()
+            continue
+        sep = next((s for s in RO_SEPARATORS if cmd.startswith(s, i)), None)
+        if sep:
+            if not cur:
+                return None
+            cmds.append(cur)
+            cur = []
+            i += len(sep)
+            continue
+        buf, quoted = [], False
+        while i < n and cmd[i] not in " \t;&|":
+            c = cmd[i]
+            if c in RO_WORD_CHARS or (c == "~" and not buf and not quoted):
+                buf.append(c)
+                i += 1
+            elif c in "'\"":
+                quoted = True
+                j = cmd.find(c, i + 1)
+                if j < 0:
+                    return None
+                body = cmd[i + 1:j]
+                if any(x in body for x in "\n\r\0") or (c == '"' and any(x in body for x in "$`\\")):
+                    return None
+                buf.append(body)
+                i = j + 1
+            else:
+                return None
+        if not buf and not quoted:
+            return None
+        cur.append(("".join(buf), quoted))
+    if not cur:
+        return None
+    cmds.append(cur)
+    return cmds
+
+
+def _ro_cmd_ok(toks):
+    if not toks or toks[0][1]:
+        return False
+    cmd = toks[0][0]
+    args = [w for w, _ in toks[1:]]
+    if cmd == "cd":
+        parsed = _ro_parse_args(args, {"-L", "-P"}, set())
+        return bool(parsed) and len(parsed[1]) == 1
+    if cmd == "sed":
+        parsed = _ro_parse_args(args, {"-n", "-E", "-r", "--quiet", "--silent", "--regexp-extended"},
+                                {"-e", "--expression"}, multi_vals=("-e", "--expression"))
+        if not parsed:
+            return False
+        _, pos, scripts = parsed
+        if scripts:
+            return all(_sed_script_ok(s) for s in scripts)
+        return bool(pos) and _sed_script_ok(pos[0])
+    if cmd == "git":
+        j = 0
+        while j < len(args):
+            a, q = toks[1 + j]
+            if a == "--no-pager":
+                j += 1
+            elif a == "-C" and j + 1 < len(args):
+                j += 2
+            else:
+                break
+        if j >= len(args) or toks[1 + j][1]:
+            return False
+        sub = args[j]
+        if sub not in RO_GIT_SUBS:
+            return False
+        bools, vals, allow_num = RO_GIT_SUBS[sub]
+        parsed = _ro_parse_args(args[j + 1:], bools, vals, allow_num_flag=allow_num)
+        if not parsed:
+            return False
+        if sub == "branch":
+            flags, pos, _ = parsed
+            return bool(flags) and (not pos or "--list" in flags)
+        return True
+    if cmd in RO_SIMPLE_CMDS:
+        bools, vals, allow_num = RO_SIMPLE_CMDS[cmd]
+        return _ro_parse_args(args, bools, vals, allow_num_flag=allow_num) is not None
+    return False
+
+
+def readonly_mention_ok(cmd):
+    """True when `cmd` is a chain/pipeline of safe read-only commands with no `.doppler` credential path."""
+    if CWD and _has_doppler_credential_path(CWD):
+        return False
+    cmds = tokenize_ro(cmd)
+    if not cmds:
+        return False
+    for toks in cmds:
+        if any(_has_doppler_credential_path(w) for w, _ in toks):
+            return False
+        if not _ro_cmd_ok(toks):
+            return False
+    return True
+
+
+def _find_doppler_credential_token(cmd):
+    for raw in cmd.split():
+        cleaned = raw.strip("'\"")
+        if _has_doppler_credential_path(cleaned):
+            return cleaned
+    return None
+
+
+def _find_run_subcommand(toks):
+    """Index of `run` when preceded only by GLOBAL_BOOL / GLOBAL_VAL / PC_VAL (matching `run_head_ok`)."""
+    for k in range(1, len(toks)):
+        if toks[k] != "run":
+            continue
+        pre = parse_args(toks[:k], 1, GLOBAL_BOOL, GLOBAL_VAL | PC_VAL)
+        if pre is not None and not pre[1]:
+            return k
+    return None
+
+
+def explain_doppler_toks(toks):
+    """Which part of a `doppler ...` argv could print a secret value (shared by both guard layers)."""
+    if len(toks) < 2:
+        return "bare CLI invocation needs an allowed non-printing subcommand, or it could print a secret value to the transcript"
+    if _find_run_subcommand(toks) is not None:
+        return "`run` has an unapproved flag, missing `--`/`--command`, or an unverified child command, so it could print a secret value to the transcript"
+    i = 1
+    first_pc_idx = None
+    while i < len(toks) and toks[i].startswith("-"):
+        name, eq, val = toks[i].partition("=")
+        if name in GLOBAL_BOOL and not eq:
+            i += 1
+        elif name in GLOBAL_VAL:
+            if not eq and i + 1 >= len(toks):
+                return f"flag `{toks[i]}` is missing its value, so it could print a secret value to the transcript"
+            i += 1 if eq else 2
+        elif name in PC_VAL:
+            if not eq and i + 1 >= len(toks):
+                return f"flag `{toks[i]}` is missing its value, so it could print a secret value to the transcript"
+            if first_pc_idx is None:
+                first_pc_idx = i
+            i += 1 if eq else 2
+        else:
+            if name in (RUN_BOOL | RUN_VAL) and "run" in toks[i + 1:]:
+                return ("run flags (`--no-cache`, `--no-fallback`, `--only-secrets`, `--format`, ...) must go "
+                        "AFTER the `run` word, not before it, so the CLI and guard cannot disagree on the "
+                        "subcommand and it could print a secret value to the transcript")
+            return f"flag `{toks[i]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
+    if first_pc_idx is not None:
+        if i >= len(toks) or toks[i] not in (GH_SET_SUB, SECRET_SET_SUB, SECRET_DEL_SUB):
+            return f"flag `{toks[first_pc_idx]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
+    if i >= len(toks):
+        return "global flags alone without an allowed subcommand could print a secret value to the transcript"
+    sub = toks[i]
+    rest = toks[i + 1:]
+    if sub == "secrets":
+        if rest and rest[0] == "delete":
+            return ("`secrets delete` prints the remaining secrets table unless both stdout and stderr "
+                    "go to `/dev/null` (`>/dev/null 2>&1`), so it could print a secret value to the transcript")
+        if rest and rest[0] == "set":
+            return ("`secrets set` prints a table with the values it wrote unless the value comes from "
+                    "a file and both stdout and stderr go to `/dev/null` (`>/dev/null 2>&1`), so it could print "
+                    "a secret value to the transcript")
+        if rest and rest[0] == "get":
+            return "`secrets get` prints secret values unless redirected to a literal file path, so it could print a secret value to the transcript"
+        if rest and rest[0] == "download":
+            return "`secrets download` with `--no-file` prints secret values unless redirected to a literal file path, so it could print a secret value to the transcript"
+        if rest and rest[0] == "substitute":
+            return "`secrets substitute` prints substituted secret values unless written to a literal file path, so it could print a secret value to the transcript"
+        return "`secrets` prints secret values unless `--only-names` is passed with approved flags and no extra arguments, so it could print a secret value to the transcript"
+    if sub == "configure":
+        return "`configure` can print the CLI's stored token, so it could print a secret value to the transcript"
+    if sub == "configs" and rest and rest[0] == "tokens":
+        return "`configs tokens` can create or print a service token, so it could print a secret value to the transcript"
+    if sub == "run":
+        return "`run` has an unapproved flag, missing `--`/`--command`, or an unverified child command, so it could print a secret value to the transcript"
+    if sub in BARE_SUBS:
+        return f"subcommand `{sub}` uses an unapproved sub-action, flag or argument, so it could print a secret value to the transcript"
+    return f"subcommand `{sub}` is not an allowed non-printing form, so it could print a secret value to the transcript"
+
+
+def explain_doppler_deny(cmd):
+    """State the actual reason why `cmd` was denied by the text guard."""
+    cred = _find_doppler_credential_token(cmd)
+    if cred:
+        return f"path '{cred}' references a Doppler credential or config file, so reading it could print a secret value to the transcript"
+    joined = join_continuations(cmd).strip()
+    if joined.startswith("eval "):
+        return ("`eval` bootstrap accepts only the bare `--no-file --format env` substitution "
+                "alone, so another form or tail could print a secret value to the transcript")
+    if joined.startswith(("doppler ", "doppler\t")):
+        if single_simple(joined, redirects=True):
+            toks = tokenize_literal(joined) or joined.split()
+            return explain_doppler_toks(toks)
+        head = re.split(r"(?:&&|\|\||[;|&<\n\r])", joined, maxsplit=1)[0].strip()
+        toks = tokenize_literal(head) or head.split()
+        if toks and toks[0] == "doppler" and _find_run_subcommand(toks) is not None:
+            return "`run` must be a single command with no chaining, pipe or redirection, or it could print a secret value to the transcript"
+        return explain_doppler_toks(toks)
+    first = joined.split(None, 1)[0] if joined.split() else ""
+    first_plain = first.strip("'\"")
+    if first_plain in RO_ALL_CMDS:
+        return (f"command `{first_plain}` uses an unapproved option, script, redirect or shell expansion while mentioning "
+                "the CLI, so it could run a command or print a secret value to the transcript")
+    return (f"command '{first_plain or 'command'}' mentions the CLI outside an allowed non-printing form or read-only "
+            "command, so it could run the CLI or print a secret value to the transcript")
+
+
 # ---- bypass and URL --------------------------------------------------------------------------
 
 
@@ -1103,11 +1645,32 @@ def split_bypass(cmd):
     return BYPASS_DOPPLER in toks, BYPASS_URL in toks, body
 
 
+def _fake_url_credential(pw, hostport, trailing_at):
+    """True for obviously fake URL credentials (placeholder passwords or RFC 2606/6761 reserved hosts)."""
+    if trailing_at:
+        return False
+    host = hostport.rstrip(".,;:)>]}'\"")
+    if any(ch in host for ch in "@'\""):
+        return False
+    if pw.lower() in PLACEHOLDER_PASSWORDS:
+        return True
+    host = re.split(r"[?#]", host, maxsplit=1)[0]
+    if host.startswith("[") and "]" in host:
+        host = host[1:host.index("]")]
+    else:
+        host = host.split(":", 1)[0]
+    host = host.lower()
+    return host in RESERVED_EXACT_HOSTS or host.endswith(RESERVED_HOST_SUFFIXES)
+
+
 def url_violation(text):
     scan = QuoteScanner(text)
     for m in URL_RE.finditer(text):
-        pw = m.group(1)
+        pw, hostport = m.group(1), m.group(2)
         if re.match(r"\$[A-Za-z_{(]", pw) and not scan.in_single(m.start(1)):
+            continue
+        trailing_at = text[m.end(2):m.end(2) + 1] == "@"
+        if _fake_url_credential(pw, hostport, trailing_at):
             continue
         return True
     return False
@@ -1118,8 +1681,13 @@ def analyze(command, cwd=None):
     CWD = cwd if isinstance(cwd, str) and cwd.startswith("/") else None
     bd, bu, body = split_bypass(command)
     problems = []
-    if not bd and triggered(sanitize(body)) and not allowed_strict(join_continuations(body)):
-        problems.append(DOPPLER_MSG)
+    if not bd and triggered(sanitize(body)):
+        joined = join_continuations(body)
+        if not allowed_strict(joined) and not readonly_mention_ok(joined):
+            problems.append(
+                f"{explain_doppler_deny(body)} (not one of the allowed Doppler forms). "
+                f"{SAFE_FORMS} {SANITIZE_NOTE}"
+            )
     if not bu and url_violation(body if (bd or bu) else command):
         problems.append(URL_MSG)
     return problems

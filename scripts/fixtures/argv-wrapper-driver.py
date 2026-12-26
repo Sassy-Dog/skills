@@ -356,6 +356,41 @@ allowed("run --help", S + ["run", "--help"])
 for sub in ("login", "logout", "configs", "projects", "environments", "me", "update", "activity", "changelog", "open", "settings", "flags"):
     allowed(f"bare {sub}", S + [sub])
 allowed("configs with -p", S + ["configs", "-p", "app"])
+# #783: non-printing management create forms pass in the wrapper too (including `!` prefix in Claude Code)
+for kind in ("capture", "pipe", "tty"):
+    allowed(f"environments create on {kind}", S + ["environments", "create", "My Staging Env", "stg", "-p", "app"], kind)
+    allowed(f"configs create on {kind}", S + ["configs", "create", "dev_branch", "-p", "app", "-e", "dev"], kind)
+    allowed(f"projects create on {kind}", S + ["projects", "create", "my-app", "--description", "My app"], kind)
+allowed("environments create with --name and --slug", S + ["environments", "create", "--name", "QA Env", "--slug", "qa", "--project", "app"])
+allowed("environments -p before create", S + ["environments", "-p", "app", "create", "QA Env", "qa"])
+allowed("configs create with --name", S + ["configs", "create", "--name", "dev_branch", "-p", "app", "-e", "dev"])
+allowed("projects create with --name", S + ["--json", "projects", "create", "--name", "my-app"])
+denied("environments create with no name or slug", S + ["environments", "create"])
+denied("environments create with too many positionals", S + ["environments", "create", "a", "b", "c"])
+denied("environments create with --token", S + ["environments", "create", "QA", "qa", "--token", "dp.st.x"])
+denied("environments create with --debug", S + ["--debug", "environments", "create", "QA", "qa"])
+denied("environments create with space in -p", S + ["environments", "create", "QA", "qa", "-p", "my app"])
+denied("configs tokens create stays denied", S + ["configs", "tokens", "create", "ci-tok", "-p", "app", "-c", "prd"])
+denied("configs get stays denied", S + ["configs", "get"])
+denied("projects create with no name", S + ["projects", "create"])
+denied("projects create with two positionals", S + ["projects", "create", "a", "b"])
+sh_allowed("environments create under a real shell with quotes (observed #1)", '%s environments create "My Env" stg -p app' % SHIM)
+
+# #783: wrapper deny messages state the actual reason and say could print a secret value
+for label, argv, frag in (
+    ("secrets get", ["secrets", "get", "X"], "`secrets get`"),
+    ("configs tokens", ["configs", "tokens", "create", "x"], "`configs tokens`"),
+    ("configure get", ["configure", "get", "token"], "`configure`"),
+    ("secrets delete", ["secrets", "delete", "X"], "`secrets delete`"),
+    ("--debug", ["--debug", "secrets", "--only-names"], "`--debug`"),
+    ("-p app run", ["-p", "app", "run"], "`run` has an unapproved flag"),
+    ("-p app run --debug", ["-p", "app", "run", "--debug", "--", "true"], "`run` has an unapproved flag"),
+    ("-p run secrets get", ["-p", "run", "secrets", "get", "X"], "flag `-p` before the subcommand"),
+    ("--no-fallback run -- env", ["--no-fallback", "run", "--", "env"], "AFTER the `run` word"),
+):
+    r = denied(f"wrapper deny reason ({label})", S + argv)
+    check(frag in r.seen and "could print a secret value" in r.seen,
+          f"wrapper deny reason mentions {frag} and 'could print a secret value'", repr(r.seen))
 allowed("download PATH (writes the file itself)", S + ["secrets", "download", "out.env"])
 allowed("download PATH with --format", S + ["secrets", "download", "--format", "env", "out.env"])
 allowed("substitute --output", S + ["secrets", "substitute", "tpl.txt", "--output", "out.txt"])
@@ -882,6 +917,8 @@ corpus = [
     "D -p a -c b run -- env", "D run --no-fallback -- echo hi", "D run --only-secrets A,B -- true",
     "D run --command 'echo $X'", "D run -- sh -c 'echo $X'", "D setup", "D configs", "D projects", "D me",
     "D --version", "D --help", "D help secrets", "D run --help",
+    'D environments create "My Env" stg -p app', "D configs create dev_branch -p app -e dev",
+    'D projects create my-app --description "My app"',
     "D secrets get X --plain > out.txt", "D secrets get A B -p a -c b > out.txt", "D secrets download --no-file --format env > out.env",
     "D secrets download out.env", "D secrets substitute tpl.txt > out.txt", "D secrets substitute tpl.txt --output out.txt",
     'eval "$(D secrets download --no-file --format env)"', 'eval "$(D secrets download --no-file --format env -p a -c b 2>/dev/null)"',

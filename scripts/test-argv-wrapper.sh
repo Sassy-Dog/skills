@@ -26,8 +26,11 @@
 #     fails: none of them sets a secret);
 #   - the bootstrap shape (`secrets download --no-file --format env [-p P] [-c C]`) is allowed on a "pipe"
 #     (what `eval "$(...)"` hands it) and nowhere a capture is; `secrets set` and `secrets delete` only with
-#     fd 1 AND fd 2 on /dev/null; `--only-names`, `run`, bare subcommands, `download PATH` and `substitute --output`
-#     print nothing and are allowed on any stdout.
+#     fd 1 AND fd 2 on /dev/null; `--only-names`, `run`, bare subcommands, the non-printing create subcommands
+#     (`environments create`, `configs create`, `projects create`, #783), `download PATH` and
+#     `substitute --output` print nothing and are allowed on any stdout.
+#   - denied wrapper calls state the actual reason (which part could print a secret value) and say
+#     "could print a secret value" (#783).
 #
 # Asserted, each a committed case:
 #   - SPELLINGS (the acceptance item): the printing form `secrets get X` reached through `$D`, `"$D"`, `${D}`,

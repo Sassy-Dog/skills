@@ -1,5 +1,5 @@
 {
-  "description": "Sassy Dog guard: blocks Doppler invocations that print secret values and commands that embed credentialed URLs, and puts the argv wrapper hooks/shim/doppler first on the agent's Bash PATH. See README.md, 'Bash guard hook'.",
+  "description": "Sassy Dog guard: blocks Doppler invocations that could print a secret value and commands that embed non-placeholder credentialed URLs, and puts the argv wrapper hooks/shim/doppler first on the agent's Bash PATH. See README.md, 'Bash guard hook'.",
   "hooks": {
     "SessionStart": [
       {
