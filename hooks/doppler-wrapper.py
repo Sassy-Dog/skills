@@ -46,8 +46,9 @@ redirections, only the file descriptor it was handed. Kinds, from fstat on fd 1 
            (`secrets download --no-file --format env [-p P] [-c C]`, which `eval "$(...)"` consumes) may
            have it. A wrapper cannot tell `eval "$(...)"` from `echo "$(...)"`, and a pipe into `gh
            secret set` from a pipe into `cat`: the second is why sassydog-gh-secret-set exists.
-  devnull  fd 1 is /dev/null. `secrets set NAME` is allowed only with BOTH fd 1 and fd 2 on /dev/null,
-           because `set` prints a table with the values it wrote.
+  devnull  fd 1 is /dev/null. `secrets set NAME` and `secrets delete NAME` are allowed only with BOTH
+           fd 1 and fd 2 on /dev/null, because `set` prints a table with the values it wrote and
+           `delete` prints the remaining secrets table.
 Forms that print nothing (`--only-names`, `run`, bare subcommands, `environments create`,
 `configs create`, `projects create`, `--version`, `help`, `download PATH`, `substitute --output PATH`)
 are allowed with any sink, blocking only commands that could print a secret value to the transcript.
@@ -188,21 +189,33 @@ def secrets_set_form(g, toks):
         re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:=.*)?", parsed[1][0], re.S) is not None
 
 
-def gh_set_form(g, toks):
-    """(index of the args after the subcommand, parsed args) when toks is the wrapper's own subcommand."""
+def secrets_delete_form(g, toks):
+    """True for `[global flags] secrets delete NAME [-p P] [-c C] [--yes]`: the sink rule is the caller's."""
     p = g.parse_global(toks)
+    if p is None or p[0] + 1 >= len(toks) or toks[p[0]] != "secrets" or toks[p[0] + 1] != "delete":
+        return False
+    parsed = g.parse_args(toks, p[0] + 2, g.GLOBAL_BOOL | {"--yes"}, g.GLOBAL_VAL | g.PC_VAL)
+    return bool(parsed) and len(parsed[1]) == 1 and g.GH_NAME_RE.fullmatch(parsed[1][0]) is not None
+
+
+def gh_set_form(g, toks):
+    """(doppler flags, gh flags, NAME) when toks is `sassydog-gh-secret-set`, else None."""
+    p = g.parse_global(toks, allow_pc=True)
     if p is None or p[0] >= len(toks) or toks[p[0]] != g.GH_SET_SUB:
         return None
-    return g.parse_gh_secret_set(toks, p[0] + 1)
+    parsed = g.parse_gh_secret_set(toks, p[0] + 1)
+    if parsed is None:
+        return None
+    return dict(p[1], **parsed[0]), parsed[1], parsed[2]
 
 
 def secret_form(g, toks):
-    """(subcommand, doppler flags, NAME) when toks is `sassydog-secret-set|delete NAME [-p P] [-c C]`, else None."""
-    p = g.parse_global(toks)
+    """(subcommand, doppler flags, NAME) when toks is `sassydog-secret-set|delete`, else None."""
+    p = g.parse_global(toks, allow_pc=True)
     if p is None or p[0] >= len(toks) or toks[p[0]] not in (g.SECRET_SET_SUB, g.SECRET_DEL_SUB):
         return None
     parsed = g.parse_secret_wrapper(toks, p[0] + 1)
-    # The global flags that stood before the subcommand are kept: they belong before `secrets` on the real call.
+    # Global and -p/-c flags that stood before the subcommand are kept (globals go before `secrets`, -p/-c after it).
     return None if parsed is None else (toks[p[0]], dict(p[1], **parsed[0]), parsed[1])
 
 
@@ -227,6 +240,11 @@ def decide(g, argv, kind, err_devnull):
         if kind == "devnull" and err_devnull:
             return 0, ""
         return DENY, ("`secrets set` prints a table holding the values it wrote unless BOTH stdout and stderr "
+                      "go to /dev/null (`>/dev/null 2>&1`), so it could print a secret value to the transcript")
+    if secrets_delete_form(g, toks):
+        if kind == "devnull" and err_devnull:
+            return 0, ""
+        return DENY, ("`secrets delete` prints the remaining secrets table unless BOTH stdout and stderr "
                       "go to /dev/null (`>/dev/null 2>&1`), so it could print a secret value to the transcript")
     if g.allowed_simple(toks, None, False):
         return 0, ""
@@ -306,8 +324,8 @@ def gh_secret_set(real, argv):
     if gh is None:
         sys.stderr.write("doppler-wrapper: gh was not found on PATH; nothing was set\n")
         return 127
-    # -p/-c belong to the `secrets` command, after it; the global flags come before it (the allow list
-    # refuses -p/-c before the subcommand, and the real CLI does not take them there).
+    # -p/-c belong to the `secrets` command, after it; the global flags come before it (the wrapper
+    # accepts -p/-c before sassydog-* too and forwards them after `secrets`, since the real CLI rejects them before).
     glob = {k: v for k, v in cli.items() if k in g.GLOBAL_BOOL or k in g.GLOBAL_VAL}
     scoped = {k: v for k, v in cli.items() if k not in glob}
     get = [real] + _flags(glob) + ["secrets", "get", name, "--plain"] + _flags(scoped)

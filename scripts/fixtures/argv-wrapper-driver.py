@@ -455,6 +455,22 @@ sh_allowed("set under a real shell with < file >/dev/null 2>&1", "%s secrets set
 sh_denied("set under a real shell with stdout discarded only", "%s secrets set NAME < in.txt >/dev/null" % SHIM)
 sh_allowed("set NAME=\"$(cat file)\" both discarded", '%s secrets set NAME="$(cat in.txt)" >/dev/null 2>&1' % SHIM)
 
+section("secrets delete: only with stdout AND stderr discarded (#784)")
+allowed("delete NAME --yes, both discarded", S + ["secrets", "delete", "NAME", "--yes"], "devnull2")
+allowed("delete NAME without --yes, both discarded", S + ["secrets", "delete", "NAME"], "devnull2")
+allowed("delete with -p/-c, both discarded", S + ["secrets", "delete", "NAME", "-p", "a", "-c", "b", "--yes"], "devnull2")
+denied("delete on a capture", S + ["secrets", "delete", "NAME", "--yes"], "capture")
+denied("delete with stdout discarded only", S + ["secrets", "delete", "NAME", "--yes"], "devnull")
+denied("delete on a pipe", S + ["secrets", "delete", "NAME", "--yes"], "pipe")
+denied("delete on a file", S + ["secrets", "delete", "NAME", "--yes"], "file")
+denied("delete with two names", S + ["secrets", "delete", "A", "B", "--yes"], "devnull2")
+denied("delete with no name", S + ["secrets", "delete", "--yes"], "devnull2")
+denied("delete with a bad name", S + ["secrets", "delete", "1BAD", "--yes"], "devnull2")
+denied("delete with an unknown flag", S + ["secrets", "delete", "NAME", "--raw", "--yes"], "devnull2")
+denied("delete with -p before secrets", S + ["-p", "a", "secrets", "delete", "NAME", "--yes"], "devnull2")
+sh_allowed("delete under a real shell with >/dev/null 2>&1", "%s secrets delete NAME -p app -c prd --yes >/dev/null 2>&1" % SHIM)
+sh_denied("delete under a real shell with stdout discarded only", "%s secrets delete NAME --yes >/dev/null" % SHIM)
+
 # ---- spellings the text hook cannot see ------------------------------------------------------------------------
 
 section("spellings the shell resolves before the wrapper sees them (the acceptance item)")
@@ -610,6 +626,12 @@ for label, argv in (
 ):
     denied(f"sassydog-gh-secret-set with {label}", GS + argv, env={"FAKE_OUT": "v"})
     check(not gh_calls(), f"... and gh never ran ({label})")
+r = run(S + ["-p", "app", "-c", "prd", "sassydog-gh-secret-set", "MY_SECRET", "--repo", "o/r"], env={"FAKE_OUT": "v"})
+check(r.rc == 0 and calls() == [["secrets", "get", "MY_SECRET", "--plain", "-p", "app", "-c", "prd"]],
+      "sassydog-gh-secret-set with -p/-c before the subcommand forwards them after secrets get (#784)", repr(calls()))
+r = run(S + ["--no-check-version", "-p", "a", "sassydog-gh-secret-set", "MY_SECRET", "--project", "b", "-c", "prd"], env={"FAKE_OUT": "v"})
+check(r.rc == 0 and calls() == [["--no-check-version", "secrets", "get", "MY_SECRET", "--plain", "-p", "b", "-c", "prd"]],
+      "sassydog-gh-secret-set keeps globals before secrets and the LAST -p/-c after it", repr(calls()))
 sh_denied("the old text pipe into gh secret set (a wrapper cannot tell it from a capture)", "%s secrets get X --plain | gh secret set X" % SHIM)
 sh_allowed("sassydog-gh-secret-set through a spelling the text hook cannot see", 'D=%s; $D sassydog-gh-secret-set N --repo o/r' % D, env={"FAKE_OUT": "v"})
 
@@ -798,9 +820,26 @@ for label, argv in (
     ("delete with --yes (the wrapper adds it)", SDEL + ["A", "--yes"]),
     ("delete with --raw", SDEL + ["A", "--raw"]),
     ("delete with --token", SDEL + ["A", "--token", "t"]),
-    ("delete with -p before the subcommand", S + ["-p", "a", "sassydog-secret-delete", "A"]),
+    ("delete with -p flag value starting with a dash", S + ["-p", "--json", "sassydog-secret-delete", "A"]),
+    ("set with -p flag value starting with a dash", S + ["-p", "--json", "sassydog-secret-set", "A"], ),
 ):
     denied(label, argv, env=set_env())
+r = run(S + ["-p", "app", "-c", "prd", "sassydog-secret-delete", "MY_KEY"], env={"FAKE_OUT": "t"})
+check(r.rc == 0 and calls() == [["secrets", "delete", "MY_KEY", "--yes", "-p", "app", "-c", "prd"]]
+      and r.seen == "deleted MY_KEY in app/prd\n",
+      "delete with -p/-c before the subcommand: forwarded after secrets delete, named in confirmation (#784)", f"{calls()} {r.seen!r}")
+r = run(S + ["--no-check-version", "-p", "a", "sassydog-secret-delete", "MY_KEY", "--project", "b", "-c", "prd"], env={"FAKE_OUT": "t"})
+check(r.rc == 0 and calls() == [["--no-check-version", "secrets", "delete", "MY_KEY", "--yes", "-p", "b", "-c", "prd"]]
+      and r.seen == "deleted MY_KEY in b/prd\n",
+      "delete with -p before and --project after: global stays before, last -p wins", f"{calls()} {r.seen!r}")
+r = run(S + ["-p", "app", "-c", "prd", "sassydog-secret-set", "MY_KEY"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY", "-p", "app", "-c", "prd"]]
+      and r.seen == "set MY_KEY in app/prd\n",
+      "set with -p/-c before the subcommand: forwarded after secrets set, named in confirmation (#784)", f"{calls()} {r.seen!r}")
+r = run(S + ["-p", "a", "sassydog-secret-set", "MY_KEY", "--project=b", "-c", "prd"], stdin="val.txt", env=set_env())
+check(r.rc == 0 and calls() == [["secrets", "set", "MY_KEY", "-p", "b", "-c", "prd"]]
+      and r.seen == "set MY_KEY in b/prd\n",
+      "set with -p before and --project= after: last -p wins", f"{calls()} {r.seen!r}")
 sh_denied("secrets delete stays denied (it prints the remaining table; the wrapper's delete is the allowed form)", "%s secrets delete X" % SHIM)
 sh_denied("secrets delete --yes stays denied", "%s secrets delete X --yes" % SHIM)
 sh_allowed("sassydog-secret-set through a spelling the text hook cannot see", 'D=%s; $D sassydog-secret-set N < in.txt' % SHIM, env=set_env())
@@ -885,10 +924,15 @@ corpus = [
     'eval "$(D secrets download --no-file --format env)"', 'eval "$(D secrets download --no-file --format env -p a -c b 2>/dev/null)"',
     "D secrets set NAME < in.txt >/dev/null 2>&1", 'D secrets set NAME="$(cat in.txt)" >/dev/null 2>&1',
     "D secrets set NAME -p a -c b < in.txt >/dev/null 2>/dev/null",
+    "D secrets delete NAME --yes >/dev/null 2>&1",
+    "D secrets delete NAME -p a -c b --yes >/dev/null 2>/dev/null",
     "D sassydog-gh-secret-set NAME", "D sassydog-gh-secret-set NAME --repo o/r -p a -c b",
+    "D -p a -c b sassydog-gh-secret-set NAME --repo o/r",
     "D sassydog-secret-set NAME < in.txt", "D sassydog-secret-set NAME -p a -c b < in.txt",
+    "D -p a -c b sassydog-secret-set NAME < in.txt",
     "D --no-check-version sassydog-secret-set NAME < in.txt", "D sassydog-secret-delete NAME",
     "D sassydog-secret-delete NAME -p a -c b",
+    "D -p a -c b sassydog-secret-delete NAME",
 ]
 for tmpl in corpus:
     cmd = tmpl.replace("D ", D + " ", 1) if tmpl.startswith("D ") else tmpl.replace("(D ", "(" + D + " ")

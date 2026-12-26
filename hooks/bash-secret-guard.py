@@ -43,7 +43,7 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
      3. `doppler secrets get NAME... [flags] > <literal path>`, `secrets download --no-file
         [flags] > <literal path>`, `secrets download [flags] <literal path>`, and
         `secrets substitute <template> [flags] (> | --output) <literal path>`
-     3b. `doppler sassydog-gh-secret-set NAME [-p P] [-c C] [--repo R | --env E | --app A | --org O |
+     3b. `doppler [global flags | -p P | -c C] sassydog-gh-secret-set NAME [-p P] [-c C] [--repo R | --env E | --app A | --org O |
         --visibility V | --no-store]`, a subcommand the WRAPPER provides (#670). It runs the real
         `secrets get NAME --plain`, holds the value in memory and feeds it to `gh secret set NAME` on
         gh's stdin, so the value never crosses a pipe the wrapper cannot see. The old text pipe
@@ -56,15 +56,19 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
         needs the loaded shell inside one call; a follow-up command runs as
         `doppler run [-p P] [-c C] -- <command>` (form 2). The gate extracts every doppler
         command under skills/ and requires it to pass)
-     3d. WRITING a secret: `doppler [global flags] secrets set NAME [-p P] [-c C] < <literal path>`
-        or `... set NAME="$(cat <literal path>)" ...`, in both cases ending in `>/dev/null 2>&1`
-        or `>/dev/null 2>/dev/null` (a blank before the first `>` is required, after it optional; nothing after it). `set` prints a table with the values
-        unless its output is discarded, and the value comes from a file, so it never appears in
-        the command text. A value on the command line (`set NAME=value`) is not allowed.
-        The cost of that form is that its stderr is discarded too, so a failed write shows only
-        an exit code; form 3e is the same write with a readable failure
-     3e. the wrapper's `doppler [global flags] sassydog-secret-set NAME [-p P] [-c C] < <literal path>`
-        and `doppler [global flags] sassydog-secret-delete NAME [-p P] [-c C]` (#755). Neither
+     3d. WRITING or DELETING a secret without the wrapper:
+        `doppler [global flags] secrets set NAME [-p P] [-c C] < <literal path>`,
+        `... set NAME="$(cat <literal path>)" ...`, or
+        `doppler [global flags] secrets delete NAME [-p P] [-c C] [--yes]`, in all cases ending in
+        `>/dev/null 2>&1` or `>/dev/null 2>/dev/null` (a blank before the first `>` is required,
+        after it optional; nothing after it). `set` prints a table with the values and `delete`
+        prints the remaining secrets table unless output is discarded; for `set`, the value comes
+        from a file so it never appears in the command text (a value on the command line,
+        `set NAME=value`, is not allowed). The cost of that form is that stderr is discarded too,
+        so a failure shows only an exit code; form 3e is the same write/delete with a readable failure
+        when the wrapper is on PATH (while form 3d remains the fallback on harnesses without it)
+     3e. the wrapper's `doppler [global flags | -p P | -c C] sassydog-secret-set NAME [-p P] [-c C] < <literal path>`
+        and `doppler [global flags | -p P | -c C] sassydog-secret-delete NAME [-p P] [-c C]` (#755, #784). Neither
         takes a redirect of its own output: the wrapper runs the real `secrets set` (value on stdin,
         stdout discarded) or `secrets delete NAME --yes`, captures the CLI's stderr and prints it
         with every occurrence of the value removed, so a failed write says why and a successful one
@@ -76,7 +80,7 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
         `environments create`, `configs create`, `projects create` (allowing quoted literal
         names/descriptions; `configs tokens ...` stays denied because it prints a token)
    where "exactly one" means: a single simple command (no ; & | && || newline, backtick, $(,
-   <(, >(, <<, <, >& ...; the one exception is the 3d write form, which carries its own `< path`,
+   <(, >(, <<, <, >& ...; the one exception is the 3d write/delete forms, which carry `< path`,
    `$(cat <path>)` and `>/dev/null 2>&1`), no environment prefix, no wrapper, the command word is the literal
    lower-case `doppler`, every flag is on an explicit per-subcommand allow list with a literal
    value that does not start with `-`, and an unknown flag denies (`--debug` and `--api-host`
@@ -89,7 +93,7 @@ false-denied prose (#652, #657). A new expansion form found in review is a Known
    unquoted word, no redirect except optional `2>/dev/null`) is `cd` or one of a small closed set
    of read-only inspection commands (`cat`, `head`, `tail`, `nl`, `wc`, `ls`, `stat`, `file`,
    `basename`, `dirname`, `realpath`, `readlink`, `cmp`, `uniq`, `cut`, `tr`, `sort`, `diff`,
-   `grep`, `egrep`, `fgrep`, `rg`, `sed` with `p`-only scripts, `git status|log|show|diff|grep|blame|ls-files|rev-parse|branch`)
+   `grep`, `egrep`, `fgrep`, `rg`, `sed` with `p`-only scripts, `git status|log|show|diff|grep|blame|ls-files|rev-parse|branch|add`)
    using only its approved options, and no argument or `cwd` references a Doppler credential/config
    path (any segment starting with `.doppler`, such as `~/.doppler/.doppler.yaml`). Everything else
    (e.g., `xargs`, `bash -c`, `sed` `e`/`w`/`r`/`-i`, `rg --pre`, `git -c`) falls back to the deny.
@@ -225,10 +229,11 @@ SAFE_FORMS = (
     "`doppler sassydog-gh-secret-set NAME [--repo R]` (the plugin's wrapper reads the value and hands it "
     "to `gh secret set`); to WRITE a secret without printing it and with a readable error if it fails: "
     "`doppler sassydog-secret-set NAME < /literal/path` (the wrapper hides the value and shows the CLI's "
-    "error with the value removed); to REMOVE one: `doppler sassydog-secret-delete NAME`; the older "
-    "write form, whose failure shows only an exit code: "
-    "`doppler secrets set NAME < /literal/path >/dev/null 2>&1` or `doppler secrets set "
-    "NAME=\"$(cat /literal/path)\" >/dev/null 2>&1` (stdout and stderr must both be discarded); `eval \"$(doppler secrets download "
+    "error with the value removed); to REMOVE one: `doppler sassydog-secret-delete NAME`; without the "
+    "wrapper (stdout and stderr must both be discarded, so failure shows only an exit code): "
+    "`doppler secrets set NAME < /literal/path >/dev/null 2>&1`, `doppler secrets set "
+    "NAME=\"$(cat /literal/path)\" >/dev/null 2>&1`, or `doppler secrets delete NAME --yes "
+    ">/dev/null 2>&1`; `eval \"$(doppler secrets download "
     "--no-file --format env 2>/dev/null)\"` (alone: nothing may follow it)."
 )
 SANITIZE_NOTE = (
@@ -318,8 +323,10 @@ OWNER_ASSIGN_RE = re.compile(
 # (`git add`, `git status`, `cd`). Any other simple command (`export`, `git config`, an assignment
 # alone, `alias`, `eval`, `sh`, ...) makes sanitize() return the raw text for the WHOLE input, so
 # editor state or an alias set in an earlier command cannot turn a blanked message into code.
+GIT_ADD_FLAGS = frozenset(("-A", "--all", "-u", "--update", "-n", "--dry-run", "-v", "--verbose",
+                           "-f", "--force", "-N", "--intent-to-add", "--renormalize"))
 OWNER_NEXT = {
-    "git": {"commit": "git_commit", "tag": "git_tag", "add": "safe", "status": "safe"},
+    "git": {"commit": "git_commit", "tag": "git_tag", "add": "git_add", "status": "safe"},
     "gh": {"issue": "gh_issue", "pr": "gh_pr", "release": "gh_release"},
     "gh_issue": {v: "gh_args" for v in ("create", "edit", "comment", "close", "reopen")},
     "gh_pr": {v: "gh_args" for v in ("create", "edit", "comment", "close", "reopen", "review", "merge")},
@@ -433,7 +440,7 @@ def _sanitize(text):
         # End of a simple command: it must be complete, then the state resets to a new command.
         if state in ("git_commit", "git_tag") and not has_msg:
             raise ValueError("no message: an editor could open")
-        if state not in ARGS and state not in ("start", "safe"):
+        if state not in ARGS and state not in ("start", "safe", "git_add"):
             raise ValueError("incomplete command")
         if state == "start" and assigned:
             raise ValueError("assignment with no command")
@@ -484,6 +491,18 @@ def _sanitize(text):
             if state != "gh_args" and GIT_MSG_RE.match(plain):
                 has_msg = True
             out.append(shown)
+        elif state == "git_add":
+            if (CWD and _has_doppler_credential_path(CWD)) or _has_doppler_credential_path(plain):
+                raise ValueError("doppler credential path in git add")
+            if plain.startswith("-") and plain not in ("-", "--"):
+                ok_short = not plain.startswith("--") and len(plain) > 1 and all(
+                    "-" + ch in GIT_ADD_FLAGS for ch in plain[1:]
+                )
+                if plain not in GIT_ADD_FLAGS and not ok_short:
+                    raise ValueError("git add option not on the allow list")
+                out.append(raw)
+            else:
+                out.append("")
         else:
             out.append(raw)
             if state == "safe":
@@ -775,16 +794,32 @@ def parse_args(toks, i, bools, vals, patterns=None):
     return flags, pos
 
 
-def parse_global(toks):
+def _collapse_pc(toks, start, end, flags, vals):
+    """Collapse -p/--project and -c/--config in toks[start:end] to one key holding the LAST value."""
+    out = {k: v for k, v in flags.items() if k not in PC_VAL}
+    j = start
+    while j < end:
+        name, eq, val = toks[j].partition("=")
+        if name in PC_VAL:
+            canon = "-p" if name in ("-p", "--project") else "-c"
+            out[canon] = val if eq else toks[j + 1]
+            j += 1 if eq else 2
+        else:
+            j += 2 if name in vals and not eq else 1
+    return out
+
+
+def parse_global(toks, allow_pc=False):
     """Leading global flags after `doppler`: (index of the subcommand, flags) or None."""
     i = 1
     glob = {}
+    vals = GLOBAL_VAL | PC_VAL if allow_pc else GLOBAL_VAL
     while i < len(toks) and toks[i].startswith("-"):
         name, eq, val = toks[i].partition("=")
         if name in GLOBAL_BOOL and not eq:
             glob[name] = True
             i += 1
-        elif name in GLOBAL_VAL:
+        elif name in vals:
             if eq:
                 v = val
                 i += 1
@@ -798,6 +833,8 @@ def parse_global(toks):
             glob[name] = v
         else:
             return None
+    if allow_pc:
+        glob = _collapse_pc(toks, 1, i, glob, vals)
     return i, glob
 
 
@@ -923,6 +960,8 @@ def allowed_strict(cmd):
         return allowed_run(cmd)
     if cmd.startswith("doppler ") and SECRETS_SET_RE.search(cmd):
         return allowed_set(cmd)
+    if cmd.startswith("doppler ") and SECRETS_DEL_RE.search(cmd):
+        return allowed_delete(cmd)
     if cmd.startswith("doppler ") and SECRET_SET_RE.search(cmd):
         return allowed_wrapper_set(cmd)
     if not STRICT_RE.fullmatch(cmd):
@@ -968,6 +1007,14 @@ def allowed_simple(toks, redirect, has_tail):
         return len(rest) == 1 or (rest[0] == "help" and len(rest) <= 3 and all(re.fullmatch(r"[a-z]+", x) for x in rest[1:]))
     if rest[:2] in (["run", "--help"], ["run", "-h"]) and len(rest) == 2:
         return not has_tail and redirect is None
+    # Wrapper subcommands accept -p/-c before the subcommand too (moved after `secrets` by the wrapper).
+    gw = parse_global(toks, allow_pc=True)
+    if gw is not None and gw[0] < len(toks) and not has_tail and redirect is None:
+        sub = toks[gw[0]]
+        if sub == GH_SET_SUB:
+            return parse_gh_secret_set(toks, gw[0] + 1) is not None
+        if sub == SECRET_DEL_SUB:
+            return parse_secret_wrapper(toks, gw[0] + 1) is not None
     # global flags, then the subcommand
     g = parse_global(toks)
     if g is None:
@@ -978,10 +1025,6 @@ def allowed_simple(toks, redirect, has_tail):
     sub = toks[i]
     if sub == "secrets":
         return allowed_secrets(toks, i + 1, redirect, has_tail)
-    if sub == GH_SET_SUB and not has_tail and redirect is None:
-        return parse_gh_secret_set(toks, i + 1) is not None
-    if sub == SECRET_DEL_SUB and not has_tail and redirect is None:
-        return parse_secret_wrapper(toks, i + 1) is not None
     if sub in BARE_SUBS and not has_tail and redirect is None:
         if sub == "me":
             return i + 1 == len(toks) and not glob
@@ -999,6 +1042,7 @@ DISCARD_RE = re.compile(r"[ \t]+>[ \t]*/dev/null[ \t]+(?:2>&1|2>[ \t]*/dev/null)
 STDIN_RE = re.compile(r"[ \t]+<[ \t]*([A-Za-z0-9._/~-]+)\Z")
 SET_FILE_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="\$\(cat[ \t]+([A-Za-z0-9._/~-]+)\)"')
 SECRETS_SET_RE = re.compile(r"secrets[ \t]+set\b")
+SECRETS_DEL_RE = re.compile(r"secrets[ \t]+delete\b")
 
 
 def allowed_set(cmd):
@@ -1034,6 +1078,24 @@ def allowed_set(cmd):
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=@FILE", name) if subs else NAME_RE.fullmatch(name))
 
 
+def allowed_delete(cmd):
+    """`doppler secrets delete NAME [-p P] [-c C] [--yes]`, output discarded (see docstring 3d)."""
+    m = DISCARD_RE.search(cmd)
+    if not m:
+        return False
+    body = cmd[:m.start()]
+    if not STRICT_RE.fullmatch(body) or any(c in body for c in "|>"):
+        return False
+    toks = body.split()
+    if not toks or toks[0] != "doppler":
+        return False
+    g = parse_global(toks)
+    if g is None or g[0] + 1 >= len(toks) or toks[g[0]] != "secrets" or toks[g[0] + 1] != "delete":
+        return False
+    parsed = parse_args(toks, g[0] + 2, GLOBAL_BOOL | {"--yes"}, GLOBAL_VAL | PC_VAL)
+    return bool(parsed) and len(parsed[1]) == 1 and GH_NAME_RE.fullmatch(parsed[1][0]) is not None
+
+
 def allowed_wrapper_set(cmd):
     """`doppler sassydog-secret-set NAME [-p P] [-c C] < literal path`, as the whole command (docstring 3e)."""
     m = STDIN_RE.search(cmd)
@@ -1043,7 +1105,9 @@ def allowed_wrapper_set(cmd):
     if not STRICT_RE.fullmatch(body) or any(c in body for c in "|>"):
         return False
     toks = body.split()
-    g = parse_global(toks)
+    if not toks or toks[0] != "doppler":
+        return False
+    g = parse_global(toks, allow_pc=True)
     if g is None or g[0] >= len(toks) or toks[g[0]] != SECRET_SET_SUB:
         return False
     return parse_secret_wrapper(toks, g[0] + 1) is not None
@@ -1056,19 +1120,7 @@ def parse_secret_wrapper(toks, i):
         return None
     # -p/--project and -c/--config each collapse to ONE key holding the LAST value given, as the CLI reads
     # them: parse_args keeps one key per spelling, which would hide which spelling came last (#755).
-    flags = {k: v for k, v in parsed[0].items() if k not in PC_VAL}
-    last = {}
-    j = i
-    while j < len(toks):
-        name, eq, val = toks[j].partition("=")
-        if name in PC_VAL:
-            canon = "-p" if name in ("-p", "--project") else "-c"
-            last[canon] = val if eq else toks[j + 1]
-            j += 1 if eq else 2
-        else:
-            j += 2 if name in GLOBAL_VAL and not eq else 1
-    flags.update(last)
-    return flags, parsed[1][0]
+    return _collapse_pc(toks, i, len(toks), parsed[0], GLOBAL_VAL | PC_VAL), parsed[1][0]
 
 
 def allowed_bootstrap(cmd):
@@ -1099,13 +1151,14 @@ def bootstrap_toks_ok(toks):
 
 def parse_gh_secret_set(toks, i):
     """(doppler flags, gh flags, NAME) for the args of the wrapper's `sassydog-gh-secret-set` at toks[i:], else None."""
-    parsed = parse_args(toks, i, GLOBAL_BOOL | GH_SET_BOOL, GLOBAL_VAL | PC_VAL | GH_SET_VAL)
+    vals = GLOBAL_VAL | PC_VAL | GH_SET_VAL
+    parsed = parse_args(toks, i, GLOBAL_BOOL | GH_SET_BOOL, vals)
     if parsed is None or len(parsed[1]) != 1 or not GH_NAME_RE.fullmatch(parsed[1][0]):
         return None
-    flags, pos = parsed
+    flags = _collapse_pc(toks, i, len(toks), parsed[0], vals)
     gh = {k: v for k, v in flags.items() if k in GH_SET_BOOL or k in GH_SET_VAL}
     cli = {k: v for k, v in flags.items() if k not in gh}
-    return cli, gh, pos[0]
+    return cli, gh, parsed[1][0]
 
 
 def allowed_secrets(toks, i, redirect, has_tail):
@@ -1264,6 +1317,7 @@ RO_GIT_SUBS = {
                    "--short", "--verify", "-q", "--quiet"}, set(), False),
     "branch": ({"--show-current", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--list"},
                {"--contains", "--merged", "--no-merged"}, False),
+    "add": (GIT_ADD_FLAGS, set(), False),
 }
 RO_ALL_CMDS = frozenset(RO_SIMPLE_CMDS) | {"cd", "sed", "git"}
 
@@ -1517,14 +1571,16 @@ def explain_doppler_toks(toks):
                         "subcommand and it could print a secret value to the transcript")
             return f"flag `{toks[i]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
     if first_pc_idx is not None:
-        return f"flag `{toks[first_pc_idx]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
+        if i >= len(toks) or toks[i] not in (GH_SET_SUB, SECRET_SET_SUB, SECRET_DEL_SUB):
+            return f"flag `{toks[first_pc_idx]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
     if i >= len(toks):
         return "global flags alone without an allowed subcommand could print a secret value to the transcript"
     sub = toks[i]
     rest = toks[i + 1:]
     if sub == "secrets":
         if rest and rest[0] == "delete":
-            return "`secrets delete` prints the remaining secrets table, so it could print a secret value to the transcript"
+            return ("`secrets delete` prints the remaining secrets table unless both stdout and stderr "
+                    "go to `/dev/null` (`>/dev/null 2>&1`), so it could print a secret value to the transcript")
         if rest and rest[0] == "set":
             return ("`secrets set` prints a table with the values it wrote unless the value comes from "
                     "a file and both stdout and stderr go to `/dev/null` (`>/dev/null 2>&1`), so it could print "

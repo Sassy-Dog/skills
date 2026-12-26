@@ -42,9 +42,7 @@ nothing.
 The argv wrapper (`hooks/shim/`, #670) is Layer 2 and has a harness precondition of its own. Claude
 Code gets it from a SessionStart hook that appends `hooks/shim` to `CLAUDE_ENV_FILE`, so the shim
 is first on the agent's Bash PATH (a plugin `bin/` is not used: it lands last on the PATH).
-Antigravity's `SessionStart` hook injects conversation steps rather than mutating the shell `PATH`,
-so on `agy` (and any other non-Claude harness) Layer 2 requires putting `hooks/shim` first on the
-agent shell's `PATH` yourself. The wrapper also assumes stdout is observable by `fstat`: on Claude
+Antigravity reads only root `hooks.json` (ignoring `hooks/hooks.json`), and its `SessionStart` hook injects conversation steps rather than sourcing an env file like `CLAUDE_ENV_FILE` to mutate the shell `PATH`. So on `agy` (and any other non-Claude harness), Layer 2 requires putting `hooks/shim` first on the agent shell's `PATH` yourself; without it, agents use the silent non-wrapper forms (`secrets set ... >/dev/null 2>&1`, `secrets delete ... --yes >/dev/null 2>&1`, `secrets get ... > /literal/path` + `gh secret set`) instead of `sassydog-*`. The wrapper also assumes stdout is observable by `fstat`: on Claude
 Code 2.1.332 the capture is one append-mode file shared as fd 1 and fd 2. A harness whose capture
 is a separate non-append file or two pipes would let a printing form pass, which is a named limit.
 `scripts/test-argv-wrapper.sh` pins the classifier, not any harness's wiring.
@@ -1804,8 +1802,11 @@ Every result below is **observed** unless labelled **documented**.
   tool call when stdout returns `{"decision": "deny", "reason": "..."}` (exit 0).
 - Root `hooks.json` invokes `hooks/agy-secret-guard.sh` -> `hooks/agy-secret-guard.py`, which
   imports `analyze()` and `ASK_USER` directly from `hooks/bash-secret-guard.py` (pinned in
-  `scripts/test-bash-secret-guard.sh`). Layer 2 (`hooks/shim/doppler`) is not auto-wired by `agy`
-  `SessionStart` and requires placing `hooks/shim` ahead of the real CLI on the shell `PATH`.
+  `scripts/test-bash-secret-guard.sh`). Because `agy` loads only root `hooks.json` and has no
+  `CLAUDE_ENV_FILE` shell-env wiring on `SessionStart`, Layer 2 (`hooks/shim/doppler`) is not
+  automatically on `PATH` in `agy`; either place `hooks/shim` ahead of the real CLI on `PATH`, or
+  use the non-wrapper silent forms (`secrets set ... >/dev/null 2>&1`,
+  `secrets delete ... --yes >/dev/null 2>&1`, `secrets get ... > /literal/path`).
 
 ### Sandbox ergonomics (`~/.gemini/antigravity-cli/settings.json`)
 
