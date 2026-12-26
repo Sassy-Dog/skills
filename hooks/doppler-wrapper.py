@@ -29,9 +29,9 @@ Two modes, one process each (the entry point reads the exit code):
                              with stdout discarded (it prints the remaining table) and stderr passed on.
 
 The allow list is the text guard's, not a copy: the flag tables, parse_global, parse_args,
-run_head_ok, bootstrap_toks_ok and allowed_simple are imported from bash-secret-guard.py. What is NEW
-here is the stdout question, because a wrapper cannot see redirections, only the file descriptor it was
-handed. Kinds, from fstat on fd 1 and fd 2:
+run_head_ok, bootstrap_toks_ok, allowed_simple and explain_doppler_toks are imported from
+bash-secret-guard.py. What is NEW here is the stdout question, because a wrapper cannot see
+redirections, only the file descriptor it was handed. Kinds, from fstat on fd 1 and fd 2:
   capture  fd 1 is the same file or pipe as fd 2, or a tty. The harness's own capture: on Claude Code
            2.1.332 the Bash tool hands a command ONE regular file, opened O_APPEND, as both stdout and
            stderr (measured: same device and inode, flags include O_APPEND). Anything printed here
@@ -48,8 +48,9 @@ handed. Kinds, from fstat on fd 1 and fd 2:
            secret set` from a pipe into `cat`: the second is why sassydog-gh-secret-set exists.
   devnull  fd 1 is /dev/null. `secrets set NAME` is allowed only with BOTH fd 1 and fd 2 on /dev/null,
            because `set` prints a table with the values it wrote.
-Forms that print nothing (`--only-names`, `run`, bare subcommands, `--version`, `help`, `download PATH`,
-`substitute --output PATH`) are allowed with any sink.
+Forms that print nothing (`--only-names`, `run`, bare subcommands, `environments create`,
+`configs create`, `projects create`, `--version`, `help`, `download PATH`, `substitute --output PATH`)
+are allowed with any sink, blocking only commands that could print a secret value to the transcript.
 
 NOT covered, named so nothing here reads as a claim of more:
   - the real binary called by absolute path, or by a PATH that does not put hooks/shim first (a harness
@@ -205,6 +206,14 @@ def secret_form(g, toks):
     return None if parsed is None else (toks[p[0]], dict(p[1], **parsed[0]), parsed[1])
 
 
+def _file_form_label(g, toks):
+    p = g.parse_global(toks)
+    if p is None or p[0] + 1 >= len(toks):
+        return "this form"
+    sub, action = toks[p[0]], toks[p[0] + 1]
+    return f"`secrets {action}`" if sub == "secrets" and action in ("get", "download", "substitute") else f"`{sub}`"
+
+
 def decide(g, argv, kind, err_devnull):
     """(code, reason): code 0 allow, DENY, or ACTION. `reason` explains a deny."""
     toks = ["doppler"] + argv
@@ -218,16 +227,16 @@ def decide(g, argv, kind, err_devnull):
         if kind == "devnull" and err_devnull:
             return 0, ""
         return DENY, ("`secrets set` prints a table holding the values it wrote unless BOTH stdout and stderr "
-                      "go to /dev/null (`>/dev/null 2>&1`)")
+                      "go to /dev/null (`>/dev/null 2>&1`), so it could print a secret value to the transcript")
     if g.allowed_simple(toks, None, False):
         return 0, ""
     if kind == "file" and g.allowed_simple(toks, "<stdout>", False):
         return 0, ""
     if g.allowed_simple(toks, "<stdout>", False):
-        return DENY, ("this form prints secret values to its stdout, and its stdout here is "
-                      f"{_DESCR[kind]}, not a file the shell opened for a `> /literal/path` redirect, so the "
-                      "values would reach the transcript")
-    return DENY, "this is not one of the allowed forms, so it could print secret values to the transcript"
+        return DENY, (f"{_file_form_label(g, toks)} prints secret values to its stdout, and its stdout here is "
+                      f"{_DESCR[kind]}, not a file the shell opened for a `> /literal/path` redirect, so it "
+                      "could print a secret value to the transcript")
+    return DENY, g.explain_doppler_toks(toks)
 
 
 _DESCR = {
