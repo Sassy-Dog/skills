@@ -383,6 +383,10 @@ for label, argv, frag in (
     ("configure get", ["configure", "get", "token"], "`configure`"),
     ("secrets delete", ["secrets", "delete", "X"], "`secrets delete`"),
     ("--debug", ["--debug", "secrets", "--only-names"], "`--debug`"),
+    ("-p app run", ["-p", "app", "run"], "`run` has an unapproved flag"),
+    ("-p app run --debug", ["-p", "app", "run", "--debug", "--", "true"], "`run` has an unapproved flag"),
+    ("-p run secrets get", ["-p", "run", "secrets", "get", "X"], "flag `-p` before the subcommand"),
+    ("--no-fallback run -- env", ["--no-fallback", "run", "--", "env"], "AFTER the `run` word"),
 ):
     r = denied(f"wrapper deny reason ({label})", S + argv)
     check(frag in r.seen and "could print a secret value" in r.seen,

@@ -184,7 +184,7 @@ import unicodedata
 
 URL_RE = re.compile(
     r"(?:postgres(?:ql)?|mysql|mongodb|redis|rediss|amqps?)(?:\+[a-z0-9.+-]+)?"
-    r"://[^:@/\s]*:([^@/\s]+)@([^@/\s'\"]+)",
+    r"://[^:@/\s]*:([^@/\s]+)@([^/?#\s]+)",
     re.I,
 )
 PLACEHOLDER_PASSWORDS = frozenset((
@@ -1477,11 +1477,25 @@ def _find_doppler_credential_token(cmd):
     return None
 
 
+def _find_run_subcommand(toks):
+    """Index of `run` when preceded only by GLOBAL_BOOL / GLOBAL_VAL / PC_VAL (matching `run_head_ok`)."""
+    for k in range(1, len(toks)):
+        if toks[k] != "run":
+            continue
+        pre = parse_args(toks[:k], 1, GLOBAL_BOOL, GLOBAL_VAL | PC_VAL)
+        if pre is not None and not pre[1]:
+            return k
+    return None
+
+
 def explain_doppler_toks(toks):
     """Which part of a `doppler ...` argv could print a secret value (shared by both guard layers)."""
     if len(toks) < 2:
         return "bare CLI invocation needs an allowed non-printing subcommand, or it could print a secret value to the transcript"
+    if _find_run_subcommand(toks) is not None:
+        return "`run` has an unapproved flag, missing `--`/`--command`, or an unverified child command, so it could print a secret value to the transcript"
     i = 1
+    first_pc_idx = None
     while i < len(toks) and toks[i].startswith("-"):
         name, eq, val = toks[i].partition("=")
         if name in GLOBAL_BOOL and not eq:
@@ -1490,12 +1504,20 @@ def explain_doppler_toks(toks):
             if not eq and i + 1 >= len(toks):
                 return f"flag `{toks[i]}` is missing its value, so it could print a secret value to the transcript"
             i += 1 if eq else 2
+        elif name in PC_VAL:
+            if not eq and i + 1 >= len(toks):
+                return f"flag `{toks[i]}` is missing its value, so it could print a secret value to the transcript"
+            if first_pc_idx is None:
+                first_pc_idx = i
+            i += 1 if eq else 2
         else:
-            if (name in (RUN_BOOL | RUN_VAL) or name in PC_VAL) and "run" in toks[i + 1:]:
+            if name in (RUN_BOOL | RUN_VAL) and "run" in toks[i + 1:]:
                 return ("run flags (`--no-cache`, `--no-fallback`, `--only-secrets`, `--format`, ...) must go "
                         "AFTER the `run` word, not before it, so the CLI and guard cannot disagree on the "
-                        "subcommand and print a secret value to the transcript")
+                        "subcommand and it could print a secret value to the transcript")
             return f"flag `{toks[i]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
+    if first_pc_idx is not None:
+        return f"flag `{toks[first_pc_idx]}` before the subcommand is not on the allow list, so it could print a secret value to the transcript"
     if i >= len(toks):
         return "global flags alone without an allowed subcommand could print a secret value to the transcript"
     sub = toks[i]
@@ -1540,7 +1562,7 @@ def explain_doppler_deny(cmd):
             return explain_doppler_toks(toks)
         head = re.split(r"(?:&&|\|\||[;|&<\n\r])", joined, maxsplit=1)[0].strip()
         toks = tokenize_literal(head) or head.split()
-        if toks and toks[0] == "doppler" and len(toks) > 1 and toks[1] == "run":
+        if toks and toks[0] == "doppler" and _find_run_subcommand(toks) is not None:
             return "`run` must be a single command with no chaining, pipe or redirection, or it could print a secret value to the transcript"
         return explain_doppler_toks(toks)
     first = joined.split(None, 1)[0] if joined.split() else ""
@@ -1571,9 +1593,12 @@ def _fake_url_credential(pw, hostport, trailing_at):
     """True for obviously fake URL credentials (placeholder passwords or RFC 2606/6761 reserved hosts)."""
     if trailing_at:
         return False
+    host = hostport.rstrip(".,;:)>]}'\"")
+    if any(ch in host for ch in "@'\""):
+        return False
     if pw.lower() in PLACEHOLDER_PASSWORDS:
         return True
-    host = hostport.rstrip(".,;:)>]}")
+    host = re.split(r"[?#]", host, maxsplit=1)[0]
     if host.startswith("[") and "]" in host:
         host = host[1:host.index("]")]
     else:
