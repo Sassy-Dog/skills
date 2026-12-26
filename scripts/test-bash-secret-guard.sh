@@ -110,15 +110,19 @@
 #     NAME < /path` and `set NAME="$(cat /path)"` is allowed only with stdout AND stderr discarded (a
 #     stdout-only `>/dev/null` stays denied, by design), a blank before the first `>`, a literal path,
 #     one name and no value on the command line.
-#   - #755 (form 3e, the wrapper's `sassydog-secret-set NAME [-p P] [-c C] < path` and `sassydog-secret-delete
-#     NAME [-p P] [-c C]`): the write form above discards stderr, so a failed write shows only an exit code, and
-#     `secrets delete` prints the remaining table so it is denied. The wrapper subcommands are allowed with a
-#     literal `< path` (set) or as a plain simple command (delete) and nothing else: no value, second word,
-#     `--yes`, unknown flag, device or variable path, `$(cat ...)`, output redirect, the old `>/dev/null 2>&1`
-#     tail, pipe, chain, `cd` prefix or here-string, and raw `secrets delete` stays denied. What the wrapper does
-#     at run time (redaction, exit status) is pinned by test-argv-wrapper.sh, not here. hooks/agy-secret-guard.py
-#     delegates to analyze(), so Antigravity gets both forms with no rule of its own; its section below replays one
-#     of each through the adapter.
+#   - #755 / #784 (form 3e, the wrapper's `sassydog-secret-set` and `sassydog-secret-delete`, and form 3d's
+#     non-wrapper `secrets delete` fallback): the write form above discards stderr, so a failed write shows
+#     only an exit code, and `secrets delete` with output showing prints the remaining table so it is denied.
+#     The wrapper subcommands (`sassydog-secret-set`, `sassydog-secret-delete`, `sassydog-gh-secret-set`) are
+#     allowed with `-p`/`-c` before or after the subcommand, with a literal `< path` (set) or as a plain
+#     simple command (delete), and nothing else: no value, second word, `--yes`, unknown flag, device or
+#     variable path, `$(cat ...)`, output redirect, the old `>/dev/null 2>&1` tail, pipe, chain, `cd` prefix
+#     or here-string. `secrets delete NAME [-p P] [-c C] [--yes] >/dev/null 2>&1` (or `>/dev/null 2>/dev/null`)
+#     is allowed as the silent non-wrapper fallback (on harnesses like Antigravity CLI without `CLAUDE_ENV_FILE`),
+#     while `secrets delete` without both stdout and stderr discarded stays denied. What the wrapper does at run
+#     time (redaction, exit status, flag forwarding) is pinned by test-argv-wrapper.sh, not here.
+#     hooks/agy-secret-guard.py delegates to analyze(), so Antigravity gets all forms with no rule of its own;
+#     its section below replays them through the adapter.
 #     The message-text sanitizer is ONE tokenizer over an allow-listed grammar (see the module
 #     docstring). A mention inside the quoted strings or quoted-delimiter heredoc body of `git
 #     commit|tag`, `gh issue|pr create|edit|comment|close|reopen|review|merge` and `gh release
@@ -1447,6 +1451,7 @@ deny "the old pipe into gh secret set, environment secret (denied since #670)" '
 allow "sassydog-gh-secret-set, the wrapper's subcommand that replaced the pipe" 'doppler sassydog-gh-secret-set SECRET_NAME'
 allow "sassydog-gh-secret-set with repo and project flags" 'doppler sassydog-gh-secret-set X --repo Sassy-Dog/skills -p app -c prd'
 allow "sassydog-gh-secret-set with an environment secret" 'doppler sassydog-gh-secret-set X --env prd --app actions'
+allow "sassydog-gh-secret-set with -p and -c before the subcommand (#784)" 'doppler -p app -c prd sassydog-gh-secret-set X --repo Sassy-Dog/skills'
 allow "sassydog-gh-secret-set with a global flag first" 'doppler --json sassydog-gh-secret-set X --no-store'
 deny "sassydog-gh-secret-set with --body (it would replace stdin)" 'doppler sassydog-gh-secret-set X --body y'
 deny "sassydog-gh-secret-set with -b" 'doppler sassydog-gh-secret-set X -b y'
@@ -1465,9 +1470,16 @@ allow "sassydog-secret-set from a literal path" 'doppler sassydog-secret-set DAT
 allow "sassydog-secret-set with -p and -c" 'doppler sassydog-secret-set DATABASE_URL -p app -c prd < /tmp/neon.txt'
 allow "sassydog-secret-set with a global flag first" 'doppler --no-check-version sassydog-secret-set X < ~/neon.txt'
 allow "sassydog-secret-set with a blank-free redirect spelled <path" 'doppler sassydog-secret-set X </tmp/f'
+allow "sassydog-secret-set with -p and -c before the subcommand (#784)" 'doppler -p app -c prd sassydog-secret-set DATABASE_URL < /tmp/neon.txt'
+allow "sassydog-secret-set with --project= and --config= before and after" 'doppler --project=a --config=b sassydog-secret-set DATABASE_URL -p c < /tmp/neon.txt'
 allow "sassydog-secret-delete" 'doppler sassydog-secret-delete OLD_KEY'
 allow "sassydog-secret-delete with -p and -c" 'doppler sassydog-secret-delete OLD_KEY -p app -c prd'
+allow "sassydog-secret-delete with -p and -c before the subcommand (#784)" 'doppler -p tailored-tip -c gh-actions-repo sassydog-secret-delete NEXT_PUBLIC_SCREENSHOT_BASE_URL'
+allow "sassydog-secret-delete with -p run before the subcommand" 'doppler -p run sassydog-secret-delete OLD_KEY'
 allow "sassydog-secret-delete with a global flag first" 'doppler --json sassydog-secret-delete OLD_KEY'
+allow "sassydog-secret-delete with global and scope flags before and after" 'doppler --no-check-version -p a sassydog-secret-delete OLD_KEY --project=b -c prd'
+deny "sassydog-secret-delete with -p flag value starting with a dash" 'doppler -p --json sassydog-secret-delete OLD_KEY'
+deny "-p before real secrets subcommand stays denied" 'doppler -p app secrets --only-names'
 deny "sassydog-secret-set with no stdin file" 'doppler sassydog-secret-set X'
 deny "sassydog-secret-set with a value on the command line" 'doppler sassydog-secret-set X=hunter2 < /tmp/f'
 deny "sassydog-secret-set with a positional value" 'doppler sassydog-secret-set X hunter2 < /tmp/f'
@@ -1497,6 +1509,30 @@ deny "sassydog-secret-delete with a redirect" 'doppler sassydog-secret-delete X 
 deny "sassydog-secret-delete piped on" 'doppler sassydog-secret-delete X | cat'
 deny "sassydog-secret-delete chained" 'doppler sassydog-secret-delete X && doppler secrets get Y'
 deny "raw secrets delete stays denied (it prints the remaining table)" 'doppler secrets delete X --yes'
+allow "silent non-wrapper secrets delete with --yes and both outputs discarded (#784)" 'doppler secrets delete NEXT_PUBLIC_SCREENSHOT_BASE_URL -p tailored-tip -c gh-actions-repo --yes >/dev/null 2>&1'
+allow "silent non-wrapper secrets delete with 2>/dev/null" 'doppler --no-check-version secrets delete X --yes -p app -c prd >/dev/null 2>/dev/null'
+allow "silent non-wrapper secrets delete without --yes" 'doppler secrets delete X -p app -c prd >/dev/null 2>&1'
+allow "silent non-wrapper secrets delete with --yes before name" 'doppler secrets delete --yes -p app -c prd X >/dev/null 2>&1'
+deny "secrets delete discarding stdout only" 'doppler secrets delete X --yes >/dev/null'
+deny "secrets delete discarding stderr only" 'doppler secrets delete X --yes 2>/dev/null'
+deny "secrets delete with stderr to stdout, stdout kept" 'doppler secrets delete X --yes 2>&1'
+deny "secrets delete with the redirect order reversed" 'doppler secrets delete X --yes 2>&1 >/dev/null'
+deny "secrets delete redirected to a real file" 'doppler secrets delete X --yes >/tmp/out 2>&1'
+deny "secrets delete with two names" 'doppler secrets delete X Y --yes >/dev/null 2>&1'
+deny "secrets delete with no name" 'doppler secrets delete --yes >/dev/null 2>&1'
+deny "secrets delete with a bad name (leading digit)" 'doppler secrets delete 1BAD --yes >/dev/null 2>&1'
+deny "secrets delete with a dash in the name" 'doppler secrets delete X-Y --yes >/dev/null 2>&1'
+deny "secrets delete with an unknown flag" 'doppler secrets delete X --raw --yes >/dev/null 2>&1'
+deny "secrets delete with --token" 'doppler secrets delete X --token dp.st.x --yes >/dev/null 2>&1'
+deny "secrets delete with --debug" 'doppler --debug secrets delete X --yes >/dev/null 2>&1'
+deny "secrets delete with -p before secrets" 'doppler -p app secrets delete X --yes >/dev/null 2>&1'
+deny "secrets delete after a cd prefix" 'cd /tmp && doppler secrets delete X --yes >/dev/null 2>&1'
+deny "secrets delete chained" 'doppler secrets delete X --yes >/dev/null 2>&1 && echo done'
+deny "secrets delete piped on" 'doppler secrets delete X --yes >/dev/null 2>&1 | cat'
+deny "secrets delete with stdin redirect" 'doppler secrets delete X --yes < /tmp/f >/dev/null 2>&1'
+deny "secrets delete with glued >" 'doppler secrets delete X --yes>/dev/null 2>&1'
+deny "secrets delete with glued 2>" 'doppler secrets delete X --yes >/dev/null2>&1'
+deny "secrets get masquerading with secrets delete" 'doppler secrets get secrets delete >/dev/null 2>&1'
 deny "the wrapper subcommand name inside another form is not the form" 'doppler secrets get sassydog-secret-set > /tmp/f'
 deny "gh secret set with --body" 'doppler secrets get X --plain | gh secret set X --body y'
 deny "gh secret set with -b" 'doppler secrets get X --plain | gh secret set X -b y'
@@ -2037,7 +2073,7 @@ for c in (f"{D} secrets get X --plain > /literal/path", f"{D} secrets download -
 # SAFE_FORMS vs the allow decisions: EVERY command the message offers (any backticked span that names the
 # CLI, or the eval bootstrap) is allowed by the hook as written, wrapped or not.
 spans = [s for s in all_spans if D in s or s.startswith("eval ")]
-check(len(spans) == 10, f"the message offers exactly 10 commands to replay ({len(spans)} found)")
+check(len(spans) == 11, f"the message offers exactly 11 commands to replay ({len(spans)} found)")
 for s in spans:
     concrete = s.replace("[flags] ", "").replace("<cmd>", "true").replace("NAME,NAME", "A,B").replace(" [--repo R]", "")
     concrete = re.sub(r"\bNAME\b", "X", concrete)
@@ -2050,7 +2086,7 @@ for c in (f"{D} run --no-fallback -- true", f"{D} run --only-secrets A,B -- true
 
 # SAFE_FORMS vs the README: each offered form is documented there, the file form is documented as allowed
 # but not offered, both overrides are documented with the reason the message omits them.
-for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "gh secret set", "secrets set", "--no-file --format env",
+for tok in ("`" + D + " run", "--only-names", "non-printing subcommand", "gh secret set", "secrets set", "secrets delete", "--no-file --format env",
             "sassydog-secret-set", "sassydog-secret-delete"):
     check(tok in g.SAFE_FORMS and tok in section, f"SAFE_FORMS and the README both carry: {tok}")
 check("> /literal/path" in section and "stays ALLOWED but the deny message does not offer it" in section,
@@ -2088,7 +2124,7 @@ step666() { python3 -I -B "$WORK/step666.py" "$1" "$2" "${3:-$REPO_ROOT/scripts/
 step_out="$(step666 "$REPO_ROOT/hooks" "$REPO_ROOT/README.md")"
 step_pass="$(grep -c '^PASS ' <<<"$step_out")"
 step_fail="$(grep -c '^FAIL \|Traceback' <<<"$step_out")"
-if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 47 ]; then
+if [ "$step_fail" -eq 0 ] && [ "$step_pass" -eq 49 ]; then
     ok "#666: the messages, SAFE_FORMS, the allow decisions and the README agree ($step_pass checks)"
 else
     bad "#666: the messages, SAFE_FORMS, the allow decisions and the README agree"
@@ -2215,21 +2251,25 @@ if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.a
 else
     bad "agy guard allows safe doppler --only-names (rc=$rc out=$agy_out)"
 fi
-for agy_form in 'doppler sassydog-secret-set NAME < /tmp/f' 'doppler sassydog-secret-delete NAME'; do
+for agy_form in 'doppler sassydog-secret-set NAME < /tmp/f' 'doppler sassydog-secret-delete NAME' \
+    'doppler -p app -c prd sassydog-secret-delete NAME' \
+    'doppler secrets delete NAME -p app -c prd --yes >/dev/null 2>&1'; do
     agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command "$agy_form")" | bash -c "$agy_cmd")"
     rc=$?
     if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then
-        ok "agy guard allows the wrapper form (#755): $agy_form"
+        ok "agy guard allows the wrapper/fallback form (#755/#784): $agy_form"
     else
-        bad "agy guard allows the wrapper form (#755): $agy_form (rc=$rc out=$agy_out)"
+        bad "agy guard allows the wrapper/fallback form (#755/#784): $agy_form (rc=$rc out=$agy_out)"
     fi
 done
-agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command 'doppler sassydog-secret-set NAME')" | bash -c "$agy_cmd")"
-if python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="deny"' "$agy_out" 2>/dev/null; then
-    ok "agy guard denies sassydog-secret-set with no stdin file"
-else
-    bad "agy guard denies sassydog-secret-set with no stdin file (out=$agy_out)"
-fi
+for agy_bad in 'doppler sassydog-secret-set NAME' 'doppler secrets delete NAME --yes' 'doppler secrets delete NAME --yes >/dev/null'; do
+    agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event run_command "$agy_bad")" | bash -c "$agy_cmd")"
+    if python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="deny"' "$agy_out" 2>/dev/null; then
+        ok "agy guard denies incomplete wrapper/delete form: $agy_bad"
+    else
+        bad "agy guard denies incomplete wrapper/delete form: $agy_bad (out=$agy_out)"
+    fi
+done
 agy_out="$(cd "$REPO_ROOT" && printf '%s' "$(agy_event read_file 'doppler secrets get X')" | bash -c "$agy_cmd")"
 rc=$?
 if [ "$rc" -eq 0 ] && python3 -I -B -c 'import json,sys; assert json.loads(sys.argv[1])["decision"]=="allow"' "$agy_out" 2>/dev/null; then

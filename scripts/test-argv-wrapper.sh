@@ -25,9 +25,9 @@
 #     into memory and hands it to gh on stdin itself (failure paths: no gh, the CLI fails, an empty value, gh
 #     fails: none of them sets a secret);
 #   - the bootstrap shape (`secrets download --no-file --format env [-p P] [-c C]`) is allowed on a "pipe"
-#     (what `eval "$(...)"` hands it) and nowhere a capture is; `secrets set` only with fd 1 AND fd 2 on
-#     /dev/null; `--only-names`, `run`, bare subcommands, `download PATH` and `substitute --output` print
-#     nothing and are allowed on any stdout.
+#     (what `eval "$(...)"` hands it) and nowhere a capture is; `secrets set` and `secrets delete` only with
+#     fd 1 AND fd 2 on /dev/null; `--only-names`, `run`, bare subcommands, `download PATH` and `substitute --output`
+#     print nothing and are allowed on any stdout.
 #
 # Asserted, each a committed case:
 #   - SPELLINGS (the acceptance item): the printing form `secrets get X` reached through `$D`, `"$D"`, `${D}`,
@@ -63,7 +63,9 @@
 #     keeps fd 0 closed and is the only route that reaches the wrapper's closed-stdin branch there); an error with no value in it passes through unchanged; an empty or blank value,
 #     no stdin, a terminal stdin, a real CLI that cannot be run and a bad name each stop with nothing set and say
 #     why; delete runs `secrets delete NAME --yes` without printing the remaining table, confirms in one line and
-#     shows a failure; raw `secrets delete` stays denied; every malformed spelling is denied at classify. Not
+#     shows a failure; `-p`/`-c` before `sassydog-secret-delete`, `sassydog-secret-set`, and
+#     `sassydog-gh-secret-set` are forwarded after `secrets` (last wins); raw `secrets delete` stays denied
+#     unless both stdout and stderr go to /dev/null; every malformed spelling is denied at classify. Not
 #     proved: that the real CLI reads a `set` value from stdin (the fake only records it), and a value the CLI
 #     re-encodes before echoing (base64, a fragment under the backstop window): the wrapper's docstring names what
 #     it removes and what is still uncaught.
