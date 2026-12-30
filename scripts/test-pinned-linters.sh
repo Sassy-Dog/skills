@@ -55,11 +55,11 @@ sha256_of() {
 # without exposing the host's own shellcheck, actionlint, or gh.
 BASE_BIN="$WORK/base-bin"
 mkdir -p "$BASE_BIN"
-for tool in bash sh awk sed grep head tr cut cat cp mv mkdir rm rmdir chmod mktemp tar xz uname dirname readlink xargs env wc diff sort uniq git curl; do
+for tool in bash sh awk sed grep head tr cut cat cp mv mkdir rm rmdir chmod mktemp tar xz gzip uname dirname readlink xargs env wc diff sort uniq git curl date sleep ln ps; do
     p="$(command -v "$tool" 2>/dev/null || true)"
     [ -n "$p" ] && [ ! -e "$BASE_BIN/$tool" ] && ln -s "$p" "$BASE_BIN/$tool"
 done
-for tool in sha256sum shasum; do
+for tool in sha256sum shasum xcode-select; do
     p="$(command -v "$tool" 2>/dev/null || true)"
     [ -n "$p" ] && [ ! -e "$BASE_BIN/$tool" ] && ln -s "$p" "$BASE_BIN/$tool"
 done
@@ -565,6 +565,14 @@ else
 fi
 
 # 9f: pg_start / gate 26 (test-template-actionlint.sh) also inherits cached PATH
+# Seed stub exit-0 scripts for BASH32_SET entries so the 3.2 pass in $PF_REPO
+# exercises pg_start/pg_gate cleanly under PREFLIGHT_JOBS=2.
+while IFS= read -r b32_entry; do
+    [ -n "$b32_entry" ] || continue
+    [ -e "$PF_REPO/$b32_entry" ] && continue
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$PF_REPO/$b32_entry"
+    chmod +x "$PF_REPO/$b32_entry"
+done < <(sed -n "/^BASH32_SET=\$(cat <<'B32SET'\$/,/^B32SET\$/p" "$PF_REPO/scripts/preflight.sh" | sed '1d;$d')
 cat >"$PF_REPO/scripts/test-template-actionlint.sh" <<'EOF'
 #!/usr/bin/env bash
 actionlint
@@ -572,17 +580,20 @@ shellcheck
 exit 0
 EOF
 chmod +x "$PF_REPO/scripts/test-template-actionlint.sh"
-( cd "$PF_REPO" && git add scripts/test-template-actionlint.sh ) >/dev/null 2>&1
+( cd "$PF_REPO" && git add scripts ) >/dev/null 2>&1
 : >"$PF_CALLS"
-PF_OUT_GATE26="$(cd "$PF_REPO" && env -u PREFLIGHT_SHARD -u CI PREFLIGHT_SHARD=1/1 \
+PF_OUT_GATE26="$(cd "$PF_REPO" && env -u PREFLIGHT_SHARD -u CI PREFLIGHT_SHARD=1/1 PREFLIGHT_JOBS=2 \
     LINTER_CACHE_DIR="$C9_PF" LINTER_CI_YML="$PF_REPO/.github/workflows/ci.yml" \
-    PATH="$PATH_STUBS:$BASE_BIN" bash scripts/preflight.sh 2>&1 || true)"
-if grep -qxF "cached-actionlint" "$PF_CALLS" &&
+    PATH="$PATH_STUBS:$BASE_BIN" bash scripts/preflight.sh 2>&1)"
+PF_RC_GATE26=$?
+if [ "$PF_RC_GATE26" -eq 0 ] &&
+   grep -qxF "cached-actionlint" "$PF_CALLS" &&
    grep -qxF "cached-shellcheck" "$PF_CALLS" &&
-   ! grep -q '^path-' "$PF_CALLS"; then
+   ! grep -q '^path-' "$PF_CALLS" &&
+   ! grep -qiE 'command not found|No such file or directory' <<<"$PF_OUT_GATE26"; then
     ok "9f. preflight background runner (gate 26) inherits cached pinned linters"
 else
-    bad "9f. preflight gate 26 did not inherit cached linters (calls: $(tr '\n' ' ' <"$PF_CALLS") out: $PF_OUT_GATE26)"
+    bad "9f. preflight gate 26 did not inherit cached linters (rc=$PF_RC_GATE26 calls: $(tr '\n' ' ' <"$PF_CALLS") out: $PF_OUT_GATE26)"
 fi
 
 # --- 10. Mutants proving checksum-mismatch and pin-read checks can fail ------
