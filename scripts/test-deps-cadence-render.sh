@@ -97,6 +97,12 @@
 #      cases run under bash 3.2. NOT covered here: that the rendered file lints
 #      (test-template-actionlint.sh lints this script's output) or that its gate
 #      behaves (test-auto-merge-policy.sh reads the template, not the output).
+#      Also covers `--on-workflow-run` (repeatable) and `--polling` (#790):
+#      event-driven mode renders dependabot-auto-merge-event.template.yml,
+#      carries committed `on.workflow_run.workflows` via `--compare-to`, ignores
+#      `--cadence-impl`'s GATE_MINUTES in event mode, switches back with
+#      `--polling`, reports `mode` and `trigger_workflows` in the JSON summary,
+#      and refuses invalid/duplicate workflow names or conflicting flags.
 #
 # Mutation-proof: the arms check must fail on a template with an arm removed,
 # and a template carrying an unknown token must fail the render.
@@ -1095,12 +1101,149 @@ am_mutate "the header is not stripped" render-auto-merge.sh '[ "$line" = "---" ]
 am_mutate "a leftover token is shipped" render-auto-merge.sh 'if grep -qE '"'"'\{\{[A-Za-z_]+(:[A-Za-z_]+)?\}\}'"'"' "$WORK/out.yml"; then' 'if false; then' amc_token
 am_mutate "an unreadable committed file reads as no setting" render-auto-merge.sh '{ [ -f "$2" ] && [ -r "$2" ]; } || die "$1 '"'"'$2'"'"' is not a readable file"' 'true' amc_missing
 am_mutate "a directory passes for a committed file" render-auto-merge.sh '{ [ -f "$2" ] && [ -r "$2" ]; }' '[ -r "$2" ]' amc_dir
-am_mutate "the cadence impl is read even when the flag supplied the value" render-auto-merge.sh 'if [ "$GATE_SOURCE" = default ]; then
-    read_committed "--cadence-impl"' 'if true; then
-    read_committed "--cadence-impl"' amc_lazy_flag
-am_mutate "--compare-to is read even when the cadence impl supplied the value" render-auto-merge.sh 'if [ "$GATE_SOURCE" = default ]; then
-    read_committed "--compare-to"' 'if true; then
-    read_committed "--compare-to"' amc_lazy_cadence
+am_mutate "the cadence impl is read even when the flag supplied the value" render-auto-merge.sh '    if [ "$GATE_SOURCE" = default ]; then
+        read_committed "--cadence-impl"' '    if true; then
+        read_committed "--cadence-impl"' amc_lazy_flag
+am_mutate "--compare-to is read even when the cadence impl supplied the value" render-auto-merge.sh '    if [ "$GATE_SOURCE" = default ]; then
+        read_committed "--compare-to"' '    if true; then
+        read_committed "--compare-to"' amc_lazy_cadence
+
+# --- 9b. render-auto-merge.sh event-driven mode (#790) ------------------------
+am_mode() { jq -r .mode <<<"$OUT"; }
+am_wfs()  { jq -c .trigger_workflows <<<"$OUT"; }
+
+# Default polling summary includes mode and empty trigger_workflows.
+run_am --merge-gate merge-queue
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "polling" ] && [ "$(am_wfs)" = "[]" ]; then
+    ok "polling render summary reports mode=polling and trigger_workflows=[]"
+else
+    bad "polling render summary: exit $RC, mode='$(am_mode)', trigger_workflows='$(am_wfs)'"
+fi
+
+# --on-workflow-run renders dependabot-auto-merge-event.template.yml for both arms.
+for gate_kind in merge-queue direct; do
+    run_am --merge-gate "$gate_kind" --on-workflow-run "CI" --on-workflow-run "E2E Tests (iOS & Android)"
+    if [ "$RC" -eq 0 ] \
+        && [ "$(am_mode)" = "workflow_run" ] \
+        && [ "$(am_wfs)" = '["CI","E2E Tests (iOS & Android)"]' ] \
+        && [ "$(jq -r .gate_minutes <<<"$OUT")" = "null" ] \
+        && [ "$(jq -r .gate_minutes_source <<<"$OUT")" = "null" ] \
+        && grep -qF "template: dependabot-auto-merge-event | template-version: " "$(am_file)" \
+        && grep -qF "workflows: ['CI', 'E2E Tests (iOS & Android)']" "$(am_file)" \
+        && grep -qF "timeout-minutes: 10" "$(am_file)" \
+        && ! grep -qE '^[[:space:]]*GATE_MINUTES:' "$(am_file)"; then
+        ok "event-driven render ($gate_kind) emits workflow_run template, trigger_workflows, timeout-minutes 10, no GATE_MINUTES"
+    else
+        bad "event-driven render ($gate_kind): exit $RC, out='$OUT', err='$ERR'"
+    fi
+done
+
+# Carry-over via --compare-to (flow list and block sequence) without flags.
+cp "$(am_file)" "$WORK/am-event-committed.yml"
+run_am --merge-gate direct --compare-to "$WORK/am-event-committed.yml"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ] && [ "$(am_wfs)" = '["CI","E2E Tests (iOS & Android)"]' ]; then
+    ok "flagless --compare-to carries forward on.workflow_run.workflows automatically"
+else
+    bad "flagless --compare-to carry-over: exit $RC, mode='$(am_mode)', wfs='$(am_wfs)', err='$ERR'"
+fi
+
+cat > "$WORK/am-event-block.yml" <<'YML'
+---
+name: Dependabot auto-merge
+on:
+  workflow_run:
+    workflows:
+      - Build
+      - "Test / Lint"
+    types: [completed]
+YML
+run_am --merge-gate merge-queue --compare-to "$WORK/am-event-block.yml"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ] && [ "$(am_wfs)" = '["Build","Test / Lint"]' ]; then
+    ok "flagless --compare-to carries forward block-sequence workflows too"
+else
+    bad "block-sequence carry-over: exit $RC, mode='$(am_mode)', wfs='$(am_wfs)', err='$ERR'"
+fi
+
+# Explicit --on-workflow-run replaces committed workflow list.
+run_am --merge-gate merge-queue --compare-to "$WORK/am-event-committed.yml" --on-workflow-run "Fast CI"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ] && [ "$(am_wfs)" = '["Fast CI"]' ]; then
+    ok "explicit --on-workflow-run overrides committed workflows"
+else
+    bad "explicit --on-workflow-run override: exit $RC, wfs='$(am_wfs)', err='$ERR'"
+fi
+
+# --cadence-impl GATE_MINUTES is ignored in event-driven mode (flag and carried).
+run_am --merge-gate merge-queue --on-workflow-run "CI" --cadence-impl "$WORK/am-cadence-120.yml"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ]; then
+    ok "--on-workflow-run ignores --cadence-impl's GATE_MINUTES"
+else
+    bad "--on-workflow-run with --cadence-impl: exit $RC, err='$ERR'"
+fi
+run_am --merge-gate merge-queue --compare-to "$WORK/am-event-committed.yml" --cadence-impl "$WORK/am-cadence-bad.yml"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ]; then
+    ok "carried event-driven --compare-to ignores --cadence-impl rather than failing re-sync"
+else
+    bad "carried event-driven with --cadence-impl: exit $RC, err='$ERR'"
+fi
+
+# --polling opts back out from event-driven to polling.
+run_am --merge-gate merge-queue --compare-to "$WORK/am-event-committed.yml" --polling
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "polling" ] && am_is 45 default && grep -qF 'template: dependabot-auto-merge |' "$(am_file)"; then
+    ok "--polling reverts an event-driven workflow back to polling mode (default 45)"
+else
+    bad "--polling revert: exit $RC, mode='$(am_mode)', err='$ERR'"
+fi
+run_am --merge-gate direct --compare-to "$WORK/am-event-committed.yml" --polling --cadence-impl "$WORK/am-cadence-120.yml"
+if [ "$RC" -eq 0 ] && [ "$(am_mode)" = "polling" ] && am_is 120 cadence; then
+    ok "--polling with --cadence-impl uses cadence's GATE_MINUTES"
+else
+    bad "--polling with --cadence-impl: exit $RC, err='$ERR'"
+fi
+
+# Event-mode error paths (each checks its own stderr fragment, exit 1, nothing written).
+am_bad "empty --on-workflow-run" "must not be empty" --merge-gate direct --on-workflow-run ""
+am_bad "whitespace-only --on-workflow-run" "must not be whitespace-only" --merge-gate direct --on-workflow-run "   "
+am_bad "single quote in workflow name" "must not contain quotes" --merge-gate direct --on-workflow-run "CI's"
+am_bad "double quote in workflow name" "must not contain quotes" --merge-gate direct --on-workflow-run 'CI "fast"'
+am_bad "newline in workflow name" "newline or control character" --merge-gate direct --on-workflow-run $'CI\nTest'
+am_bad "control char in workflow name" "newline or control character" --merge-gate direct --on-workflow-run $'CI\tTest'
+am_bad "opening template token in workflow name" "must not contain '{{' or '}}'" --merge-gate direct --on-workflow-run "CI {{x}}"
+am_bad "closing template token in workflow name" "must not contain '{{' or '}}'" --merge-gate direct --on-workflow-run "CI}}"
+am_bad "backslash in workflow name" "must not contain a backslash" --merge-gate direct --on-workflow-run 'CI\Test'
+am_bad "duplicate workflow name" "was given twice" --merge-gate direct --on-workflow-run "CI" --on-workflow-run "CI"
+am_bad "trailing --on-workflow-run with no value" "--on-workflow-run needs a value" --merge-gate direct --on-workflow-run
+am_bad "--on-workflow-run combined with --polling" "cannot be combined with --polling" --merge-gate direct --on-workflow-run "CI" --polling
+am_bad "--on-workflow-run combined with --gate-minutes" "cannot be combined with --on-workflow-run" --merge-gate direct --on-workflow-run "CI" --gate-minutes 90
+am_bad "carried event-driven --compare-to combined with --gate-minutes without --polling" "cannot be combined with an event-driven --compare-to" --merge-gate direct --compare-to "$WORK/am-event-committed.yml" --gate-minutes 90
+
+printf -- '---\non:\n  workflow_run:\n    workflows: []\n' > "$WORK/am-event-empty.yml"
+am_bad "committed workflow_run with empty workflows list" "carries invalid workflow_run.workflows" --merge-gate direct --compare-to "$WORK/am-event-empty.yml"
+printf -- '---\non:\n  workflow_run:\n    types: [completed]\n' > "$WORK/am-event-nowfs.yml"
+am_bad "committed workflow_run with missing workflows key" "carries invalid workflow_run.workflows" --merge-gate direct --compare-to "$WORK/am-event-nowfs.yml"
+printf -- '---\non:\n  workflow_run:\n    workflows: ["bad'\''quote"]\n' > "$WORK/am-event-badwf.yml"
+am_bad "committed workflow_run with disallowed quote in name" "carries invalid workflow_run.workflows" --merge-gate direct --compare-to "$WORK/am-event-badwf.yml"
+
+printf -- '---\nenv:\n  TRIGGER_WORKFLOWS: {{TRIGGER_WORKFLOWS}}\n' > "$WORK/am-tpl-no-wr.yml"
+am_bad "event template missing workflow_run trigger" "does not carry a workflow_run trigger" --merge-gate direct --on-workflow-run "CI" --template "$WORK/am-tpl-no-wr.yml"
+
+# Event-mode mutations of render-auto-merge.sh.
+amc_ev_carry() { run_am --merge-gate direct --compare-to "$WORK/am-event-committed.yml"; [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ]; }
+amc_ev_cad_ignore() { run_am --merge-gate merge-queue --on-workflow-run "CI" --cadence-impl "$WORK/am-cadence-bad.yml"; [ "$RC" -eq 0 ] && [ "$(am_mode)" = "workflow_run" ]; }
+amc_ev_conflict_gm() { run_am --merge-gate direct --on-workflow-run "CI" --gate-minutes 90; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_ev_conflict_poll() { run_am --merge-gate direct --on-workflow-run "CI" --polling; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_ev_dup() { run_am --merge-gate direct --on-workflow-run "CI" --on-workflow-run "CI"; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_ev_quotes() { run_am --merge-gate direct --on-workflow-run "CI's"; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_ev_braces() { run_am --merge-gate direct --on-workflow-run "CI}}"; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+amc_ev_ctrl() { run_am --merge-gate direct --on-workflow-run $'CI\nTest'; [ "$RC" -eq 1 ] && [ ! -e "$AMOUT" ]; }
+
+am_mutate "event carry-over dropped" render-auto-merge.sh '    if read_committed_workflows "--compare-to" "$COMPARE_TO"; then' '    if false; then' amc_ev_carry
+am_mutate "cadence-impl read in workflow_run mode" render-auto-merge.sh 'if [ "$MODE" = polling ]; then' 'if true; then' amc_ev_cad_ignore
+am_mutate "--gate-minutes with --on-workflow-run allowed" render-auto-merge.sh 'if [ "$WORKFLOW_RUN_FLAG" -eq 1 ] && [ "$GATE_N" -gt 0 ]; then' 'if false; then' amc_ev_conflict_gm
+am_mutate "--polling with --on-workflow-run allowed" render-auto-merge.sh 'if [ "$WORKFLOW_RUN_FLAG" -eq 1 ] && [ "$POLLING_FLAG" -eq 1 ]; then' 'if false; then' amc_ev_conflict_poll
+am_mutate "duplicate workflow name allowed" render-auto-merge.sh '    if [ -n "$WORKFLOW_LINES" ] && grep -qxF -- "$wf" <<<"$WORKFLOW_LINES"; then' '    if false; then' amc_ev_dup
+am_mutate "quotes in workflow name allowed" render-auto-merge.sh '*"'"'"'"*|*'"'"'"'"'"'*) die "$src workflow name' 'never-match) die "$src workflow name' amc_ev_quotes
+am_mutate "template braces in workflow name allowed" render-auto-merge.sh '*"{{"*|*"}}"*) die "$src workflow name' 'never-match) die "$src workflow name' amc_ev_braces
+am_mutate "control char in workflow name allowed" render-auto-merge.sh "if [ \"\$(printf '%s' \"\$wf\" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c | tr -d ' ')\" -ne 0 ]; then" 'if false; then' amc_ev_ctrl
 
 
 [ -e "$WORK/.failed" ] && fail=1

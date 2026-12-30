@@ -97,6 +97,8 @@ echo "template-actionlint tests (work: $WORK)" >&2
 VARIANTS=(
     "auto-merge-queue|dependabot-auto-merge.template.yml|MERGE_QUEUE|GATE_MINUTES=45;GATE_JOB_MINUTES=60"
     "auto-merge-direct|dependabot-auto-merge.template.yml|DIRECT_MERGE|GATE_MINUTES=45;GATE_JOB_MINUTES=60"
+    "auto-merge-event-queue|dependabot-auto-merge-event.template.yml|MERGE_QUEUE|TRIGGER_WORKFLOWS='CI', 'E2E'"
+    "auto-merge-event-direct|dependabot-auto-merge-event.template.yml|DIRECT_MERGE|TRIGGER_WORKFLOWS='CI', 'E2E'"
     "bun-nested|lockfile-sync-bun.template.yml|NESTED_PKG,BUN_PIN_FILE|PKG_DIR=web;BUN_VERSION_FILE=.bun-version"
     "bun-root|lockfile-sync-bun.template.yml|BUN_PIN_LITERAL|PKG_DIR=.;BUN_VERSION=1.3.5"
     "pod-nested|lockfile-sync-pod.template.yml|NESTED_APP|APP_DIR=app;FLUTTER_VERSION=3.35.1"
@@ -333,6 +335,22 @@ for arm in queue direct; do
             fi
         fi
     done
+    # Event-driven mode (#790): render-auto-merge.sh --on-workflow-run equals the
+    # matrix render of dependabot-auto-merge-event.template.yml and lints clean.
+    de="script-auto-merge-event-$arm"
+    rele="renders/$de/.github/workflows/dependabot-auto-merge.yml"
+    if ! bash "$AM_SCRIPT" --merge-gate "$gate" --on-workflow-run "CI" --on-workflow-run "E2E" --out-dir "$WORK/renders/$de/.github/workflows" >/dev/null 2>"$WORK/am-script.err"; then
+        bad "render-auto-merge.sh event $arm — failed: $(tail -n1 "$WORK/am-script.err")"
+    elif ! reason=$(assert_complete "$WORK/$rele"); then
+        bad "render-auto-merge.sh event $arm — $reason"
+    else
+        am_lint+=("$rele")
+        if cmp -s "$WORK/$rele" "$WORK/renders/auto-merge-event-$arm/.github/workflows/dependabot-auto-merge-event.yml"; then
+            ok "render-auto-merge.sh event $arm equals the matrix render of dependabot-auto-merge-event.template.yml"
+        else
+            bad "render-auto-merge.sh event $arm differs from the matrix render of dependabot-auto-merge-event.template.yml"
+        fi
+    fi
 done
 if [ "${#am_lint[@]}" -gt 0 ] && [ "$HAVE_AL" -eq 1 ]; then
     if out=$(lint "${am_lint[@]}"); then

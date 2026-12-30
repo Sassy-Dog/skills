@@ -484,7 +484,23 @@ mutate "merge-queue arm gains a method flag" 'gh pr merge --auto --match-head-co
 # condition, its head binding (#700) or its empty-head guard (#700).
 # #729 extends the moved-head case to exercise the shared comment step with
 # the generated body twice. A mutant that drops the body must fail.
+#
+# Event-driven template (#790, dependabot-auto-merge-event.template.yml version 1):
+#   Adds static, execution (against fake `gh`), and mutation-proof checks for
+#   the opt-in `workflow_run` template: job `if:` fork/non-PR rejection,
+#   hard-coded `ubuntu-latest`, `timeout-minutes: 10`, no checkout,
+#   `cancel-in-progress: false` per head branch, Actions-store credentials error,
+#   no token mint on `pending`, fail-closed PR resolution + `updated-dependencies:`
+#   YAML commit metadata classification (patch/minor/major/grouped-mixed/missing/
+#   unrecognized/non-dependabot/draft/stale-sha/fork/api-error), one-shot gate
+#   (green after settle, pending exits cleanly, red+pending exits pending,
+#   red+no-pending posts once per head, zero checks -> pending, head/check-set
+#   change during settle -> pending, API error fails closed), full-branch
+#   activity pusher walk back to branch creation (zeros), bound arming,
+#   runtime direct-merge method derivation (squash/merge/rebase/none/unreadable),
+#   and deduped hold comments.
 # =============================================================================
+EVENT_TEMPLATE="$ROOT/skills/setup-deps/references/templates/dependabot-auto-merge-event.template.yml"
 CADENCE="$ROOT/skills/setup-deps/references/templates/deps-cadence-impl.template.yml"
 CODEGEN="$ROOT/skills/setup-deps/references/templates/deps-cadence-codegen.template.yml"
 GATE_STEP="Wait for every check on the PR head"
@@ -532,6 +548,12 @@ case "$*" in
             echo "gh: HTTP 502" >&2; exit 1
         fi
         if [ -f "$d/head.$n" ]; then cat "$d/head.$n"; else cat "$d/head"; fi ;;
+    "api --paginate -X GET repos/o/r/pulls "*)
+        [ -e "$d/pulls.fail" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+        cat "$d/pulls.json" 2>/dev/null || echo "[]"; exit 0 ;;
+    "api --paginate -X GET repos/o/r/pulls/"*"/commits"*)
+        [ -e "$d/prcommits.fail" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+        cat "$d/prcommits.json" 2>/dev/null || echo "[]"; exit 0 ;;
     "api --paginate -X GET repos/o/r/activity "*)
         # The repository activity API. Like the commit list below, the step's own
         # --jq filter is executed against GitHub-shaped JSON ($d/activity.json).
@@ -539,9 +561,11 @@ case "$*" in
         f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done
         jq -r "$f" "$d/activity.json"; exit $? ;;
     "api --paginate repos/o/r/commits/"*"/check-runs"*)
+        [ -e "$d/runs.fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
         n="$(cat "$d/polls")"; f="$d/runs.$n.tsv"; [ -f "$f" ] || f="$d/runs.tsv"; cat "$f" 2>/dev/null; exit 0 ;;
     "api --paginate repos/o/r/commits/"*"/status"*)
-        cat "$d/stats.tsv" 2>/dev/null; exit 0 ;;
+        [ -e "$d/stats.fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+        n="$(cat "$d/polls")"; f="$d/stats.$n.tsv"; [ -f "$f" ] || f="$d/stats.tsv"; cat "$f" 2>/dev/null; exit 0 ;;
     "pr view "*"--json state,headRefOid"*)
         # viewhead (when present) is the head the re-read reports; prhead is the head a
         # bound arm is checked against: they differ when a push lands between the two.
@@ -555,7 +579,9 @@ case "$*" in
         want=""; prev=""; for a in "$@"; do [ "$prev" = --match-head-commit ] && want="$a"; prev="$a"; done
         if [ -n "$want" ] && [ "$want" != "$(cat "$d/prhead")" ]; then echo "gh: Head branch was modified" >&2; exit 1; fi
         exit 0 ;;
-    "repo view "*) echo "true false false"; exit 0 ;;
+    "repo view "*)
+        [ -e "$d/repoview.fail" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+        cat "$d/repoview" 2>/dev/null || echo "true false false"; exit 0 ;;
     "pr view "*"--json comments"*)
         [ -e "$d/comments.fail" ] && exit 1
         # comments.json (when present) is GitHub-shaped and the step's own --jq runs against it.
@@ -1528,5 +1554,494 @@ if [ -z "${GATE_SKIP_MUTANTS:-}" ]; then
         else bad "null mutant ($w) FAILED gate_exec_check at the mutant deadline: the baseline is not honest, so every mutant would read as caught"; fi
     done
 fi
+
+# =============================================================================
+# Event-driven auto-merge template (#790): dependabot-auto-merge-event.template.yml
+# =============================================================================
+EVENT_META_STEP="Resolve PR and classify Dependabot metadata"
+EVENT_GATE_STEP="Evaluate every check on the PR head"
+
+event_static_check() {
+    local f="$1" rc=0 job runs tout merges holds line t mint_ln gate_ln pusher_ln mint_if cred_step
+    local NONCOMMENT
+    NONCOMMENT="$(grep -vE '^[[:space:]]*#' "$f")"
+
+    job="$(grep -E '^    if:' "$f")"
+    if [[ "$job" != *"github.event.workflow_run.event == 'pull_request'"* ]] \
+        || [[ "$job" != *"github.event.workflow_run.head_repository.full_name == github.repository"* ]] \
+        || [[ "$job" != *"&&"* ]]; then
+        echo "job if: must reject non-PR events and forks: ${job:-<none>}"; rc=1
+    fi
+
+    runs="$(grep -E '^    runs-on:' "$f")"
+    if [ "$runs" != "    runs-on: ubuntu-latest" ]; then
+        echo "the job must hard-code runs-on: ubuntu-latest: ${runs:-<none>}"; rc=1
+    fi
+
+    tout="$(grep -E '^    timeout-minutes:' "$f")"
+    if [ "$tout" != "    timeout-minutes: 10" ]; then
+        echo "the job must fix timeout-minutes: 10: ${tout:-<none>}"; rc=1
+    fi
+
+    if grep -qF 'actions/checkout' <<<"$NONCOMMENT"; then
+        echo "the event template must never check out PR code"; rc=1
+    fi
+
+    grep -qE '^    concurrency:$' "$f" || { echo "no job-level concurrency"; rc=1; }
+    grep -qF '      group: dependabot-auto-merge-event-${{ github.event.workflow_run.head_branch }}' "$f" \
+        || { echo "concurrency group is not keyed on workflow_run.head_branch"; rc=1; }
+    grep -qE '^      cancel-in-progress: false$' "$f" \
+        || { echo "event-driven concurrency must set cancel-in-progress: false"; rc=1; }
+    grep -qE '^concurrency:' "$f" && { echo "concurrency must live at job level, not workflow level"; rc=1; }
+
+    for t in 'contents: read' 'pull-requests: read' 'checks: read' 'statuses: read'; do
+        grep -qF -- "$t" <<<"$NONCOMMENT" || { echo "missing '$t' permission"; rc=1; }
+    done
+    if grep -qE '^[[:space:]]*[a-z-]+:[[:space:]]*write' <<<"$NONCOMMENT"; then
+        echo "permissions block grants write to the built-in token"; rc=1
+    fi
+
+    cred_step="$(step_text "$f" "Require the app credentials")"
+    grep -qF 'Actions store' <<<"$cred_step" || { echo "credential check does not name the Actions store"; rc=1; }
+    grep -qF 'Missing Actions secret(s):' <<<"$cred_step" || { echo "credential check does not emit Missing Actions secret(s) error"; rc=1; }
+
+    gate_ln="$(grep -nF "      - name: $EVENT_GATE_STEP" "$f" | head -1 | cut -d: -f1)"
+    mint_ln="$(grep -nE 'actions/create-github-app-token@' "$f" | head -1 | cut -d: -f1)"
+    pusher_ln="$(grep -nF "      - name: $PUSHER_STEP" "$f" | head -1 | cut -d: -f1)"
+    if [ -z "$gate_ln" ] || [ -z "$mint_ln" ] || [ -z "$pusher_ln" ] || ! [ "$gate_ln" -lt "$mint_ln" ] || ! [ "$mint_ln" -lt "$pusher_ln" ]; then
+        echo "step ordering must be gate -> mint -> pusher"; rc=1
+    fi
+
+    mint_if="$(step_text "$f" "Mint GitHub App token" | grep -E '^        if:')"
+    local want_mint_if="        if: \${{ steps.meta.outputs.found == 'true' && ((steps.meta.outputs.update-type != 'version-update:semver-minor' && steps.meta.outputs.update-type != 'version-update:semver-patch') || steps.gate.outputs.result == 'green' || steps.gate.outputs.result == 'red') }}"
+    if [ "$mint_if" != "$want_mint_if" ]; then
+        echo "Mint GitHub App token if: must require found == true and exclude pending: $mint_if"; rc=1
+    fi
+
+    local gtxt ptxt
+    gtxt="$(step_text "$f" "$EVENT_GATE_STEP")"
+    grep -qE '^        id: gate$' <<<"$gtxt" || { echo "gate step lacks id: gate"; rc=1; }
+    grep -qE '^          GH_TOKEN: \$\{\{ (secrets\.GITHUB_TOKEN|github\.token) \}\}$' <<<"$gtxt" \
+        || { echo "gate step does not read with built-in token"; rc=1; }
+    if grep -q 'app_token' <<<"$gtxt"; then echo "gate step reads App token"; rc=1; fi
+
+    ptxt="$(step_text "$f" "$PUSHER_STEP")"
+    grep -qE '^        id: pusher$' <<<"$ptxt" || { echo "pusher step lacks id: pusher"; rc=1; }
+    grep -qF '0000000000000000000000000000000000000000' <<<"$ptxt" || { echo "pusher step does not walk back to zeros"; rc=1; }
+    if grep -q 'TRUSTED_SHA' <<<"$ptxt"; then echo "event pusher step must not trust a pre-vetted TRUSTED_SHA"; rc=1; fi
+    grep -qF 'dependabot[bot]' <<<"$(sed -n '/ALLOWED_PUSHERS/,/run:/p' <<<"$ptxt")" || { echo "pusher step missing dependabot[bot]"; rc=1; }
+    grep -qF 'app-slug' <<<"$ptxt" || { echo "pusher step missing app-slug"; rc=1; }
+
+    local steps_with
+    steps_with="$(awk '/^      - name:/ { name = $0 } /^[[:space:]]*#/ { next } /^[[:space:]]*gh pr merge/ { print name }' "$f" | sort -u)"
+    if [ "$(grep -vcF -e "      - name: Enqueue minor/patch" -e "      - name: Auto-merge minor/patch once checks pass" <<<"$steps_with")" != 0 ]; then
+        echo "gh pr merge executed outside the two arm steps: $steps_with"; rc=1
+    fi
+    for t in "Enqueue minor/patch" "Auto-merge minor/patch once checks pass"; do
+        line="$(step_text "$f" "$t" | grep -E '^        if:')"
+        if [[ "$line" != *"steps.meta.outputs.found == 'true'"* ]] \
+            || [[ "$line" != *"$MINOR"* || "$line" != *"$PATCH"* || "$line" == *"!="* ]] \
+            || [[ "$line" != *"steps.gate.outputs.result == 'green'"* ]] \
+            || [[ "$line" != *"steps.pusher.outputs.result == 'ok'"* ]]; then
+            echo "merge step '$t' if: must require found, explicit minor/patch (== only), gate green, pusher ok: $line"; rc=1
+        fi
+    done
+
+    holds="$(step_ifs "$f" 'held for a human')"
+    [ -n "$holds" ] || { echo "no hold step found"; rc=1; }
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        if [[ "$line" != *"steps.meta.outputs.found == 'true'"* ]] \
+            || [[ "$line" != *"$NOT_MINOR"* || "$line" != *"$NOT_PATCH"* || "$line" == *"=="* && "${line//steps.meta.outputs.found == \'true\'/}" == *"=="* ]]; then
+            echo "hold step if: must require found and != minor && != patch: $line"; rc=1
+        fi
+    done <<<"$holds"
+
+    local cif
+    cif="$(step_text "$f" "$COMMENT_STEP" | grep -E '^        if:')"
+    if [[ "$cif" != *"steps.meta.outputs.found == 'true'"* ]] \
+        || [[ "$cif" != *"steps.gate.outputs.result == 'red'"* ]] \
+        || [[ "$cif" != *"steps.pusher.outputs.result == 'refused'"* ]]; then
+        echo "comment step if: must run only on found and red|refused: $cif"; rc=1
+    fi
+
+    method_check "$f" || rc=1
+    return "$rc"
+}
+
+mk_pr_json() { # <dir> <number> <login> <draft true|false> <head_sha> <head_ref> <head_repo>
+    jq -n --argjson n "$2" --arg login "$3" --argjson draft "$4" --arg sha "$5" --arg ref "$6" --arg repo "$7" \
+        '[{number: $n, state: "open", draft: $draft, html_url: ("https://github.com/o/r/pull/" + ($n | tostring)),
+           user: {login: $login}, head: {sha: $sha, ref: $ref, repo: {full_name: $repo}}}]' > "$1/pulls.json"
+}
+
+mk_prcommits() { # <dir> <author_login> <msg>...
+    local d="$1" author="$2"; shift 2
+    printf '%s\0' "$@" | jq -R -s -c --arg a "$author" \
+        '[split("\u0000")[] | select(length > 0) | {sha: "abc1234", author: (if $a == "" then null else {login: $a} end), commit: {message: .}}]' > "$d/prcommits.json"
+}
+
+event_meta_exec_check() {
+    local f="$1" rc=0 d s="$WORK/event-meta-run.sh" found ut
+    step_run "$f" "$EVENT_META_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice event meta step"; return 1; fi
+
+    run_emeta() {
+        local d="$1"
+        run_step "$s" "$d" OWNER=o HEAD_BRANCH=dependabot/npm/x RUN_HEAD_SHA=abc1234def5678
+    }
+    meta_expect() {
+        local label="$1" d="$2" want_found="$3" want_ut="${4-}"
+        if ! run_emeta "$d"; then
+            echo "meta ($label): exited non-zero: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1; return
+        fi
+        found="$(sed -n 's/^found=//p' "$d/out")"
+        [ "$found" = "$want_found" ] || { echo "meta ($label): found='$found', wanted '$want_found'"; rc=1; return; }
+        if [ "$want_found" = true ]; then
+            ut="$(sed -n 's/^update-type=//p' "$d/out")"
+            [ "$ut" = "$want_ut" ] || { echo "meta ($label): update-type='$ut', wanted '$want_ut'"; rc=1; }
+        fi
+    }
+
+    # 1. patch, minor, major
+    d="$(scen em1)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Bumps foo\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-patch\n...'
+    meta_expect "patch" "$d" true "version-update:semver-patch"
+
+    d="$(scen em2)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Bumps foo\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-minor\n...'
+    meta_expect "minor" "$d" true "version-update:semver-minor"
+
+    d="$(scen em3)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Bumps foo\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-major\n...'
+    meta_expect "major" "$d" true "version-update:semver-major"
+
+    # 2. grouped mixed: patch+minor -> minor; minor+major -> major
+    d="$(scen em4)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Group\n\n---\nupdated-dependencies:\n- dependency-name: a\n  update-type: version-update:semver-patch\n- dependency-name: b\n  update-type: version-update:semver-minor\n...'
+    meta_expect "grouped patch+minor" "$d" true "version-update:semver-minor"
+
+    d="$(scen em5)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Group\n\n---\nupdated-dependencies:\n- dependency-name: a\n  update-type: version-update:semver-minor\n- dependency-name: b\n  update-type: version-update:semver-major\n...'
+    meta_expect "grouped minor+major" "$d" true "version-update:semver-major"
+
+    # 3. missing metadata block, empty value, unrecognized value, partial item missing -> unknown
+    d="$(scen em6)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" "Bumps foo without metadata block"
+    meta_expect "missing block" "$d" true "unknown"
+
+    d="$(scen em7)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Bumps foo\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type:\n...'
+    meta_expect "empty update-type" "$d" true "unknown"
+
+    d="$(scen em8)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Bumps foo\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:other\n...'
+    meta_expect "unrecognized update-type" "$d" true "unknown"
+
+    d="$(scen em9)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Group\n\n---\nupdated-dependencies:\n- dependency-name: a\n  update-type: version-update:semver-patch\n- dependency-name: b\n  dependency-type: direct:production\n...'
+    meta_expect "grouped partial missing" "$d" true "unknown"
+
+    d="$(scen em9b)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    printf '[]\n' > "$d/prcommits.json"
+    meta_expect "empty commits list" "$d" true "unknown"
+
+    # 4. prose before --- mentioning semver-patch cannot override real semver-major trailer
+    d="$(scen em10)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "dependabot[bot]" $'Release notes:\nupdate-type: version-update:semver-patch\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-major\n...'
+    meta_expect "prose decoy" "$d" true "version-update:semver-major"
+
+    # 5. repair commit alongside Dependabot commit still classifies Dependabot commit
+    d="$(scen em11)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    jq -n '[
+        {sha: "111", author: {login: "dependabot[bot]"}, commit: {message: "Bump\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-minor\n..."}},
+        {sha: "222", author: {login: "the-app[bot]"}, commit: {message: "chore: lockfile sync"}}
+    ]' > "$d/prcommits.json"
+    meta_expect "repair commit beside dependabot" "$d" true "version-update:semver-minor"
+
+    # 6. forged updated-dependencies block from non-dependabot commit author yields unknown
+    d="$(scen em12)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    mk_prcommits "$d" "mallory" $'Fake\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:semver-patch\n...'
+    meta_expect "forged non-dependabot commit" "$d" true "unknown"
+
+    # 7. non-dependabot PR, draft PR, stale head SHA, fork PR, 0 PRs, >1 PRs -> found=false
+    d="$(scen em13)"; mk_pr_json "$d" 7 "alice" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    meta_expect "non-dependabot PR" "$d" false
+
+    d="$(scen em14)"; mk_pr_json "$d" 7 "dependabot[bot]" true "abc1234def5678" "dependabot/npm/x" "o/r"
+    meta_expect "draft PR" "$d" false
+
+    d="$(scen em15)"; mk_pr_json "$d" 7 "dependabot[bot]" false "other999" "dependabot/npm/x" "o/r"
+    meta_expect "stale head SHA" "$d" false
+
+    d="$(scen em16)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "fork/r"
+    meta_expect "fork PR" "$d" false
+
+    d="$(scen em17)"; printf '[]\n' > "$d/pulls.json"
+    meta_expect "no open PR" "$d" false
+
+    d="$(scen em18)"
+    jq -n '[{number: 7, state: "open", draft: false, html_url: "https://github.com/o/r/pull/7", user: {login: "dependabot[bot]"}, head: {sha: "abc1234def5678", ref: "dependabot/npm/x", repo: {full_name: "o/r"}}},
+            {number: 8, state: "open", draft: false, html_url: "https://github.com/o/r/pull/8", user: {login: "dependabot[bot]"}, head: {sha: "abc1234def5678", ref: "dependabot/npm/x", repo: {full_name: "o/r"}}}]' > "$d/pulls.json"
+    meta_expect "multiple matching PRs" "$d" false
+
+    # 8. API errors fail closed (exit non-zero)
+    d="$(scen em19)"; : > "$d/pulls.fail"
+    if run_emeta "$d"; then echo "meta (pulls API error): exited 0, must fail closed"; rc=1; fi
+
+    d="$(scen em20)"; mk_pr_json "$d" 7 "dependabot[bot]" false "abc1234def5678" "dependabot/npm/x" "o/r"
+    : > "$d/prcommits.fail"
+    if run_emeta "$d"; then echo "meta (commits API error): exited 0, must fail closed"; rc=1; fi
+
+    return "$rc"
+}
+
+event_gate_exec_check() {
+    local f="$1" rc=0 d s="$WORK/event-gate-run.sh"
+    step_run "$f" "$EVENT_GATE_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice event gate step"; return 1; fi
+
+    eg_case() {
+        local label="$1" d="$2" want="$3" polls="${4-}"
+        if [ "$#" -ge 4 ]; then shift 4; else shift 3; fi
+        if ! run_step "$s" "$d" EXPECTED_HEAD=abc1234def5678 "$@"; then
+            echo "event gate ($label): exited non-zero: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1; return
+        fi
+        [ "$(g_result "$d")" = "$want" ] || { echo "event gate ($label): result '$(g_result "$d")', wanted '$want'"; rc=1; return; }
+        if [ -n "$polls" ] && [ "$(cat "$d/polls" 2>/dev/null)" != "$polls" ]; then
+            echo "event gate ($label): $(cat "$d/polls" 2>/dev/null) reads, wanted $polls"; rc=1; return
+        fi
+        if [ "$want" = red ]; then
+            [ -s "$d/tmp/all-checks-gate.md" ] || { echo "event gate ($label): red without comment body"; rc=1; }
+        else
+            [ ! -e "$d/tmp/all-checks-gate.md" ] || { echo "event gate ($label): $want wrote a comment body"; rc=1; }
+        fi
+    }
+
+    # 1. All green (success, skipped, neutral + status success) -> green after 2 reads
+    d="$(scen eg1)"
+    printf 'lint\tcompleted\tsuccess\nopt\tcompleted\tskipped\ninfo\tcompleted\tneutral\n' > "$d/runs.tsv"
+    printf 'ci/legacy\tsuccess\n' > "$d/stats.tsv"
+    eg_case "green after settle" "$d" green 2
+    [ "$(sed -n 's/^sha=//p' "$d/out")" = abc1234def5678 ] || { echo "event gate (green): wrong sha"; rc=1; }
+
+    # 2. Pending exits cleanly without commenting (1 read, no settle wait)
+    d="$(scen eg2)"
+    printf 'lint\tcompleted\tsuccess\ne2e\tin_progress\t\n' > "$d/runs.tsv"
+    eg_case "pending exits pending" "$d" pending 1
+
+    # 3. Red WITH a pending check (e.g. lockfile sync running) -> exits pending without commenting
+    d="$(scen eg3)"
+    printf 'lint\tcompleted\tfailure\nlockfile-sync\tin_progress\t\n' > "$d/runs.tsv"
+    eg_case "red with pending exits pending" "$d" pending 1
+
+    # 4. Red with NO pending check -> red, writes comment body once per head SHA
+    d="$(scen eg4)"
+    printf 'lint\tcompleted\tsuccess\ne2e\tcompleted\tfailure\n' > "$d/runs.tsv"
+    eg_case "red with no pending" "$d" red 1
+    g_body "event gate red" "$d" '<!-- all-checks-gate sha=abc1234def5678 -->' 'e2e' '(failure)' 'gh pr merge --auto --match-head-commit abc1234def5678 7' 'every check on' || rc=1
+
+    # 5. Zero checks reported -> pending (NEVER green!)
+    d="$(scen eg5)"
+    eg_case "zero checks refused as pending" "$d" pending 1
+
+    # 6. Head moves during settle -> pending
+    d="$(scen eg6)"
+    printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+    printf 'abc1234def5678\n' > "$d/head.1"
+    printf 'fff99990001111\n' > "$d/head.2"
+    eg_case "head move during settle" "$d" pending 2
+
+    # 7. New check starts during settle (pending or new passing check) -> pending
+    d="$(scen eg7)"
+    printf 'lint\tcompleted\tsuccess\n' > "$d/runs.1.tsv"
+    printf 'lint\tcompleted\tsuccess\nlate\tin_progress\t\n' > "$d/runs.2.tsv"
+    eg_case "new pending check during settle" "$d" pending 2
+
+    d="$(scen eg7b)"
+    printf 'lint\tcompleted\tsuccess\n' > "$d/runs.1.tsv"
+    printf 'lint\tcompleted\tsuccess\nlate\tcompleted\tsuccess\n' > "$d/runs.2.tsv"
+    eg_case "new passing check during settle" "$d" pending 2
+
+    # 8. Own job ignored
+    d="$(scen eg8)"
+    printf 'lint\tcompleted\tsuccess\nauto-merge\tin_progress\t\n' > "$d/runs.tsv"
+    eg_case "own job ignored" "$d" green 2 GATE_IGNORE=auto-merge
+
+    # 9. API error fails closed (exit non-zero, no output)
+    d="$(scen eg9)"; : > "$d/runs.fail"
+    if run_step "$s" "$d" EXPECTED_HEAD=abc1234def5678; then
+        echo "event gate (runs API error): exited 0, must fail closed"; rc=1
+    elif grep -q 'result=green' "$d/out" 2>/dev/null; then
+        echo "event gate (runs API error): emitted green"; rc=1
+    fi
+
+    d="$(scen eg10)"
+    printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+    if run_step "$s" "$d" EXPECTED_HEAD=abc1234def5678 FAKE_FAIL_POLLS=1; then
+        echo "event gate (PR head API error): exited 0, must fail closed"; rc=1
+    fi
+
+    # Confirm read API failure fails closed too
+    d="$(scen eg11)"
+    printf 'lint\tcompleted\tsuccess\n' > "$d/runs.tsv"
+    printf '#!/usr/bin/env bash\nif [ -f "$FAKE_DIR/polls" ] && [ "$(cat "$FAKE_DIR/polls")" -ge 1 ] && [[ "$*" == *"check-runs"* ]]; then exit 1; fi\nexec "%s/gh" "$@"\n' "$FBIN" > "$d/gh-wrap"
+    mkdir -p "$d/bin"; cp "$d/gh-wrap" "$d/bin/gh"; chmod +x "$d/bin/gh"
+    if run_step "$s" "$d" PATH="$d/bin:$FBIN:$PATH" EXPECTED_HEAD=abc1234def5678; then
+        echo "event gate (confirm read API error): exited 0, must fail closed"; rc=1
+    fi
+
+    return "$rc"
+}
+
+event_pusher_exec_check() {
+    local f="$1" rc=0 d s="$WORK/event-pusher-run.sh" allowed zeros
+    zeros=0000000000000000000000000000000000000000
+    step_run "$f" "$PUSHER_STEP" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice event pusher step"; return 1; fi
+    allowed=$'dependabot[bot]\nthe-app[bot]'
+
+    ep_case() {
+        local label="$1" d="$2" gate="$3" want="$4" got
+        if ! run_step "$s" "$d" BRANCH=dependabot/npm/x GATE_SHA="$gate" ALLOWED_PUSHERS="$allowed"; then
+            echo "event pusher ($label): exited non-zero: $(tail -n2 "$d/stdout" | tr '\n' ' ')"; rc=1; return
+        fi
+        got="$(sed -n 's/^result=//p' "$d/out")"
+        [ "$got" = "$want" ] || { echo "event pusher ($label): result='$got', wanted '$want'"; rc=1; return; }
+        if [ "$want" = refused ]; then
+            local b="$d/tmp/all-checks-gate.md"
+            [ -s "$b" ] && [ "$(head -n1 "$b")" = "<!-- all-checks-gate sha=$gate refused -->" ] \
+                || { echo "event pusher ($label): missing or bad refused marker"; rc=1; }
+        else
+            [ ! -e "$d/tmp/all-checks-gate.md" ] || { echo "event pusher ($label): ok wrote a comment"; rc=1; }
+        fi
+    }
+
+    # 1. Dependabot branch creation (must STILL query activity API!)
+    d="$(scen ep1)"; mk_activity "$d" "aaa1111 $zeros dependabot[bot] branch_creation"
+    ep_case "Dependabot branch creation" "$d" aaa1111 ok
+    grep -q 'activity' "$d/gh.log" || { echo "event pusher: skipped activity API on initial head"; rc=1; }
+
+    # 2. App repair push on top of Dependabot creation
+    d="$(scen ep2)"; mk_activity "$d" "bbb2222 aaa1111 the-app[bot] push" "aaa1111 $zeros dependabot[bot] branch_creation"
+    ep_case "App repair on Dependabot creation" "$d" bbb2222 ok
+
+    # 3. Human push at branch creation (no TRUSTED_SHA excuse) -> refused
+    d="$(scen ep3)"; mk_activity "$d" "aaa1111 $zeros mallory branch_creation"
+    ep_case "human branch creation" "$d" aaa1111 refused
+
+    # 4. Human push buried under App repair -> refused (decoy commit_author is the-app[bot])
+    d="$(scen ep4)"; mk_activity "$d" "ccc3333 bbb2222 the-app[bot] push" "bbb2222 aaa1111 mallory push" "aaa1111 $zeros dependabot[bot] branch_creation"
+    ep_case "human push under App push" "$d" ccc3333 refused
+
+    # 5. Null actor -> refused
+    d="$(scen ep5)"; mk_activity "$d" "aaa1111 $zeros null branch_creation"
+    ep_case "null actor" "$d" aaa1111 refused
+
+    # 6. >50 hops -> refused
+    d="$(scen ep6)"
+    local hops_args=() i prev="$zeros" cur
+    for i in $(seq 1 51); do
+        cur="sha$(printf '%04d' "$i")"
+        hops_args+=("$cur $prev the-app[bot] push")
+        prev="$cur"
+    done
+    mk_activity "$d" "${hops_args[@]}"
+    ep_case ">50 hops" "$d" "$prev" refused
+
+    # 7. Missing activity entry / gap -> refused
+    d="$(scen ep7)"; mk_activity "$d" "bbb2222 aaa1111 the-app[bot] push"
+    ep_case "gap before zeros" "$d" bbb2222 refused
+
+    # 8. Unreadable activity API -> refused
+    d="$(scen ep8)"; : > "$d/activity.fail"
+    ep_case "unreadable activity" "$d" aaa1111 refused
+
+    # 9. Empty GATE_SHA -> refused
+    d="$(scen ep9)"
+    ep_case "empty GATE_SHA" "$d" "" refused
+
+    return "$rc"
+}
+
+event_direct_method_exec_check() {
+    local f="$1" rc=0 d s="$WORK/event-direct-run.sh" url=https://github.com/o/r/pull/7
+    step_run "$f" "Auto-merge minor/patch once checks pass" > "$s"
+    if [ ! -s "$s" ]; then echo "could not slice direct-merge step"; return 1; fi
+
+    d="$(scen edm1)"; printf 'abc1234\n' > "$d/prhead"; printf 'false true false\n' > "$d/repoview"
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "direct method (merge): failed"; rc=1
+    elif ! grep -qxF "pr merge --auto --merge --delete-branch --match-head-commit abc1234 $url" "$d/gh.log"; then echo "direct method (merge): wrong args"; rc=1; fi
+
+    d="$(scen edm2)"; printf 'abc1234\n' > "$d/prhead"; printf 'false false true\n' > "$d/repoview"
+    if ! run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "direct method (rebase): failed"; rc=1
+    elif ! grep -qxF "pr merge --auto --rebase --delete-branch --match-head-commit abc1234 $url" "$d/gh.log"; then echo "direct method (rebase): wrong args"; rc=1; fi
+
+    d="$(scen edm3)"; printf 'abc1234\n' > "$d/prhead"; printf 'false false false\n' > "$d/repoview"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "direct method (none allowed): must fail closed"; rc=1
+    elif grep -q '^pr merge' "$d/gh.log"; then echo "direct method (none allowed): ran pr merge"; rc=1; fi
+
+    d="$(scen edm4)"; printf 'abc1234\n' > "$d/prhead"; : > "$d/repoview.fail"
+    if run_step "$s" "$d" PR_URL="$url" GATE_SHA=abc1234; then echo "direct method (unreadable): must fail closed"; rc=1
+    elif grep -q '^pr merge' "$d/gh.log"; then echo "direct method (unreadable): ran pr merge"; rc=1; fi
+
+    return "$rc"
+}
+
+echo "event-driven auto-merge (#790):"
+for fn in event_static_check event_meta_exec_check event_gate_exec_check event_pusher_exec_check arm_exec_check event_direct_method_exec_check comment_exec_check hold_exec_check; do
+    if out="$($fn "$EVENT_TEMPLATE")"; then ok "event: $fn"
+    else while IFS= read -r l; do bad "event: $l"; done <<<"$out"; fi
+done
+if out="$(arm_wording_check "$EVENT_TEMPLATE" dep)"; then ok "event: arm_wording_check"
+else while IFS= read -r l; do bad "event: $l"; done <<<"$out"; fi
+
+emutate() {
+    [ -z "${GATE_SKIP_MUTANTS:-}" ] || return 0
+    local name="$1" from="$2" to="$3" fn="$4" m="$WORK/emutant.yml"
+    FROM="$from" TO="$to" perl -0777 -pe 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$EVENT_TEMPLATE" > "$m"
+    if cmp -s "$m" "$EVENT_TEMPLATE"; then
+        bad "event mutation ($name) changed nothing, so it proves nothing"; return
+    fi
+    if "$fn" "$m" >/dev/null 2>&1; then
+        bad "event mutation ($name) PASSED the check — the gate cannot catch it"
+    else
+        ok "event mutation ($name) fails the check"
+    fi
+}
+
+emutate "fork check dropped" " && github.event.workflow_run.head_repository.full_name == github.repository" "" event_static_check
+emutate "non-PR check dropped" "github.event.workflow_run.event == 'pull_request' && " "" event_static_check
+emutate "runner fact restored" "runs-on: ubuntu-latest" "runs-on: {{RUNNER}}" event_static_check
+emutate "timeout changed from 10" "    timeout-minutes: 10" "    timeout-minutes: 60" event_static_check
+emutate "concurrency cancels in-progress" "cancel-in-progress: false" "cancel-in-progress: true" event_static_check
+emutate "app_token mints on pending" $'        id: app_token\n        if: ${{ steps.meta.outputs.found == \'true\' && ((steps.meta.outputs.update-type != \'version-update:semver-minor\' && steps.meta.outputs.update-type != \'version-update:semver-patch\') || steps.gate.outputs.result == \'green\' || steps.gate.outputs.result == \'red\') }}' $'        id: app_token\n        if: ${{ steps.meta.outputs.found == \'true\' }}' event_static_check
+emutate "direct merge hardcoded --squash" 'gh pr merge --auto "$method" --delete-branch' 'gh pr merge --auto --squash --delete-branch' event_static_check
+emutate "merge-queue gains --squash" '          gh pr merge --auto --match-head-commit' '          gh pr merge --auto --squash --match-head-commit' event_static_check
+
+emutate "non-dependabot PR accepted" 'and .user.login == "dependabot[bot]" ' '' event_meta_exec_check
+emutate "draft PR accepted" 'and (.draft | not) ' '' event_meta_exec_check
+emutate "stale head SHA accepted" 'and .head.sha == $sha ' '' event_meta_exec_check
+emutate "unknown update-type treated as patch" $'          if not saw_block or not items:\n              print("unknown")' $'          if not saw_block or not items:\n              print("version-update:semver-patch")' event_meta_exec_check
+emutate "rank takes lower severity instead of highest" 'if rank[val] > best:' 'if best == 0 or rank[val] < best:' event_meta_exec_check
+emutate "pulls API failure tolerated" '|| { echo "::error::Could not query open pull requests' '|| prs_raw="[]"; true || { echo "::error::Could not query open pull requests' event_meta_exec_check
+
+emutate "zero checks treated as green" 'if [ -z "$rows" ]; then
+            echo "No checks reported' 'if false; then
+            echo "No checks reported' event_gate_exec_check
+emutate "red with pending returns red" 'if [ -n "$pending" ]; then' 'if false; then' event_gate_exec_check
+emutate "confirm read skips head move check" 'if [ "$head_sha" != "$first_sha" ] || [ -n "$pending2" ] || [ -z "$rows" ]; then' 'if false; then' event_gate_exec_check
+emutate "confirm read skips check-set diff" 'elif [ "$sig2" != "$sig1" ]; then' 'elif false; then' event_gate_exec_check
+emutate "gate API failure tolerated" 'if ! snapshot; then
+            echo "::error::Could not read' 'if false; then
+            echo "::error::Could not read' event_gate_exec_check
+emutate "skipped no longer passing" '$3 == "success" || $3 == "skipped" || $3 == "neutral"' '$3 == "success" || $3 == "neutral"' event_gate_exec_check
+
+emutate ">50 hops accepted" 'if [ "$hops" -gt 50 ]; then verdict=refused;' 'if false; then verdict=refused;' event_pusher_exec_check
+emutate "commit author taken as pusher" '(.actor.login // "-")' '(.commit_author // "-")' event_pusher_exec_check
+emutate "missing activity entry tolerated" 'if [ -z "$row" ]; then verdict=refused;' 'if [ -z "$row" ]; then verdict=ok;' event_pusher_exec_check
+emutate "unreadable activity tolerated" 'verdict=refused; why="the branch'"'"'s push activity could not be read' 'verdict=ok; why="the branch'"'"'s push activity could not be read' event_pusher_exec_check
+emutate "outside allowlist accepted" 'if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then' 'if false; then' event_pusher_exec_check
+emutate "stops after first push" 'cur="$before"' 'break' event_pusher_exec_check
 
 exit "$fail"
