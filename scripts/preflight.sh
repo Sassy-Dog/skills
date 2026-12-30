@@ -6,13 +6,15 @@
 # available, and reports a skip when neither is.
 #
 # Guard regexes live here and only here. Tool VERSIONS do not: markdownlint-cli2
-# is pinned below, but shellcheck and actionlint are whatever is on PATH locally
-# versus an exact pin in ci.yml. That gap is real, so a local pass on a different
-# version is not proof of a green build; preflight now SAYS when it applies: a
-# `WARN` line per linter whose local version differs from the pin it reads out of
-# ci.yml (scripts/check-linter-versions.sh; a warning, never a failure; CI's own
-# pinned shellcheck matches, and its actionlint is not on PATH yet, so CI prints none).
-# The docker actionlint fallback below is the one pinned local path (#710).
+# is pinned below, while shellcheck and actionlint are pinned in ci.yml. When
+# not under CI=true, preflight checks for locally cached pinned binaries via
+# `scripts/install-pinned-linters.sh --print-path` (strictly read-only on disk,
+# never triggers network) and prepends them to PATH before gates 1, 17, and 26.
+# When the cache is absent or stale, preflight falls back to whatever is on PATH,
+# prints a `WARN` line per linter whose local version differs from ci.yml
+# (scripts/check-linter-versions.sh; a warning, never a failure; CI's own
+# pinned shellcheck matches, and its actionlint is not on PATH yet, so CI prints none),
+# and keeps the Docker actionlint fallback (#710, #791).
 #
 # Run it before every PR; `--fix` lets markdownlint auto-fix first.
 #
@@ -1775,6 +1777,9 @@
 #      runners: usage validation, every fail-closed exit-3 branch, dry-run across all 7 harnesses,
 #      loop progression, prompt-file cleanup, mutation-proven guards, and decomposition prose split
 #      between work-ready and dispatch-ready-tick (issue #775). Scratch space only. No gh, no network.
+#  68g. pinned-linters tests (scripts/test-pinned-linters.sh) — scripts/install-pinned-linters.sh
+#      and preflight.sh's local pinned-linter PATH lookup against stubbed downloads/checksums and
+#      scratch ci.yml files, mutation-proven (issue #791). Scratch space only. No gh, no network.
 #
 # All gates run even after a failure (accumulate-and-report, same pattern as
 # check-frontmatter.sh) and the summary lists each failed one. Exit 0 = all pass,
@@ -1892,6 +1897,7 @@ scripts/test-linter-versions.sh :: runs no shipped script (executes scripts/chec
 scripts/test-lockfile-sync-policy.sh :: runs workflow-template shell, which targets GitHub's bash 5 runners
 scripts/test-model-tiers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-ownership-matchers.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
+scripts/test-pinned-linters.sh :: runs no shipped script (executes scripts/install-pinned-linters.sh, a repo dev script, against stubbed download/checksum sources)
 scripts/test-pipefail-grep.sh :: reads shipped scripts as text
 scripts/test-plugin-root-in-references.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
 scripts/test-plugin-root-paragraph.sh :: runs no shipped script (reads prose, tracked text or this repo's own scripts)
@@ -1966,6 +1972,17 @@ if [ "$preflight_shard" != "lint" ]; then
         [ "${CI:-}" = "true" ] && [ "$p" = "scripts/test-template-actionlint.sh" ] && continue
         printf '%s %s\n' "$(wc -c <"$p" | tr -d ' ')" "$f"
     done | sort -rn | cut -d' ' -f2)
+fi
+
+# Prefer locally cached CI-pinned shellcheck/actionlint when present (issue #791).
+# Read-only lookup on disk, never triggers network access; runs before pg_start
+# so gates 1, 17, and 26 (test-template-actionlint.sh) all inherit PATH.
+if [ "${CI:-}" != "true" ] && [ -f "$ROOT/scripts/install-pinned-linters.sh" ]; then
+    pinned_linter_path="$(bash "$ROOT/scripts/install-pinned-linters.sh" --print-path 2>/dev/null || true)"
+    if [ -n "$pinned_linter_path" ]; then
+        PATH="$pinned_linter_path:$PATH"
+        export PATH
+    fi
 fi
 
 case "$preflight_shard" in
@@ -3275,6 +3292,16 @@ if pg_gate scripts/test-drain-loop.sh; then
     pass "drain-loop tests (scripts/test-drain-loop.sh)"
 else
     failed "drain-loop tests (scripts/test-drain-loop.sh)"
+fi
+
+# --- 68g. pinned-linters tests ---------------------------------------------------
+# scripts/install-pinned-linters.sh and preflight.sh's local pinned-linter PATH
+# lookup executed against stubbed downloads/checksums and scratch ci.yml files,
+# mutation-proven (issue #791). Scratch space only, no network.
+if pg_gate scripts/test-pinned-linters.sh; then
+    pass "pinned-linters tests (scripts/test-pinned-linters.sh)"
+else
+    failed "pinned-linters tests (scripts/test-pinned-linters.sh)"
 fi
 
 # --- 69. THE BASH 3.2 PASS -------------------------------------------------------
