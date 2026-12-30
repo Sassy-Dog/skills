@@ -27,7 +27,7 @@ It renders these files:
 | File | When |
 |---|---|
 | `.github/dependabot.yml` | always — grouped, one entry per (ecosystem, **directory**) |
-| `.github/workflows/dependabot-auto-merge.yml` | when the repo has a merge gate **AND is not public** — two preconditions, see §2; rendered by `render-auto-merge.sh` |
+| `.github/workflows/dependabot-auto-merge.yml` | when the repo has a merge gate **AND is not public** — two preconditions, see §2; rendered by `render-auto-merge.sh` (polling by default, or opt-in `--on-workflow-run` for slow PR CI) |
 | `.github/workflows/dependabot-bun-lockfile.yml` | legacy fallback — only when npm has `lockfile_risk` (a binary `bun.lockb`, which no ecosystem writes) **AND the repo is not public**; a text `bun.lock` renders the native `bun` ecosystem instead, no sync workflow, and an existing sync for a text-`bun.lock` root is reported `OBSOLETE` (§1). One per bun install root, not one per repo |
 | `.github/workflows/dependabot-pod-lockfile.yml` | when cocoapods is detected **and** the app's `ios/Podfile.lock` is tracked (see §3) **AND the repo is not public** |
 | `.github/workflows/deps-cadence.yml` + `deps-cadence-impl.yml` | the monthly lockfile refresh, rendered as a pair by `render-cadence.sh` — when a bun, npm, pub or cargo lane tracks its lockfile, every such lane's toolchain is pinned, the merge gate is a queue, **AND the repo is not public** (see "The monthly lockfile refresh" in §3) |
@@ -37,7 +37,7 @@ Bundled scripts (`scripts/`): `detect-ecosystems.sh` (probe), `convert-npm-lanes
 `npm` lanes on a text `bun.lock` as `bun`, owned file or not, and reports the workflows that leaves
 stale — §1), `render-dependabot.sh` (render), `validate-dependabot.sh` (post-render assertion +
 divergence check), `render-cadence.sh` (the deps-cadence pair, plus the optional codegen workflow), `render-auto-merge.sh`
-(`dependabot-auto-merge.yml`: its merge-strategy arm and its gate deadline), and `lib-ecosystems.sh` — the one
+(`dependabot-auto-merge.yml`: its merge-strategy arm, polling gate deadline or `--on-workflow-run` trigger), and `lib-ecosystems.sh` — the one
 ecosystem table the first five read (and the one deadline range rule both gate renderers call), so the validator can never agree with a renderer that is wrong, the
 converter folds exactly the lanes a render folds, and the cadence's lanes can never disagree with
 Dependabot's about where a project lives.
@@ -411,22 +411,29 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/setup-deps/scripts/validate-dependabot.sh /tmp
 ```
 
 **`dependabot-auto-merge.yml` is rendered by script too.** `render-auto-merge.sh` keeps the one
-merge-strategy arm §2 chose and drops the other, strips the template header, and sets the gate's
-deadline; there is no block to delete by hand. The deadline is one value per repo, because this gate
-and the cadence's wait on the same PR CI (see "The gate deadline" below).
+merge-strategy arm §2 chose and drops the other, strips the template header, and selects either the
+default polling mode (`dependabot-auto-merge.template.yml`, setting `GATE_MINUTES`) or the opt-in
+event-driven mode (`--on-workflow-run`, rendering `dependabot-auto-merge-event.template.yml`).
+Prefer `--on-workflow-run <workflow-name>` (repeatable once per PR CI workflow) for repos with slow
+PR CI so a hosted runner is not held idle for `GATE_MINUTES`; fast-CI repos keep the polling default.
 
 ```bash
 bash ${CLAUDE_PLUGIN_ROOT}/skills/setup-deps/scripts/render-auto-merge.sh \
   --merge-gate merge-queue|direct --out-dir /tmp/auto-merge \
+  [--on-workflow-run "<workflow-name>" ...] [--polling] \
   [--compare-to .github/workflows/dependabot-auto-merge.yml] \
   [--cadence-impl .github/workflows/deps-cadence-impl.yml] \
   [--gate-minutes N]
 ```
 
 Pass `--compare-to` and `--cadence-impl` whenever those files are committed (a first render has
-neither). The script prints a JSON summary (`merge_arm`, `gate_minutes`, `gate_minutes_source`) and
-writes `dependabot-auto-merge.yml` into the out dir only when every check passes; any problem is exit
-`1` with nothing written. Put the summary in the plan.
+neither). On a flagless re-render with `--compare-to`, a committed event-driven workflow carries its
+`on.workflow_run.workflows` list forward automatically (ignoring `--cadence-impl`'s `GATE_MINUTES`);
+pass `--polling` to revert to polling mode, and `--gate-minutes` cannot be combined with
+`--on-workflow-run` (or an event-driven `--compare-to` without `--polling`). The script prints a
+JSON summary (`mode`, `merge_arm`, `gate_minutes`, `gate_minutes_source`, `trigger_workflows`,
+`file`) and writes `dependabot-auto-merge.yml` into the out dir only when every check passes; any
+problem is exit `1` with nothing written. Put the summary in the plan.
 
 **Why the github-actions group is minor/patch only.** Every version-updates group the template
 declares carries `update-types: ["minor", "patch"]`, the github-actions `actions` group included
@@ -952,6 +959,25 @@ empty value would leave the arm unbound). The queue path still passes plain `--a
 method flag. The gate is pinned and executed by `scripts/test-auto-merge-policy.sh`; a repo
 picks it up by re-running `setup-deps`.
 
+For repos with slow PR CI, the opt-in event-driven mode (`dependabot-auto-merge-event.template.yml`
+version 1, rendered via `render-auto-merge.sh --on-workflow-run <name>`) evaluates once per
+completed `workflow_run` in a `timeout-minutes: 10` `ubuntu-latest` job (with `cancel-in-progress:
+false` concurrency keyed by head branch so sibling workflow completions serialize) instead of
+polling for `GATE_MINUTES`:
+
+- Job `if:` rejects non-`pull_request` events and forks before any step starts; `meta` resolves
+  open PRs for `head=${OWNER}:${HEAD_BRANCH}`, requires exactly one open non-draft PR authored by
+  `dependabot[bot]` at `workflow_run.head_sha`, and parses Dependabot's `updated-dependencies:`
+  YAML commit metadata fail-closed (`semver-major` > `semver-minor` > `semver-patch`, with any
+  missing block, empty value or unrecognised `update-type` becoming `unknown` and routing to the
+  hold step).
+- The one-shot `gate` reads check runs and commit statuses once (ignoring its own job): any pending
+  check (including while a repair workflow is running on a red head) or zero reported checks exits
+  cleanly with `result=pending` (no comment, no App token mint); all passing waits `GATE_SETTLE_SECS`
+  (default `15`s) and performs one confirming read before emitting `result=green` (a head move or
+  new check exits `pending`); a failure with no pending check emits `result=red` and writes the
+  deduped comment body.
+
 **Who pushed the head** (`dependabot-auto-merge` template version 9, impl version 13, #706). The
 gate follows a head that moves while it waits, because that is how a lockfile-sync or codegen
 repair gets gated. It used to adopt whatever head anyone with write access pushed, so a person's
@@ -978,7 +1004,10 @@ GitHub (a commit landed after the gate); that gets its own comment, one per gate
 same command for the head as it now stands, where the run log's `::error::` used to be the only record. The App's login is
 known only after the mint, so in `dependabot-auto-merge` the step runs after it and before any
 arm step; every arm step's `if:` requires the step's `ok`, and the comment step's `if:` carries
-`refused`, so a refused head never ends silently. Executed and mutation-pinned by
+`refused`, so a refused head never ends silently. In the event-driven template
+(`dependabot-auto-merge-event` version 1), `workflow_run` does not guarantee `github.actor ==
+'dependabot[bot]'`, so `pusher` walks `activity` from `GATE_SHA` all the way back to branch
+creation (`before == 0000000000000000000000000000000000000000`). Executed and mutation-pinned by
 `scripts/test-auto-merge-policy.sh`.
 
 **The gate deadline** (impl version 13; `dependabot-auto-merge` template version 12, #719). Both
@@ -1010,7 +1039,9 @@ made only on the auto-merge workflow survives a re-sync only when the cadence im
 `default`. Pass both committed files whenever they exist. A file from before template version 12 has
 no `GATE_MINUTES` line, so it contributes nothing. The cadence renderer does not read the
 auto-merge file in return: re-render the cadence first when raising both, then pass it as
-`--cadence-impl`. Pinned by `scripts/test-deps-cadence-render.sh` (both renderers, every source of
+`--cadence-impl`. In event-driven mode (`--on-workflow-run` or a carried `on.workflow_run.workflows`
+list), `--gate-minutes` is refused and `--cadence-impl`'s `GATE_MINUTES` is ignored rather than
+failing a re-sync. Pinned by `scripts/test-deps-cadence-render.sh` (both renderers, every source of
 the precedence) and `scripts/test-auto-merge-policy.sh` (both templates' deadline and job timeout).
 
 **Re-render and ownership.** Both files carry the `generated-by:` marker, and each has its own
@@ -1140,14 +1171,16 @@ generated paths stay the repo's; the renderer never reads a hand-written copy as
   `gh api /orgs/<org>/installations`; it already exists in both org stores at `private`. A new org
   adds it to Doppler `_scm/github` and syncs, never by hand — and note `gh api …/secrets` pages at
   30, so check with `--paginate` before concluding it is absent.
-- **For `deps-cadence`: the same two App credentials in the ACTIONS secrets store.** It is a
-  scheduled run, not a Dependabot-triggered one, so it reads the Actions store; both names exist
-  there at org level with `private` visibility. A missing one fails the run at its first step, by
-  design: there is no fallback credential. The App also needs `contents` and `pull-requests` write
-  on the repo to push the branch, open the PR and enqueue it. The optional codegen workflow reads
-  the same two secrets (from the Actions store, on a `pull_request` run by the App, so they
-  resolve) and uses the same write permissions to push the regenerated commit and, for a
-  substantive change, to disable auto-merge, dequeue the PR and comment.
+- **For `deps-cadence` and event-driven `dependabot-auto-merge` (`--on-workflow-run`): the same two
+  App credentials in the ACTIONS secrets store.** Both run from the default branch (`schedule` or
+  `workflow_run`), not as a Dependabot-triggered `pull_request` run, so they read the Actions store;
+  both names exist there at org level with `private` visibility. A missing one fails the run with an
+  error naming the Actions store, by design: there is no fallback credential. For `deps-cadence`, the
+  App also needs `contents` and `pull-requests` write on the repo to push the branch, open the PR
+  and enqueue it. The optional codegen workflow reads the same two secrets (from the Actions store,
+  on a `pull_request` run by the App, so they resolve) and uses the same write permissions to push
+  the regenerated commit and, for a substantive change, to disable auto-merge, dequeue the PR and
+  comment.
 - **`allow_auto_merge`** on the repo, for the direct-merge arm.
 - A **CI workflow** whose check is actually required. If `detect_failures` reports no conventional
   CI workflow, that repo needs one before auto-merge means anything.
@@ -1183,7 +1216,9 @@ silently leaving security PRs ungrouped, and the mistake is invisible until the 
   patch beside it. Restrict the group to `update-types: ["minor", "patch"]` so the major arrives
   on its own; do not add an actions `ignore:` to get there, since a major should still be proposed.
 - Never gate auto-merge on the PR author alone. A human or agent pushing to a Dependabot branch
-  triggers a run the author check admits; the job also requires `github.actor == 'dependabot[bot]'`.
+  triggers a run the author check admits; the polling job also requires `github.actor == 'dependabot[bot]'`,
+  and the event-driven job requires every push in repository activity back to branch creation to
+  belong to `dependabot[bot]` or the App's bot.
 - Never widen the `dependabot[bot]` actor gate on a `pull_request_target` workflow — that gate is
   what keeps contributor code out of a write-capable context.
 - Never inline `github.event.pull_request.head.ref` into a `run:` shell; funnel it through `env:`.

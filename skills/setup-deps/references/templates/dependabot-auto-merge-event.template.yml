@@ -1,0 +1,477 @@
+# TEMPLATE: dependabot-auto-merge-event · version 1
+# Rendered by sassy-dog:setup-deps.
+#   {{TRIGGER_WORKFLOWS}}  YAML flow-list elements for on.workflow_run.workflows
+#                          (single-quoted workflow names, comma-separated).
+#   # {{IF:MERGE_QUEUE}} / # {{IF:DIRECT_MERGE}} ... # {{ENDIF}}
+#                          -> keep the one merge-strategy block, delete the other.
+# scripts/render-auto-merge.sh does all of this (the arm, the trigger list and
+# the header strip); do not render by hand.
+# Delete this header block from the rendered output; keep the generated-by line.
+---
+# generated-by: sassy-dog:setup-deps | template: dependabot-auto-merge-event | template-version: 1
+#
+# Auto-merge green Dependabot PRs without holding a hosted runner while CI runs.
+#
+# Event-driven counterpart to dependabot-auto-merge (template version 13): instead
+# of polling up to GATE_MINUTES inside a pull_request job, this workflow fires
+# on `workflow_run: [completed]` for the repo's PR CI workflow(s) and evaluates
+# the PR head once in a short job (timeout-minutes: 10).
+#
+# Policy:
+#   - Job-level `if:` rejects non-pull_request workflow_runs and fork PRs before
+#     any step starts.
+#   - Because `dependabot/fetch-metadata` requires a `pull_request` event payload,
+#     `meta` queries open PRs for `head=${OWNER}:${HEAD_BRANCH}`, requires
+#     exactly one open non-draft PR authored by `dependabot[bot]` whose head SHA
+#     matches `workflow_run.head_sha`, and parses Dependabot's `updated-dependencies:`
+#     YAML block from the PR's commits. Classification is strictly FAIL-CLOSED:
+#     the highest severity across all items wins (semver-major > semver-minor >
+#     semver-patch); any missing block, empty value, missing item update-type, or
+#     unrecognised value yields `unknown` and routes to the hold-for-human step.
+#     Only explicit `version-update:semver-minor` or `version-update:semver-patch`
+#     reaches the gate and arm steps.
+#   - The one-shot `gate` step reads check runs and commit statuses once (ignoring
+#     its own job):
+#       * Any pending check (including while a red head still has a repair
+#         workflow running) or zero checks reported -> exits cleanly with
+#         `result=pending` (no comment, no App token mint).
+#       * All passing (`success`, `skipped`, `neutral`) -> sleeps
+#         `GATE_SETTLE_SECS` (default 15s) and runs one confirming read verifying
+#         `head_sha` and the check set are identical with nothing pending/failing
+#         before emitting `result=green` (if head or check set changed, `pending`).
+#       * Any failure with no pending check -> emits `result=red` and writes a
+#         deduped comment body for the head SHA.
+#   - Unlike `pull_request`, `workflow_run` does not guarantee `github.actor ==
+#     'dependabot[bot]'`. `pusher` therefore walks `GET /repos/{owner}/{repo}/activity`
+#     from `GATE_SHA` all the way back to branch creation
+#     (`before == 0000000000000000000000000000000000000000`) and requires every
+#     push on the branch to be attributed to `dependabot[bot]` or the App's bot.
+#   - Under `workflow_run`, the workflow runs from the default branch and reads
+#     `PLATFORM_WRITER_APP_CLIENT_ID` and `PLATFORM_WRITER_APP_PRIVATE_KEY` from
+#     the ACTIONS secrets store (not the Dependabot store).
+#   - runs-on is hard-coded `ubuntu-latest` with no checkout: PR code never runs.
+
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [{{TRIGGER_WORKFLOWS}}]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  auto-merge:
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: dependabot-auto-merge-event-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve PR and classify Dependabot metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          prs_raw="$(gh api --paginate -X GET "repos/${REPO}/pulls" \
+            -f state=open -f "head=${OWNER}:${HEAD_BRANCH}" -F per_page=100)" \
+            || { echo "::error::Could not query open pull requests for ${OWNER}:${HEAD_BRANCH}."; exit 1; }
+          prs_json="$(jq -s 'add // []' <<<"$prs_raw")" \
+            || { echo "::error::Could not parse open pull requests for ${OWNER}:${HEAD_BRANCH}."; exit 1; }
+          matching="$(jq -c --arg sha "$RUN_HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$REPO" \
+            '[.[] | select(.state == "open" and (.draft | not) and .user.login == "dependabot[bot]" and .head.sha == $sha and .head.ref == $branch and (.head.repo.full_name // "") == $repo)]' \
+            <<<"$prs_json")"
+          count="$(jq 'length' <<<"$matching")"
+          if [ "$count" -ne 1 ]; then
+            echo "Skipping: found ${count} matching open non-draft Dependabot PR(s) for ${OWNER}:${HEAD_BRANCH} at ${RUN_HEAD_SHA:0:7}."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pr_number="$(jq -r '.[0].number' <<<"$matching")"
+          pr_url="$(jq -r '.[0].html_url' <<<"$matching")"
+          head_sha="$(jq -r '.[0].head.sha' <<<"$matching")"
+          head_ref="$(jq -r '.[0].head.ref' <<<"$matching")"
+          if [ -z "$pr_number" ] || [ "$pr_number" = null ] || [ -z "$pr_url" ] || [ "$pr_url" = null ] || [ -z "$head_sha" ] || [ -z "$head_ref" ]; then
+            echo "::error::Matched PR is missing required fields."
+            exit 1
+          fi
+
+          commits_raw="$(gh api --paginate -X GET "repos/${REPO}/pulls/${pr_number}/commits" -F per_page=100)" \
+            || { echo "::error::Could not list commits on PR #${pr_number}."; exit 1; }
+          commits_json="$(jq -s 'add // []' <<<"$commits_raw")" \
+            || { echo "::error::Could not parse commits on PR #${pr_number}."; exit 1; }
+
+          update_type="$(python3 -c '
+          import json, re, sys
+
+          commits = json.load(sys.stdin)
+          if not isinstance(commits, list) or not commits:
+              print("unknown")
+              sys.exit(0)
+
+          rank = {
+              "version-update:semver-patch": 1,
+              "version-update:semver-minor": 2,
+              "version-update:semver-major": 3,
+          }
+
+          saw_block = False
+          items = []
+
+          for c in commits:
+              if not isinstance(c, dict):
+                  continue
+              author_login = (c.get("author") or {}).get("login")
+              if author_login is not None and author_login != "dependabot[bot]":
+                  continue
+              msg = ((c.get("commit") or {}).get("message")) or ""
+              lines = msg.replace("\r\n", "\n").split("\n")
+              i = 0
+              while i < len(lines):
+                  if lines[i].strip() == "---" and i + 1 < len(lines) and lines[i + 1].strip() == "updated-dependencies:":
+                      saw_block = True
+                      i += 2
+                      cur = None
+                      item_indent = None
+                      while i < len(lines):
+                          ln = lines[i]
+                          s = ln.strip()
+                          if s == "...":
+                              break
+                          m = re.match(r"^( *)- (.*)$", ln)
+                          if m and (item_indent is None or len(m.group(1)) == item_indent):
+                              if cur is not None:
+                                  items.append(cur)
+                              item_indent = len(m.group(1))
+                              cur = []
+                              rest = m.group(2).strip()
+                              if rest.startswith("update-type:"):
+                                  cur.append(rest[len("update-type:"):].strip())
+                          elif cur is not None and ln.startswith(" " * (item_indent + 1)):
+                              if s.startswith("update-type:"):
+                                  cur.append(s[len("update-type:"):].strip())
+                          elif s == "":
+                              pass
+                          else:
+                              break
+                          i += 1
+                      if cur is not None:
+                          items.append(cur)
+                  i += 1
+
+          if not saw_block or not items:
+              print("unknown")
+              sys.exit(0)
+
+          best = 0
+          best_name = "unknown"
+          for uts in items:
+              if len(uts) != 1:
+                  print("unknown")
+                  sys.exit(0)
+              val = uts[0]
+              if len(val) >= 2 and ((val[0] == "\"" and val[-1] == "\"") or (val[0] == "\x27" and val[-1] == "\x27")):
+                  val = val[1:-1]
+              elif "#" in val:
+                  val = val.split("#", 1)[0].strip()
+              if val not in rank:
+                  print("unknown")
+                  sys.exit(0)
+              if rank[val] > best:
+                  best = rank[val]
+                  best_name = val
+
+          print(best_name)
+          ' <<<"$commits_json")"
+
+          {
+            echo "found=true"
+            echo "pr-number=${pr_number}"
+            echo "pr-url=${pr_url}"
+            echo "head-sha=${head_sha}"
+            echo "head-ref=${head_ref}"
+            echo "update-type=${update_type}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Evaluate every check on the PR head
+        id: gate
+        if: ${{ steps.meta.outputs.found == 'true' && (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr-number }}
+          EXPECTED_HEAD: ${{ steps.meta.outputs.head-sha }}
+          GATE_WHO: dependabot-auto-merge
+          GATE_IGNORE: ${{ github.job }}
+        run: |
+          set -euo pipefail
+          settle="${GATE_SETTLE_SECS:-15}"
+          ignore="${GATE_IGNORE:-}"
+          expected_head="${EXPECTED_HEAD:-}"
+          body="$RUNNER_TEMP/all-checks-gate.md"
+
+          snapshot() {
+            head_sha="" rows=""
+            head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)" || { head_sha=""; return 1; }
+            [ -n "$head_sha" ] || return 1
+            runs="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+            stats="$(gh api --paginate "repos/${REPO}/commits/${head_sha}/status?per_page=100" \
+              --jq '.statuses[] | [.context, .state] | @tsv')" || return 1
+            rows="$({
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 != "completed") v = "pending"
+                  else if ($3 == "success" || $3 == "skipped" || $3 == "neutral") v = "pass"
+                  print $1 "\t" v "\t" ($3 == "" ? $2 : $3)
+                }' <<<"$runs"
+              awk -F'\t' -v ignore="$ignore" '
+                BEGIN { n = split(ignore, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+                $1 != "" && !($1 in skip) {
+                  v = "fail"
+                  if ($2 == "success") v = "pass"
+                  else if ($2 == "pending") v = "pending"
+                  print $1 "\t" v "\t" $2
+                }' <<<"$stats"
+            } | sort)"
+          }
+
+          if ! snapshot; then
+            echo "::error::Could not read the checks on PR #${PR_NUMBER}; failing closed."
+            exit 1
+          fi
+          if [ -n "$expected_head" ] && [ "$head_sha" != "$expected_head" ]; then
+            echo "PR #${PR_NUMBER} head moved (${expected_head:0:7} -> ${head_sha:0:7}); exiting pending for the newer head's run."
+            { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$rows" ]; then
+            echo "No checks reported on ${head_sha}; treating as pending."
+            { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          fails="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+          pending="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+
+          if [ -n "$pending" ]; then
+            echo "Checks still pending on ${head_sha}; exiting cleanly without commenting or minting."
+            { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$fails" ]; then
+            first_sha="$head_sha"
+            sig1="$rows"
+            sleep "$settle"
+            if ! snapshot; then
+              echo "::error::Could not confirm the checks on PR #${PR_NUMBER} after settle; failing closed."
+              exit 1
+            fi
+            fails2="$(awk -F'\t' '$2 == "fail" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+            pending2="$(awk -F'\t' '$2 == "pending" { print "- `" $1 "` (" $3 ")" }' <<<"$rows")"
+            sig2="$rows"
+            if [ "$head_sha" != "$first_sha" ] || [ -n "$pending2" ] || [ -z "$rows" ]; then
+              echo "Checks or head changed during settle on PR #${PR_NUMBER}; exiting pending."
+              { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ -n "$fails2" ]; then
+              fails="$fails2"
+            elif [ "$sig2" != "$sig1" ]; then
+              echo "Check set changed during settle on PR #${PR_NUMBER}; exiting pending."
+              { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              { echo "result=green"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+              echo "Every check on ${head_sha} is passing, skipped or neutral."
+              exit 0
+            fi
+          fi
+
+          { echo "result=red"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          {
+            echo "<!-- all-checks-gate sha=${head_sha} -->"
+            echo "**${GATE_WHO}: not enqueued, a check on \`${head_sha:0:7}\` failed.** Auto-merge only waits for the repo's required checks, so this workflow waits for every check on the PR head and enqueues only when none is failing."
+            echo
+            echo "$fails"
+            echo
+            echo "Fix or re-run the check. Once every check on \`${head_sha:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${head_sha} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${head_sha} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
+          } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (red); see the PR comment."
+
+      - name: Require the app credentials
+        if: ${{ steps.meta.outputs.found == 'true' && ((steps.meta.outputs.update-type != 'version-update:semver-minor' && steps.meta.outputs.update-type != 'version-update:semver-patch') || steps.gate.outputs.result == 'green' || steps.gate.outputs.result == 'red') }}
+        env:
+          APP_CLIENT_ID: ${{ secrets.PLATFORM_WRITER_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.PLATFORM_WRITER_APP_PRIVATE_KEY }}
+        run: |
+          missing=
+          [ -n "$APP_CLIENT_ID" ] || missing="$missing PLATFORM_WRITER_APP_CLIENT_ID"
+          [ -n "$APP_KEY" ]       || missing="$missing PLATFORM_WRITER_APP_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing Actions secret(s):$missing — set them in the Actions store (not Dependabot), at the org (org secrets are private-visibility and do not reach public repositories) or as a repo-level Actions secret of the same name, which takes precedence over the org one. If this repo has gone public, this workflow should be REMOVED rather than re-credentialed (Sassy-Dog/skills#178)."
+            exit 1
+          fi
+          echo "App credentials present."
+
+      - name: Mint GitHub App token
+        id: app_token
+        if: ${{ steps.meta.outputs.found == 'true' && ((steps.meta.outputs.update-type != 'version-update:semver-minor' && steps.meta.outputs.update-type != 'version-update:semver-patch') || steps.gate.outputs.result == 'green' || steps.gate.outputs.result == 'red') }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.PLATFORM_WRITER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PLATFORM_WRITER_APP_PRIVATE_KEY }}
+
+      - name: Refuse a head nobody trusted pushed
+        id: pusher
+        if: ${{ steps.meta.outputs.found == 'true' && (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.meta.outputs.head-ref }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+          GATE_WHO: dependabot-auto-merge
+          PR_NUMBER: ${{ steps.meta.outputs.pr-number }}
+          ALLOWED_PUSHERS: |
+            dependabot[bot]
+            ${{ steps.app_token.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/all-checks-gate.md"
+          zeros=0000000000000000000000000000000000000000
+          verdict=ok why="" pusher="" cur="$GATE_SHA" hops=0
+          if [ -z "$GATE_SHA" ]; then
+            verdict=refused; why="the gate recorded no head"
+          elif acts="$(gh api --paginate -X GET "repos/${REPO}/activity" -f ref="refs/heads/${BRANCH}" -F per_page=100 \
+              --jq '.[] | [.after, .before, (.actor.login // "-"), .activity_type] | @tsv')"; then
+            while :; do
+              hops=$((hops + 1))
+              if [ "$hops" -gt 50 ]; then verdict=refused; why="more than 50 pushes separate it from branch creation"; break; fi
+              row="$(awk -F'\t' -v c="$cur" '$1 == c { print; exit }' <<<"$acts")"
+              if [ -z "$row" ]; then verdict=refused; why="GitHub records no push of \`${cur:0:7}\` to the branch"; break; fi
+              IFS=$'\t' read -r _ before actor _ <<<"$row"
+              pusher="$actor"
+              if ! grep -qxF -- "$actor" <<<"$ALLOWED_PUSHERS"; then verdict=refused; why="\`${cur:0:7}\` was pushed by an account outside the allowed pushers"; break; fi
+              [ "$before" != "$zeros" ] || break
+              cur="$before"
+            done
+          else
+            verdict=refused; why="the branch's push activity could not be read, so the head cannot be attributed"
+          fi
+          [ "$pusher" != "-" ] || pusher=""
+          { echo "result=$verdict"; echo "pusher=$pusher"; } >> "$GITHUB_OUTPUT"
+          if [ "$verdict" = ok ]; then
+            echo "Every push to ${GATE_SHA} since branch creation is by an allowed pusher."
+            exit 0
+          fi
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          {
+            echo "<!-- all-checks-gate sha=${GATE_SHA} refused -->"
+            echo "**${GATE_WHO}: not enqueued, the head \`${GATE_SHA:0:7}\` was not pushed by an allowed pusher.** This workflow arms a head only when every push since branch creation is by Dependabot or by the lockfile-sync App; any other push is treated as unreviewed."
+            echo
+            echo "- head: \`${GATE_SHA}\`"
+            if [ -n "$pusher" ]; then echo "- pusher: \`${pusher}\`"; else echo "- pusher: unknown"; fi
+            echo "- why: ${why}"
+            echo
+            echo "Review every commit on the branch. If you trust them and once every check on \`${GATE_SHA:0:7}\` has passed, arm with \`gh pr merge --auto --match-head-commit ${GATE_SHA} ${PR_NUMBER}\` in a merge-queue repo, or with \`gh pr merge --auto --squash --match-head-commit ${GATE_SHA} ${PR_NUMBER}\` (the method the repo allows: \`--squash\`, \`--merge\` or \`--rebase\`) in a direct-merge repo."
+          } > "$body"
+          # shellcheck disable=SC2153  # GATE_WHO comes from this step's env:
+          echo "::warning::${GATE_WHO}: PR #${PR_NUMBER} not enqueued (refused: ${why}); see the PR comment."
+
+# {{IF:MERGE_QUEUE}}
+      - name: Enqueue minor/patch
+        if: ${{ steps.meta.outputs.found == 'true' && (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.meta.outputs.pr-url }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+        run: |
+          [ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }
+          gh pr merge --auto --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
+# {{ENDIF}}
+# {{IF:DIRECT_MERGE}}
+      - name: Auto-merge minor/patch once checks pass
+        if: ${{ steps.meta.outputs.found == 'true' && (steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch') && steps.gate.outputs.result == 'green' && steps.pusher.outputs.result == 'ok' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.meta.outputs.pr-url }}
+          REPO: ${{ github.repository }}
+          GATE_SHA: ${{ steps.gate.outputs.sha }}
+        run: |
+          [ -n "$GATE_SHA" ] || { echo "::error::The gate recorded no head to bind to; not arming."; exit 1; }
+          if ! settings="$(gh repo view "$REPO" --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed \
+            --jq '"\(.squashMergeAllowed) \(.mergeCommitAllowed) \(.rebaseMergeAllowed)"')"; then
+            echo "::error::Could not read the merge methods allowed on $REPO; not merging."
+            exit 1
+          fi
+          read -r squash_ok merge_ok rebase_ok extra <<<"$settings"
+          for v in "$squash_ok" "$merge_ok" "$rebase_ok"; do
+            case "$v" in
+              true|false) ;;
+              *) echo "::error::Unreadable merge-method settings for $REPO ('$settings'); not merging."; exit 1 ;;
+            esac
+          done
+          if [ -n "$extra" ]; then
+            echo "::error::Unreadable merge-method settings for $REPO ('$settings'); not merging."
+            exit 1
+          fi
+          if [ "$squash_ok" = true ]; then method=--squash
+          elif [ "$merge_ok" = true ]; then method=--merge
+          elif [ "$rebase_ok" = true ]; then method=--rebase
+          else
+            echo "::error::$REPO allows no merge method (squash, merge and rebase are all disabled); enable one in the repo settings. Not merging."
+            exit 1
+          fi
+          gh pr merge --auto "$method" --delete-branch --match-head-commit "$GATE_SHA" "$PR_URL" || { echo "::error::Not armed: GitHub refused the bound arm of $GATE_SHA, the head the all-checks gate judged (usually a commit landed after it). Re-run once the new head's checks pass."; exit 1; }
+# {{ENDIF}}
+
+      - name: Comment why the PR was not enqueued
+        if: ${{ steps.meta.outputs.found == 'true' && (steps.gate.outputs.result == 'red' || steps.pusher.outputs.result == 'refused') }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.meta.outputs.pr-url }}
+        run: |
+          set -euo pipefail
+          marker="$(head -n1 "$RUNNER_TEMP/all-checks-gate.md")"
+          comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')"
+          if grep -qF -- "$marker" <<<"$comments"; then
+            echo "Already commented for this head; nothing to add."
+            exit 0
+          fi
+          gh pr comment "$PR_URL" --body-file "$RUNNER_TEMP/all-checks-gate.md"
+
+      - name: Hold anything that is not an explicit minor/patch
+        if: ${{ steps.meta.outputs.found == 'true' && steps.meta.outputs.update-type != 'version-update:semver-minor' && steps.meta.outputs.update-type != 'version-update:semver-patch' }}
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PR_URL: ${{ steps.meta.outputs.pr-url }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          held="dependabot-auto-merge: **held for a human** (update-type: ${UPDATE_TYPE:-unknown})."
+          if ! comments="$(gh pr view "$PR_URL" --json comments --jq '.comments[].body | split("\n")[0]')"; then
+            echo "::error::Could not read the comments on $PR_URL, so cannot tell whether the hold comment is already there; not commenting."
+            exit 1
+          fi
+          if awk -v h="$held" '{ sub(/^[[:space:]]+/, "") } index($0, h) == 1 { f = 1 } END { exit !f }' <<<"$comments"; then
+            echo "Already held for this update type; nothing to add."
+            exit 0
+          fi
+          gh pr comment "$PR_URL" --body \
+            "$held Only an explicit semver-minor or semver-patch auto-merges; a green build does not prove a major is safe, and an unclassified bump is not known to be minor. Review, then merge manually."
