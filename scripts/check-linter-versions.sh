@@ -4,7 +4,9 @@
 # Usage: bash scripts/check-linter-versions.sh <shellcheck|actionlint> [ci.yml]
 #
 # WHY. CI installs shellcheck and actionlint at exact versions (ci.yml's two
-# install steps); preflight lints with whatever is on PATH. `shellcheck -S warning`
+# install steps); locally, `scripts/install-pinned-linters.sh` bootstraps those
+# pinned versions into a local cache that `preflight.sh` prefers on PATH when
+# present, falling back to whatever is on PATH when absent. `shellcheck -S warning`
 # and actionlint's embedded-shell findings are version-dependent, so a green local
 # run on a different pair is not proof of a green build: #708 went through a review
 # round because shellcheck 0.11.0 / actionlint 1.7.12 stayed silent on an SC2153
