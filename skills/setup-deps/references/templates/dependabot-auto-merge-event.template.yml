@@ -269,6 +269,8 @@ jobs:
 
           if [ -n "$pending" ]; then
             echo "Checks still pending on ${head_sha}; exiting cleanly without commenting or minting."
+            printf 'Pending checks:\n%s\n' "$pending"
+            [ -z "$fails" ] || printf 'Failing checks (waiting on pending):\n%s\n' "$fails"
             { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -286,6 +288,9 @@ jobs:
             sig2="$rows"
             if [ "$head_sha" != "$first_sha" ] || [ -n "$pending2" ] || [ -z "$rows" ]; then
               echo "Checks or head changed during settle on PR #${PR_NUMBER}; exiting pending."
+              [ "$head_sha" = "$first_sha" ] || echo "Head moved during settle: ${first_sha} -> ${head_sha}"
+              [ -n "$rows" ] || echo "Confirming read reported zero checks on ${head_sha}"
+              [ -z "$pending2" ] || printf 'Pending checks on confirming read:\n%s\n' "$pending2"
               { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -293,6 +298,7 @@ jobs:
               fails="$fails2"
             elif [ "$sig2" != "$sig1" ]; then
               echo "Check set changed during settle on PR #${PR_NUMBER}; exiting pending."
+              printf 'Initial checks:\n%s\nConfirming checks:\n%s\n' "$sig1" "$sig2"
               { echo "result=pending"; echo "sha=$head_sha"; } >> "$GITHUB_OUTPUT"
               exit 0
             else
